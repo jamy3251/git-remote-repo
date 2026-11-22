@@ -17,8 +17,9 @@
   python -m painpointer radar-fields community --source dcinside --board <갤러리> --field security
   python -m painpointer radar-collect --field ai [--source openalex] [--limit 10]
   python -m painpointer radar-link --report <리포트 id> --field ai [--limit 10] [--no-gap]   # 연결층(LLM, 레이더 예산)
-  python -m painpointer radar-promote enqueue --map <지도 id> [--target ...]   # 지도 묶음 → 승격 큐(동일성 0.9)
-  python -m painpointer radar-promote run [--first | --per-pool 2]   # 풀별 상위 승격(리포트, 승격 예산 일 $2)
+  python -m painpointer radar-promote enqueue --map <지도 id> [--target ...] [--no-screen]   # 지도 묶음 → 승격 큐 + 아이템 가능성 판정
+  python -m painpointer radar-promote screen                          # 판정 안 된 큐 항목 판정(레이더 예산)
+  python -m painpointer radar-promote run [--first | --per-pool 2] [--min-potential 3]   # 아이템 가능성 높은 순 승격(승격 예산 일 $2)
   python -m painpointer radar-promote due | revalidate | list        # 재검증 대상(D16, LLM 없음) · 실행 · 큐 현황
 """
 from __future__ import annotations
@@ -336,6 +337,14 @@ def cmd_radar_promote(a):
         try:
             for pool, c in sorted(promotion.queue_counts(conn).items()):
                 _print(f"{pool}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
+            _print(f"대기 중 아이템 가능성 순 (AI 판정, {a.min_potential}점 미만은 기본 실행에서 건너뜀):")
+            for r in conn.execute(f"SELECT * FROM promotion_queue WHERE status='queued'"
+                                  f" ORDER BY {promotion._POT} DESC, priority DESC, id"):
+                sc = r["potential_score"] if r["potential_score"] is not None else "-"
+                skip = " (건너뜀)" if (r["potential_score"] or promotion.NEUTRAL_POTENTIAL) < a.min_potential else ""
+                _print(f"  {sc}점 {r['potential_route'] or '미판정'} #{r['id']} [{r['pool']}] 후보 신호 {r['n_signals']}"
+                       f"{skip} — {r['pain']}" + (f" · 쓸 사람: {r['potential_customer']}" if r["potential_customer"] else "")
+                       + (f" · {r['potential_reason']}" if r["potential_reason"] else ""))
             for r in conn.execute("SELECT * FROM promotion_runs ORDER BY id DESC LIMIT 10"):
                 _print(f"  {r['ran_at']} {r['kind']} #{r['queue_id']} {r['status']} {r['report_id'] or r['error'] or ''}")
         finally:
@@ -345,15 +354,34 @@ def cmd_radar_promote(a):
     if a.action == "enqueue":
         if not a.map:
             raise SystemExit("radar-promote enqueue --map <지도 id>")
-        res = promotion.enqueue_map(a.map, embedder=emb, db_path=a.db, target=a.target)
+        llm = None
+        if not a.no_screen:
+            from .llm import LLM
+            try:
+                config.require_models()
+                llm = LLM(a.db)                      # 판정은 radar_ 단계 → 레이더 예산
+            except config.ConfigError as e:
+                _print(f"아이템 가능성 판정 생략: {e}")
+        res = promotion.enqueue_map(a.map, embedder=emb, db_path=a.db, target=a.target, llm=llm, progress=_print)
         for it in res.added:
             _print(f"넣음 #{it['id']} [{it['pool']}·{it['basis']}] 후보 신호 {it['n_signals']} — {it['pain']}")
         for it in res.same:
             _print(f"같은 페인(유사도 {it['similarity']}) → #{it['same_as_id']} {it['same_as_pain']} — {it['pain']}")
         _print(f"넣음 {len(res.added)} · 같은 페인으로 건너뜀 {len(res.same)}")
+        if res.screen:
+            _print(f"아이템 가능성 판정 {res.screen['n_screened']}건 · 실패 {res.screen['n_failed']}"
+                   + (f" · 예산 중단: {res.screen['stopped']}" if res.screen["stopped"] else "")
+                   + " → radar-promote list로 순서 확인")
+        return
+    if a.action == "screen":
+        from .llm import LLM
+        config.require_models()
+        st = promotion.screen_pending(llm=LLM(a.db), progress=_print)
+        _print(f"판정 {st['n_screened']}건 · 실패 {st['n_failed']} · 인젝션 의심 {st['n_injection']}"
+               + (f" · 예산 중단: {st['stopped']}" if st["stopped"] else ""))
         return
     if a.action == "due":
-        due, left = promotion.revalidation_due(embedder=emb, db_path=a.db)
+        due, left = promotion.revalidation_due(embedder=emb, db_path=a.db, min_potential=a.min_potential)
         _print(f"재검증 대상 {len(due)}건 · 이번 달 남은 재검증 {left}건 (월 상한 {promotion.REVALIDATE_MONTHLY_CAP})")
         for i, d in enumerate(due):
             mark = "" if i < left else " (다음 달)"
@@ -364,9 +392,11 @@ def cmd_radar_promote(a):
     llm = LLM(a.db, scope="promotion")
     if a.action == "run":
         per = promotion.FIRST_RUN_PER_POOL if a.first else a.per_pool
-        s = promotion.run_promotions(llm=llm, embedder=emb, per_pool=per, db_path=a.db, progress=_print)
+        s = promotion.run_promotions(llm=llm, embedder=emb, per_pool=per, db_path=a.db, progress=_print,
+                                     min_potential=a.min_potential)
     else:
-        s, later = promotion.run_revalidations(llm=llm, embedder=emb, db_path=a.db, progress=_print)
+        s, later = promotion.run_revalidations(llm=llm, embedder=emb, db_path=a.db, progress=_print,
+                                               min_potential=a.min_potential)
         if later:
             _print(f"월 상한으로 다음 달로 넘긴 재검증 {len(later)}건")
     for d in s.done:
@@ -476,7 +506,9 @@ def main(argv=None):
     rl.add_argument("--limit", type=int, default=10); rl.add_argument("--no-gap", action="store_true")
     rl.set_defaults(func=cmd_radar_link)
     rp = sub.add_parser("radar-promote", help="승격 큐: 지도 묶음 → 검증 리포트, 승격 페인 재검증(D16)")
-    rp.add_argument("action", choices=["enqueue", "run", "due", "revalidate", "list"])
+    rp.add_argument("action", choices=["enqueue", "screen", "run", "due", "revalidate", "list"])
+    rp.add_argument("--no-screen", action="store_true", help="넣을 때 아이템 가능성 판정 생략")
+    rp.add_argument("--min-potential", type=int, default=3, help="승격·재검증할 최소 아이템 가능성(1~5, 미판정=3)")
     rp.add_argument("--map"); rp.add_argument("--target")
     rp.add_argument("--first", action="store_true", help="첫 실행: 풀당 10개")
     rp.add_argument("--per-pool", type=int, default=2)

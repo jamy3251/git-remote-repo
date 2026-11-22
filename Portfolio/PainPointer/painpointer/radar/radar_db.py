@@ -18,12 +18,13 @@ from dccrawler.storage import connect, get_version, set_version
 from .. import config
 
 COMPONENT = "radar"
-SCHEMA_VERSION = 5   # v2: signal_items.injection_flag(guard: 플래그 원천은 카드 근거에서 제외)
+SCHEMA_VERSION = 6   # v2: signal_items.injection_flag(guard: 플래그 원천은 카드 근거에서 제외)
                      # v3: radar_fields.definition_json + radar_field_history(분야 정의 이력) + community_fields
                      # v4: topics.keywords_json·radar_extracts.search_en + link_judgments(한계 대응·개선 판정)
                      #     + supply_searches·supply_hits(빈자리 고정 검색 규약 D15)
                      # v5: promotion_queue.pain_vec·vec_model·field_basis·map_id·n_signals·last_report_at
                      #     + promotion_runs(승격·재검증 실행 기록, 재검증 월 상한 D16)
+                     # v6: promotion_queue 아이템 가능성 판정(potential_*, context_json, injection_flag) — 승격 순서
 
 AXES = ("pain", "incident", "academic", "public", "authority", "maturity", "gap", "novelty")
 REASON_CODES = ("waiting", "source_failed", "eval_failed", "untestable", "budget_stopped")
@@ -442,7 +443,11 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE radar_extracts ADD COLUMN search_en TEXT NOT NULL DEFAULT ''")
     have = {r[1] for r in conn.execute("PRAGMA table_info(promotion_queue)")}
     for col, ddl in (("pain_vec", "BLOB"), ("vec_model", "TEXT"), ("field_basis", "TEXT"), ("map_id", "TEXT"),
-                     ("n_signals", "INTEGER NOT NULL DEFAULT 0"), ("last_report_at", "TEXT")):
+                     ("n_signals", "INTEGER NOT NULL DEFAULT 0"), ("last_report_at", "TEXT"),
+                     ("context_json", "TEXT NOT NULL DEFAULT '{}'"), ("potential_score", "INTEGER"),
+                     ("potential_route", "TEXT"), ("potential_customer", "TEXT"), ("potential_reason", "TEXT"),
+                     ("potential_model", "TEXT"), ("potential_prompt_hash", "TEXT"), ("potential_at", "TEXT"),
+                     ("injection_flag", "INTEGER NOT NULL DEFAULT 0")):
         if col not in have:
             conn.execute(f"ALTER TABLE promotion_queue ADD COLUMN {col} {ddl}")
 

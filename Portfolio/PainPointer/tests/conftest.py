@@ -180,6 +180,14 @@ class FakeMessages:
             if self.p.bad_cluster_ids:
                 ids = ids + ["c_ghost"]
             out = {"names": [{"cluster_id": cid, "name": f"불만 {cid}"} for cid in ids]}
+        elif "screens" in schema_keys:
+            # 배달 지연 = 직접 풀 수 있음 5점, 고객센터 = 기관 몫인데 4점을 줘도 파이썬이 2점으로 자르는지 본다
+            out = {"screens": [
+                {"id": did, "route": "direct" if "배달" in pain else "policy_only",
+                 "customer": "자취생" if "배달" in pain else "", "score": 5 if "배달" in pain else 4,
+                 "reason": "판정 근거", "inj": False}
+                for did, body in re.findall(r'<doc id="([^"]+)">(.*?)</doc>', user, re.S)
+                for pain in [body.split(" | ")[0]]]}
         elif "questions" in schema_keys:
             out = {"questions": [{"text": f"질문 {i}?", "gap": "분모 작음"} for i in range(1, 6)]}
         else:

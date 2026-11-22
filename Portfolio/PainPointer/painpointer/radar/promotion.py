@@ -4,7 +4,12 @@
   풀 = 레이더 분야(D6: 분야 커뮤니티 과반, 아니면 중심 벡터 최근접) 또는 'unassigned'(분야 미정도 버리지 않음).
 - 동일성: 대표 문장 임베딩 cosine ≥ 0.9(config.PROMOTION_SAME_SIM)인 기존 큐 항목이 있으면 같은 페인으로 보고 넣지 않는다
   (지도 재군집으로 묶음 id·문장이 조금 바뀌어도 대응).
-- 선정: 풀마다 아직 시도하지 않은(queued) 항목 중 우선순위 상위. 첫 실행 풀당 10, 정상 운영 주당 풀당 2.
+- 아이템 가능성(2026-11-22 사용자 방향 "페인 전체가 아니라 아이템으로 이어질 가능성이 높은 쪽 중점"):
+  넣을 때 묶음마다 LLM이 해결 경로(direct·workaround·policy_only·unclear)·쓸 사람·점수 1~5를 판정한다('AI 판정').
+  policy_only는 2점, unclear는 3점을 넘지 못하게 파이썬이 자른다. 판정은 승격 '순서'에만 쓰고 근거 수치로 쓰지 않는다.
+  판정 못 한 항목(키 없음·실패·인젝션 의심)은 중간(3점)으로 본다.
+- 선정: 풀마다 queued 항목 중 아이템 가능성 → 후보 신호 수 순. 기본은 3점 이상만(낮은 것은 큐에 남김).
+  첫 실행 풀당 10, 정상 운영 주당 풀당 2.
 - 실행: 리포트 파이프라인 그대로(검색어 확장 포함, 사용자 확인 없음). 예산은 LLM(scope="promotion") —
   승격 몫 일 $2, 리포트 전체 일 $3 안이라 사용자 요청 리포트 몫 $1은 항상 남는다(E2·D2).
   예산이 모자라면 그 항목과 나머지는 상태를 그대로 두고 다음 날로 이월한다.
@@ -34,6 +39,12 @@ REVALIDATE_NEW_KEYS = 10
 REVALIDATE_AGE_DAYS = 90          # 이 일수를 '넘으면'(> 90) 근거 노후
 REVALIDATE_MONTHLY_CAP = 10
 UNASSIGNED = "unassigned"
+MIN_POTENTIAL = 3                 # 기본 실행이 승격·재검증하는 최소 아이템 가능성
+NEUTRAL_POTENTIAL = 3             # 판정이 없을 때 순서용 값
+ROUTES = ("direct", "workaround", "policy_only", "unclear")
+ROUTE_CAP = {"policy_only": 2, "unclear": 3}
+SCREEN_BATCH = 10
+_POT = f"COALESCE(potential_score, {NEUTRAL_POTENTIAL})"
 
 
 def _now() -> str:
@@ -54,6 +65,7 @@ def _unit(v) -> np.ndarray:
 class EnqueueResult:
     added: list[dict] = field(default_factory=list)       # {id, pain, pool, basis, n_signals}
     same: list[dict] = field(default_factory=list)        # {pain, same_as_id, same_as_pain, similarity}
+    screen: dict | None = None                            # 아이템 가능성 판정 통계(llm을 준 경우)
 
 
 def _item_sources(item: dict) -> list[tuple[str, str]]:
@@ -70,8 +82,16 @@ def _pool_of(rconn, item: dict, vec, model: str) -> tuple[str, str]:
     return (fid or UNASSIGNED), basis
 
 
+def _context(item: dict) -> dict:
+    """판정 입력: 비슷한 표현과 원문 인용(최대 3) + 지도 수치 중 등장 월. 원문은 판정 때 doc 틀 안에만 넣는다."""
+    return {"variants": list(item.get("variants") or [])[:4],
+            "quotes": [q["text"] for q in item.get("quotes") or [] if q.get("text")][:3],
+            "months_present": item.get("months_present")}
+
+
 def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, radar_path: str | Path | None = None,
-                target: str | None = None) -> EnqueueResult:
+                target: str | None = None, llm=None, progress=None) -> EnqueueResult:
+    """llm을 주면 넣은 뒤 아이템 가능성을 판정한다(screen_pending). 없으면 판정 없이 넣는다."""
     db_path = Path(db_path or config.DB_PATH)
     pp = pp_db.open_read(db_path)
     try:
@@ -105,10 +125,11 @@ def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, rad
             with conn:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO promotion_queue(cluster_key, pain, target, pool, priority, status, enqueued_at,"
-                    " updated_at, pain_vec, vec_model, field_basis, map_id, n_signals)"
-                    " VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?)",
+                    " updated_at, pain_vec, vec_model, field_basis, map_id, n_signals, context_json)"
+                    " VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
                     (cluster_key(pain), pain, tgt, pool, float(it.get("n_posts") or 0), now, now,
-                     v.astype(np.float32).tobytes(), model, basis, map_id, int(it.get("n_posts") or 0)))
+                     v.astype(np.float32).tobytes(), model, basis, map_id, int(it.get("n_posts") or 0),
+                     json.dumps(_context(it), ensure_ascii=False)))
             if not cur.rowcount:                       # 정규화 문장이 완전히 같은 기존 항목(다른 임베딩 모델로 넣은 것)
                 ex = conn.execute("SELECT id, pain FROM promotion_queue WHERE cluster_key=?", (cluster_key(pain),)).fetchone()
                 res.same.append({"pain": pain, "same_as_id": ex["id"], "same_as_pain": ex["pain"], "similarity": 1.0})
@@ -118,18 +139,125 @@ def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, rad
                               "n_signals": int(it.get("n_posts") or 0)})
     finally:
         conn.close()
+    if llm is not None and res.added:
+        res.screen = screen_pending(llm=llm, radar_path=radar_path, ids=[a["id"] for a in res.added],
+                                    progress=progress)
     return res
 
 
+# ---- 아이템 가능성 판정 ----
+SCREEN_SCHEMA = {
+    "type": "object",
+    "properties": {"screens": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "route": {"type": "string", "enum": list(ROUTES)},
+            "customer": {"type": "string", "maxLength": 20},
+            "score": {"type": "integer", "minimum": 1, "maximum": 5},
+            "reason": {"type": "string", "maxLength": 60},
+            "inj": {"type": "boolean"},
+        },
+        "required": ["id", "route", "customer", "score", "reason", "inj"],
+        "additionalProperties": False,
+    }}},
+    "required": ["screens"],
+    "additionalProperties": False,
+}
+
+
+def _screen_doc(row: dict) -> str:
+    from ..guard import doc_block
+    ctx = json.loads(row.get("context_json") or "{}")
+    parts = [f"불편: {row['pain']}", f"타깃: {row['target'] or '(없음)'}"]
+    if ctx.get("variants"):
+        parts.append("비슷한 표현: " + " / ".join(ctx["variants"]))
+    if ctx.get("months_present"):
+        parts.append(f"등장 월 수: {ctx['months_present']}")
+    parts += [f"인용: {q}" for q in ctx.get("quotes") or []]
+    return doc_block(str(row["id"]), " | ".join(parts), max_chars=900)
+
+
+def clamp_score(route: str, score) -> int | None:
+    try:
+        sc = int(score)
+    except (TypeError, ValueError):
+        return None
+    sc = min(5, max(1, sc))
+    return min(sc, ROUTE_CAP.get(route, 5))
+
+
+def screen_pending(*, llm, radar_path=None, ids: list[int] | None = None, batch: int = SCREEN_BATCH,
+                   progress=None) -> dict:
+    """potential_at이 없는 queued 항목(또는 ids)을 판정한다. 예산 초과·실패 묶음은 판정 없이 남긴다(중간값)."""
+    from ..guard import looks_injected, with_doc_rule
+    from ..llm import DailyLimitExceeded, LLMError, load_prompt
+    from ..textnorm import prompt_hash
+    say = progress or (lambda *_: None)
+    conn = radar_db.open_read(radar_path)
+    try:
+        if ids:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM promotion_queue WHERE id IN (%s) ORDER BY id" % ",".join("?" * len(ids)), ids)]
+        else:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM promotion_queue WHERE potential_at IS NULL AND status='queued' ORDER BY id")]
+    finally:
+        conn.close()
+    system = with_doc_rule(load_prompt("item_screen"))
+    ph = prompt_hash(system)
+    model = config.MODEL_RADAR or config.MODEL_CLASSIFY
+    stats = {"n_screened": 0, "n_failed": 0, "n_injection": 0, "stopped": None}
+    for i in range(0, len(rows), batch):
+        chunk = rows[i:i + batch]
+        user = "\n".join(_screen_doc(r) for r in chunk)
+        try:
+            raw = llm.call("radar_item_screen", model, system, user, schema=SCREEN_SCHEMA, prompt_hash=ph,
+                           max_tokens=90 * len(chunk) + 80, required=("screens",))
+        except DailyLimitExceeded as e:
+            stats["stopped"] = str(e)
+            stats["n_failed"] += len(rows) - i
+            break
+        except LLMError:
+            stats["n_failed"] += len(chunk)
+            continue
+        got = {str(x.get("id")): x for x in raw.get("screens") or [] if isinstance(x, dict)}
+        now = _now()
+        conn = radar_db.open_write(radar_path)
+        try:
+            with conn:
+                for r in chunk:
+                    x = got.get(str(r["id"]))
+                    if x is None:
+                        stats["n_failed"] += 1
+                        continue
+                    route = x.get("route") if x.get("route") in ROUTES else "unclear"
+                    inj = bool(x.get("inj")) or looks_injected(_screen_doc(r))
+                    score = None if inj else clamp_score(route, x.get("score"))
+                    reason = "인젝션 의심 — 판정을 순서에 쓰지 않음" if inj else str(x.get("reason") or "")[:60]
+                    conn.execute(
+                        "UPDATE promotion_queue SET potential_score=?, potential_route=?, potential_customer=?,"
+                        " potential_reason=?, potential_model=?, potential_prompt_hash=?, potential_at=?,"
+                        " injection_flag=?, updated_at=? WHERE id=?",
+                        (score, route, str(x.get("customer") or "")[:20], reason, model, ph, now, int(inj), now, r["id"]))
+                    stats["n_screened"] += 1
+                    stats["n_injection"] += int(inj)
+        finally:
+            conn.close()
+        say(f"아이템 가능성 판정 {stats['n_screened']}/{len(rows)}")
+    return stats
+
+
 # ---- 선정 ----
-def select_batch(conn, per_pool: int) -> list[dict]:
-    """풀마다 queued 상위 per_pool개. 풀 이름 순 → 우선순위 내림차순 → 먼저 넣은 순."""
+def select_batch(conn, per_pool: int, *, min_potential: int = MIN_POTENTIAL) -> list[dict]:
+    """풀마다 queued 상위 per_pool개. 아이템 가능성(판정 없으면 3) ≥ min_potential만.
+    순서: 풀 이름 → 아이템 가능성 → 후보 신호 수 → 먼저 넣은 순."""
     out: list[dict] = []
     pools = [r[0] for r in conn.execute("SELECT DISTINCT pool FROM promotion_queue WHERE status='queued' ORDER BY pool")]
     for p in pools:
         out += [dict(r) for r in conn.execute(
-            "SELECT * FROM promotion_queue WHERE status='queued' AND pool=? ORDER BY priority DESC, id LIMIT ?",
-            (p, per_pool))]
+            f"SELECT * FROM promotion_queue WHERE status='queued' AND pool=? AND {_POT} >= ?"
+            f" ORDER BY {_POT} DESC, priority DESC, id LIMIT ?", (p, min_potential, per_pool))]
     return out
 
 
@@ -220,10 +348,10 @@ def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path
 
 
 def run_promotions(*, llm, embedder, per_pool: int = WEEKLY_PER_POOL, db_path=None, radar_path=None,
-                   today: date | None = None, progress=None) -> RunSummary:
+                   today: date | None = None, progress=None, min_potential: int = MIN_POTENTIAL) -> RunSummary:
     conn = radar_db.open_read(radar_path)
     try:
-        rows = select_batch(conn, per_pool)
+        rows = select_batch(conn, per_pool, min_potential=min_potential)
     finally:
         conn.close()
     return run_items(rows, kind="promote", llm=llm, embedder=embedder, db_path=db_path, radar_path=radar_path,
@@ -241,6 +369,7 @@ class Due:
     age_days: int
     reasons: list[str]
     baseline_keys: int
+    potential: int = NEUTRAL_POTENTIAL
 
 
 def current_hit_keys(store, conn, *, pain: str, terms: list[str], sources: list[str] | None, since_day: str,
@@ -259,8 +388,10 @@ def current_hit_keys(store, conn, *, pain: str, terms: list[str], sources: list[
 
 
 def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path: str | Path | None = None,
-                     today: date | None = None) -> tuple[list[Due], int]:
-    """재검증 대상(우선순위 순, 월 상한으로 자르기 전 전부)과 이번 달 남은 재검증 수."""
+                     today: date | None = None, min_potential: int = MIN_POTENTIAL) -> tuple[list[Due], int]:
+    """재검증 대상(우선순위 순, 월 상한으로 자르기 전 전부)과 이번 달 남은 재검증 수.
+    아이템 가능성 < min_potential인 페인은 재검증하지 않는다(새 글이 쌓여도 돈을 쓰지 않음).
+    순서: 아이템 가능성 → 새 키 수 → 경과일."""
     from dccrawler.storage import Store
     from ..aggregate import window_since
     db_path = Path(db_path or config.DB_PATH)
@@ -268,8 +399,9 @@ def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path:
     rconn = radar_db.open_read(radar_path)
     try:
         rows = [dict(r) for r in rconn.execute(
-            "SELECT id, pain, status, report_id FROM promotion_queue"
-            " WHERE status IN ('passed', 'failed_gate') AND report_id IS NOT NULL ORDER BY id")]
+            f"SELECT id, pain, status, report_id, {_POT} AS potential FROM promotion_queue"
+            f" WHERE status IN ('passed', 'failed_gate') AND report_id IS NOT NULL AND {_POT} >= ? ORDER BY id",
+            (min_potential,))]
         month0 = today.replace(day=1).isoformat()
         used = rconn.execute("SELECT COUNT(*) FROM promotion_runs WHERE kind='revalidate' AND ran_at >= ?",
                              (month0,)).fetchone()[0]
@@ -302,16 +434,18 @@ def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path:
                 reasons.append(f"마지막 리포트 {age}일 경과")
             if reasons:
                 out.append(Due(queue_id=r["id"], pain=r["pain"], status=r["status"], report_id=r["report_id"],
-                               new_keys=new, age_days=age, reasons=reasons, baseline_keys=len(old)))
+                               new_keys=new, age_days=age, reasons=reasons, baseline_keys=len(old),
+                               potential=r["potential"]))
     finally:
         store.close()
-    out.sort(key=lambda d: (-d.new_keys, -d.age_days, d.queue_id))
+    out.sort(key=lambda d: (-d.potential, -d.new_keys, -d.age_days, d.queue_id))
     return out, left
 
 
 def run_revalidations(*, llm, embedder, db_path=None, radar_path=None, today: date | None = None,
-                      progress=None) -> tuple[RunSummary, list[Due]]:
-    due, left = revalidation_due(embedder=embedder, db_path=db_path, radar_path=radar_path, today=today)
+                      progress=None, min_potential: int = MIN_POTENTIAL) -> tuple[RunSummary, list[Due]]:
+    due, left = revalidation_due(embedder=embedder, db_path=db_path, radar_path=radar_path, today=today,
+                                 min_potential=min_potential)
     picked = due[:left]
     conn = radar_db.open_read(radar_path)
     try:
