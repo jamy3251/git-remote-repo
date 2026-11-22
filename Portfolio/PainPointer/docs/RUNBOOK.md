@@ -5,7 +5,7 @@
 ## 0. 설치
 
 ```powershell
-cd D:\Projects\Forfun\PainPointer
+cd D:\Projects\Portfolio\PainPointer
 pip install -e ..\..\Data\DCCrawler      # 코퍼스 저장소(posts/FTS/마이그레이션)를 의존성으로
 pip install -e .
 copy .env.example .env                    # ANTHROPIC_API_KEY, PP_MODEL_CLASSIFY, PP_MODEL_COACH 채우기
@@ -37,7 +37,7 @@ python -m painpointer status
 ### Windows 작업 스케줄러
 매일 05:40 (FConline-AutoUpdate 05:30 이후):
 ```
-schtasks /Create /SC DAILY /ST 05:40 /TN PainPointer-Collect /TR "cmd /c cd /d D:\Projects\Forfun\PainPointer && python -m painpointer collect >> data\logs\collect.out 2>&1"
+schtasks /Create /SC DAILY /ST 05:40 /TN PainPointer-Collect /TR "cmd /c cd /d D:\Projects\Portfolio\PainPointer && python -m painpointer collect >> data\logs\collect.out 2>&1"
 ```
 
 ## 2. 리포트 생성
@@ -87,7 +87,7 @@ python -m painpointer discover --board dcinside:modu --board dcinside:changup --
 
 ```powershell
 cd D:\Projects\Data\DCCrawler && python -m pytest -q        # 48 (모델·마이그레이션·FTS·파서·구글플레이)
-cd D:\Projects\Forfun\PainPointer && python -m pytest -q     # 42 (골든 200건·경계 799/800/801·29/30·카오스·인젝션 5·동시성·앱·수집)
+cd D:\Projects\Portfolio\PainPointer && python -m pytest -q     # 42 (골든 200건·경계 799/800/801·29/30·카오스·인젝션 5·동시성·앱·수집)
 ```
 `-m live` 표시 테스트는 기본 제외(실 API/네트워크).
 

@@ -5,7 +5,7 @@
   python -m dccrawler crawl reddit Construction --from 1 --to 2 --no-llm
   python -m dccrawler sources
   python -m dccrawler serve
-  python -m dccrawler migrate --db ../../Forfun/PainPointer/data/painpointer.db
+  python -m dccrawler migrate --db ../../Portfolio/PainPointer/data/painpointer.db
 """
 from __future__ import annotations
 
