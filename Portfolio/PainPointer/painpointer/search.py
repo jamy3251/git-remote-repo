@@ -45,6 +45,7 @@ class SearchResult:
     match: str | None
     semantic: dict | None = None      # {"keys": [...], "threshold", "pool", "added_raw"} 또는 None(미사용)
     semantic_keys: set[str] = field(default_factory=set)   # 의미 검색으로만 들어온 글(중복 제거 후)
+    kw_keys: set[str] = field(default_factory=set)         # 키워드 적중 키(중복 제거 전)
 
     @property
     def merged_total(self) -> int:
@@ -109,7 +110,8 @@ def semantic_search(conn, pain_vec, embedder, *, sources: list[str] | None = Non
     """pain_extracts(글별 최신 추출, 불편 있음)의 문장 ↔ 페인 문장 유사도 ≥ threshold 상위 cap개 글.
 
     문장 벡터는 extract_embeddings 캐시를 읽고 빠진 것만 인코딩한다(db_path가 있으면 캐시에 넣는다).
-    반환 {"keys": [...유사도 내림차순], "threshold", "pool": 후보 추출 문장 수}. 추출 이력이 없으면 pool 0.
+    반환 {"keys": [...유사도 내림차순, cap개까지], "keys_all": [...임계 이상 전부], "threshold", "pool": 후보 추출 문장 수}.
+    추출 이력이 없으면 pool 0. keys_all은 재검증의 새 글 판정용(상한에 포화돼도 새 글을 센다, 레이더 D16).
     """
     import numpy as np
     from .embed import LATEST_EXTRACTS_SQL, _check_dim, extract_matrix
@@ -125,7 +127,7 @@ def semantic_search(conn, pain_vec, embedder, *, sources: list[str] | None = Non
         rows = [tuple(r) for r in conn.execute(sql, args).fetchall()]
     except Exception:            # pain_extracts 테이블이 없는 옛 DB
         rows = []
-    out = {"keys": [], "threshold": threshold, "pool": len(rows)}
+    out = {"keys": [], "keys_all": [], "threshold": threshold, "pool": len(rows)}
     if not rows:
         return out
     M, _ = extract_matrix(conn, rows, embedder, db_path=db_path)
@@ -133,8 +135,9 @@ def semantic_search(conn, pain_vec, embedder, *, sources: list[str] | None = Non
     _check_dim(M.shape[1], q.shape[0], "extract_embeddings", embedder.model_name)
     q = q / (np.linalg.norm(q) or 1)
     sims = M @ q
-    order = [int(j) for j in np.argsort(-sims, kind="stable") if sims[int(j)] >= threshold][:cap]
-    out["keys"] = [rows[j][0] for j in order]
+    order = [int(j) for j in np.argsort(-sims, kind="stable") if sims[int(j)] >= threshold]
+    out["keys_all"] = [rows[j][0] for j in order]
+    out["keys"] = out["keys_all"][:cap] if cap is not None else list(out["keys_all"])
     return out
 
 
@@ -146,11 +149,12 @@ def search_corpus(store: Store, terms: list[str], *, sources: list[str] | None =
     sem = set(semantic["keys"]) if semantic else set()
     if not kw and not sem:
         return SearchResult(posts=[], n_raw=0, merged={"url": 0, "body": 0, "author_title": 0}, match=match,
-                            semantic=semantic and {**semantic, "added_raw": 0})
+                            semantic=semantic and {**{k: v for k, v in semantic.items() if k not in ("keys", "keys_all")},
+                                                   "added_raw": 0})
     keys = sorted(kw | sem)
     posts = load_posts_by_keys(store, keys)
     d = dedup(posts)
     sem_only = {p.key for p in d.posts if p.key in sem and p.key not in kw}
-    info = semantic and {k: v for k, v in semantic.items() if k != "keys"} | {"added_raw": len(sem - kw)}
+    info = semantic and {k: v for k, v in semantic.items() if k not in ("keys", "keys_all")} | {"added_raw": len(sem - kw)}
     return SearchResult(posts=d.posts, n_raw=len(keys), merged=d.merged, match=match,
-                        semantic=info, semantic_keys=sem_only)
+                        semantic=info, semantic_keys=sem_only, kw_keys=kw)

@@ -18,10 +18,12 @@ from dccrawler.storage import connect, get_version, set_version
 from .. import config
 
 COMPONENT = "radar"
-SCHEMA_VERSION = 4   # v2: signal_items.injection_flag(guard: 플래그 원천은 카드 근거에서 제외)
+SCHEMA_VERSION = 5   # v2: signal_items.injection_flag(guard: 플래그 원천은 카드 근거에서 제외)
                      # v3: radar_fields.definition_json + radar_field_history(분야 정의 이력) + community_fields
                      # v4: topics.keywords_json·radar_extracts.search_en + link_judgments(한계 대응·개선 판정)
                      #     + supply_searches·supply_hits(빈자리 고정 검색 규약 D15)
+                     # v5: promotion_queue.pain_vec·vec_model·field_basis·map_id·n_signals·last_report_at
+                     #     + promotion_runs(승격·재검증 실행 기록, 재검증 월 상한 D16)
 
 AXES = ("pain", "incident", "academic", "public", "authority", "maturity", "gap", "novelty")
 REASON_CODES = ("waiting", "source_failed", "eval_failed", "untestable", "budget_stopped")
@@ -249,6 +251,19 @@ _DDL = [
         UNIQUE (cluster_key)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_promotion_status ON promotion_queue(status, priority)",
+    # 승격·재검증 실행마다 한 행. 재검증 월 상한(D16)은 kind='revalidate' 행 수로 센다(예산 중단은 행을 남기지 않음).
+    """CREATE TABLE IF NOT EXISTS promotion_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        queue_id INTEGER NOT NULL REFERENCES promotion_queue(id),
+        kind TEXT NOT NULL CHECK (kind IN ('promote', 'revalidate')),
+        status TEXT NOT NULL CHECK (status IN ('passed', 'failed_gate', 'error')),
+        report_id TEXT,
+        prev_report_id TEXT,
+        new_keys INTEGER,                         -- 재검증: 이전 리포트에 없던 새 적중 키 수
+        age_days INTEGER,                         -- 재검증: 이전 리포트 경과일
+        error TEXT,
+        ran_at TEXT NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS cards (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL CHECK (kind IN ('paper', 'startup')),
@@ -425,6 +440,11 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE topics ADD COLUMN keywords_json TEXT NOT NULL DEFAULT '[]'")
     if "search_en" not in {r[1] for r in conn.execute("PRAGMA table_info(radar_extracts)")}:
         conn.execute("ALTER TABLE radar_extracts ADD COLUMN search_en TEXT NOT NULL DEFAULT ''")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(promotion_queue)")}
+    for col, ddl in (("pain_vec", "BLOB"), ("vec_model", "TEXT"), ("field_basis", "TEXT"), ("map_id", "TEXT"),
+                     ("n_signals", "INTEGER NOT NULL DEFAULT 0"), ("last_report_at", "TEXT")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE promotion_queue ADD COLUMN {col} {ddl}")
 
 
 def init_radar_db(path: str | Path | None = None) -> Path:

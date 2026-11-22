@@ -12,8 +12,9 @@ from pathlib import Path
 from dccrawler.storage import Store, connect, get_version, set_version
 
 COMPONENT = "painpointer"
-SCHEMA_VERSION = 4   # v2: 임베딩 테이블 PK에 model 포함 / v3: llm_calls.scope(예산 범위) + budget_reservations
+SCHEMA_VERSION = 5   # v2: 임베딩 테이블 PK에 model 포함 / v3: llm_calls.scope(예산 범위) + budget_reservations
                      # v4: extract_embeddings(불편 추출 문장 임베딩 캐시)
+                     # v5: report_hits(리포트별 적중 글 키 — 승격 페인 재검증의 '새 글' 판정, 레이더 D16)
 
 _DDL = [
     """CREATE TABLE IF NOT EXISTS judgments (
@@ -71,6 +72,14 @@ _DDL = [
         snapshot_date TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_reports_query ON reports(query_hash, created_at)",
+    # 리포트가 본 적중 글 키. via: kw(키워드 FTS) | sem(의미 검색, 상한 없이 임계 이상 전부 — 상한은 판정 표본에만).
+    # 재검증 판정(D16)은 '이 집합에 없던 새 적중 키' 수를 센다. 키워드 중복 제거 전 키 그대로.
+    """CREATE TABLE IF NOT EXISTS report_hits (
+        report_id TEXT NOT NULL,
+        post_key TEXT NOT NULL,
+        via TEXT NOT NULL CHECK (via IN ('kw', 'sem')),
+        PRIMARY KEY (report_id, post_key)
+    )""",
     """CREATE TABLE IF NOT EXISTS jobs (
         id TEXT PRIMARY KEY,
         query_hash TEXT NOT NULL,

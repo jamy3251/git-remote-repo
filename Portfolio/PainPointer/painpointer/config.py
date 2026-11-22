@@ -35,6 +35,10 @@ DAILY_BUDGET_USD = float(os.getenv("PP_DAILY_BUDGET_USD", "3"))
 # 예산 범위(레이더 설계 Q1·E2·O2). 리포트 $3 중 승격 큐는 $2까지(사용자 요청 몫 $1 예약),
 # 레이더 일 $3 중 대화는 $1·30회까지, 대조 실행은 주 $3. 상위 범위 상한도 함께 지킨다.
 BUDGET_PROMOTION_USD = float(os.getenv("PP_BUDGET_PROMOTION", "2"))
+PROMOTION_EST_USD = float(os.getenv("PP_PROMOTION_EST_USD", "0.4"))     # 승격 리포트 1건 사전 견적(2026-09-29 실측 평균)
+# 승격 동일성: 대표 문장 cosine ≥ 이 값이면 같은 페인. 0.9는 BGE-M3 기준(설계). ko-sroberta에서는 같은 뜻 문장이
+# 0.67~0.80으로 나와(2026-11-22 실측) 같은 문장만 걸린다. BGE-M3 전환 또는 손라벨(T13)로 다시 정한다.
+PROMOTION_SAME_SIM = float(os.getenv("PP_PROMOTION_SAME_SIM", "0.9"))
 RADAR_BUDGET_USD = float(os.getenv("PP_RADAR_BUDGET_USD", "3"))
 BUDGET_CHAT_USD = float(os.getenv("PP_BUDGET_CHAT", "1"))
 CHAT_CALL_LIMIT = int(os.getenv("PP_CHAT_CALL_LIMIT", "30"))

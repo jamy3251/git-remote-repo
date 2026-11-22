@@ -1,0 +1,222 @@
+"""승격 큐(T10): 넣기·동일성(0.9), 풀별 선정, 승격 실행·게이트, 승격 몫 $2 상한과 사용자 몫 $1(D2),
+재검증 대상 = 새 적중 키 ≥ 10 또는 90일 초과, 월 상한 10(D16)."""
+import json
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from painpointer import config, db
+from painpointer.discover import DiscoverRequest, discover
+from painpointer.embed import HashEmbedder
+from painpointer.llm import LLM
+from painpointer.pipeline import GenerateRequest, generate_report
+from painpointer.radar import promotion, radar_db
+
+from conftest import MODEL, TODAY
+
+BOARDS = ["dcinside:g1", "googleplay:com.app"]
+
+
+@pytest.fixture
+def rdb():
+    return radar_db.init_radar_db()
+
+
+def _map(golden_db, fake_client):
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None)
+    pm, _ = discover(DiscoverRequest(boards=BOARDS, target="20대 자취생", days=400), db_path=golden_db, llm=llm,
+                     embedder=HashEmbedder(), today=TODAY)
+    return pm
+
+
+def _spend(path, scope, usd):
+    """MODEL 가격 (1.0, 5.0) → 입력 100만 토큰 = $1."""
+    conn = db.open_write(path)
+    with conn:
+        conn.execute("INSERT INTO llm_calls(stage, model, prompt_hash, request, status, input_tokens, output_tokens, ts,"
+                     " scope) VALUES ('x',?,'h','{}','ok',?,0,?,?)",
+                     (MODEL, int(usd * 1_000_000), datetime.now(timezone.utc).isoformat(timespec="seconds"), scope))
+    conn.close()
+
+
+def _queue_rows(rdb):
+    conn = radar_db.open_read(rdb)
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM promotion_queue ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def test_enqueue_map_skips_same_pain_even_when_sentence_changes(golden_db, fake_client, rdb):
+    pm = _map(golden_db, fake_client)
+    res = promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    assert [a["pain"] for a in res.added] == [it.pain for it in pm.items] and not res.same
+    rows = _queue_rows(rdb)
+    assert all(r["pool"] == promotion.UNASSIGNED and r["status"] == "queued" for r in rows)   # 분야 정의 전 = 분야 미정
+    assert [r["n_signals"] for r in rows] == [it.n_posts for it in pm.items]
+    assert rows[0]["target"] == "20대 자취생" and rows[0]["map_id"] == pm.id
+
+    # 같은 지도를 다시 넣거나, 재군집으로 대표 문장 표기가 조금 바뀐 지도(구두점·공백)도 같은 페인
+    again = promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    assert not again.added and len(again.same) == len(pm.items)
+    m2 = json.loads(json.dumps(pm.to_dict()))
+    m2["id"] = "m2"
+    m2["items"] = [{**m2["items"][0], "pain": m2["items"][0]["pain"] + "!!"}]
+    conn = db.open_write(golden_db)
+    with conn:
+        conn.execute("INSERT INTO pain_maps(id, boards_json, target, since, map_json, html, created_at)"
+                     " VALUES ('m2','[]','', '2025-01-01', ?, '', '2026-09-21')", (json.dumps(m2, ensure_ascii=False),))
+    conn.close()
+    r3 = promotion.enqueue_map("m2", embedder=HashEmbedder(), db_path=golden_db)
+    assert not r3.added and r3.same[0]["same_as_id"] == rows[0]["id"] and r3.same[0]["similarity"] >= 0.9
+    assert len(_queue_rows(rdb)) == len(pm.items)
+
+
+def test_select_batch_takes_top_per_pool(rdb):
+    conn = radar_db.open_write(rdb)
+    with conn:
+        for i, (pool, pr, st) in enumerate([("ai", 5, "queued"), ("ai", 9, "queued"), ("ai", 7, "queued"),
+                                            ("ai", 99, "passed"), ("unassigned", 1, "queued")]):
+            conn.execute("INSERT INTO promotion_queue(cluster_key, pain, pool, priority, status, enqueued_at, updated_at)"
+                         " VALUES (?,?,?,?,?,'t','t')", (f"k{i}", f"p{i}", pool, pr, st))
+    got = promotion.select_batch(conn, 2)
+    conn.close()
+    assert [(r["pool"], r["priority"]) for r in got] == [("ai", 9), ("ai", 7), ("unassigned", 1)]
+
+
+def test_promotion_runs_reports_and_records_gate(golden_db, fake_client, rdb):
+    pm = _map(golden_db, fake_client)
+    promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None, scope="promotion")
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=10, db_path=golden_db, today=TODAY)
+    assert not s.errors and not s.stopped and len(s.done) == len(pm.items)
+    rows = {r["pain"]: r for r in _queue_rows(rdb)}
+    top = rows["배달이 늦게 온다"]
+    assert top["status"] == "passed" and top["report_id"] and top["attempts"] == 1 and top["last_report_at"]
+    assert {r["status"] for r in rows.values()} <= {"passed", "failed_gate"}
+    conn = db.open_read(golden_db)
+    try:
+        scopes = {r[0] for r in conn.execute("SELECT DISTINCT scope FROM llm_calls WHERE stage != 'discover'")}
+        n_hits = conn.execute("SELECT COUNT(*) FROM report_hits WHERE report_id=?", (top["report_id"],)).fetchone()[0]
+    finally:
+        conn.close()
+    assert scopes == {"promotion"}                      # 승격 리포트 호출은 전부 승격 몫으로 청구
+    assert n_hits > 0                                   # 재검증 기준선(적중 키 집합) 저장
+    conn = radar_db.open_read(rdb)
+    try:
+        runs = conn.execute("SELECT kind, status FROM promotion_runs").fetchall()
+    finally:
+        conn.close()
+    assert len(runs) == len(pm.items) and all(r["kind"] == "promote" for r in runs)
+
+
+def test_promotion_stops_at_its_2_dollars_and_user_keeps_1(golden_db, fake_client, rdb):
+    pm = _map(golden_db, fake_client)
+    promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    _spend(golden_db, "promotion", 1.8)                 # 1.8 + 견적 0.4 > 2.0
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None, scope="promotion")
+    n_before = fake_client.n_stage("") if hasattr(fake_client, "n_stage") else None
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=10, db_path=golden_db, today=TODAY)
+    assert s.stopped and "promotion" in s.stopped and s.carried == len(pm.items) and not s.done
+    assert all(r["status"] == "queued" and r["attempts"] == 0 for r in _queue_rows(rdb))   # 다음 날로 이월
+    if n_before is not None:
+        assert fake_client.n_stage("") == n_before      # LLM 호출 0건
+    user = LLM(golden_db, client=fake_client, sleep=lambda *_: None)
+    user.check_budget(1.0)                              # 사용자 리포트 몫 $1은 그대로(1.8 + 1.0 ≤ 3.0)
+    report, _ = generate_report(GenerateRequest(pain="배달이 늦게 온다", target="20대", terms=["배달"]),
+                                db_path=golden_db, llm=user, embedder=HashEmbedder(), today=TODAY)
+    assert report.metrics.n_relevant > 0
+
+
+def test_promotion_requires_promotion_scope(golden_db, rdb):
+    with pytest.raises(ValueError):
+        promotion.run_items([], kind="promote", llm=LLM(golden_db), embedder=None, db_path=golden_db)
+
+
+# ---- 재검증(D16) ----
+def _report(golden_db, rid, created: date, keys: list[str]):
+    conn = db.open_write(golden_db)
+    with conn:
+        conn.execute("INSERT INTO reports(id, query_hash, query_json, metrics_json, report_json, html, terms_json,"
+                     " sources_json, since, created_at, snapshot_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     (rid, "qh", json.dumps({"pain": rid, "sources": []}), "{}", "{}", "", '["배달"]', "[]",
+                      "2025-10-01", f"{created.isoformat()}T00:00:00+00:00", created.isoformat()))
+        conn.executemany("INSERT INTO report_hits(report_id, post_key, via) VALUES (?,?,?)",
+                         [(rid, k, "sem" if k.startswith("s") else "kw") for k in keys])
+    conn.close()
+
+
+def _promoted(rdb, rid, status="passed"):
+    conn = radar_db.open_write(rdb)
+    with conn:
+        cur = conn.execute("INSERT INTO promotion_queue(cluster_key, pain, pool, status, report_id, enqueued_at,"
+                           " updated_at) VALUES (?,?,?,?,?,'t','t')", (rid, rid, "ai", status, rid))
+    conn.close()
+    return cur.lastrowid
+
+
+@pytest.fixture
+def due_setup(golden_db, rdb, monkeypatch):
+    sem150 = [f"s{i:03d}" for i in range(150)]                 # 의미 검색 상한 150에 포화된 기준선
+    cases = {
+        "saturated_new10": (TODAY - timedelta(days=30), sem150, sem150 + [f"n{i}" for i in range(10)]),
+        "old91": (TODAY - timedelta(days=91), ["k1"], ["k1"]),
+        "new9_60d": (TODAY - timedelta(days=60), ["k1"], ["k1"] + [f"n{i}" for i in range(9)]),
+        "exactly90": (TODAY - timedelta(days=90), ["k1"], ["k1"]),
+        "gate_failed_new12": (TODAY - timedelta(days=10), [], [f"n{i}" for i in range(12)]),
+    }
+    current = {}
+    for rid, (created, old, cur) in cases.items():
+        _report(golden_db, rid, created, old)
+        _promoted(rdb, rid, "failed_gate" if rid.startswith("gate") else "passed")
+        current[rid] = set(cur)
+    monkeypatch.setattr(promotion, "current_hit_keys", lambda store, conn, *, pain, **kw: current[pain])
+    return golden_db
+
+
+def test_revalidation_due_boundaries(due_setup, rdb):
+    due, left = promotion.revalidation_due(embedder=None, db_path=due_setup, today=TODAY)
+    got = {d.pain: d for d in due}
+    assert set(got) == {"saturated_new10", "old91", "gate_failed_new12"}   # 새 키 9·60일, 정확히 90일은 제외
+    assert got["saturated_new10"].new_keys == 10 and got["saturated_new10"].baseline_keys == 150
+    assert got["old91"].reasons == ["마지막 리포트 91일 경과"]
+    assert [d.pain for d in due] == ["gate_failed_new12", "saturated_new10", "old91"]   # 새 키 수 → 경과일
+    assert left == promotion.REVALIDATE_MONTHLY_CAP
+
+
+def test_revalidation_monthly_cap(due_setup, rdb, monkeypatch):
+    conn = radar_db.open_write(rdb)
+    qid = conn.execute("SELECT id FROM promotion_queue LIMIT 1").fetchone()[0]
+    month0 = TODAY.replace(day=1)
+    with conn:
+        conn.executemany("INSERT INTO promotion_runs(queue_id, kind, status, ran_at) VALUES (?,?,?,?)",
+                         [(qid, "revalidate", "passed", f"{month0.isoformat()}T01:00:00+00:00")] * 9
+                         + [(qid, "revalidate", "passed", f"{(month0 - timedelta(days=1)).isoformat()}T01:00:00+00:00")]
+                         + [(qid, "promote", "passed", f"{month0.isoformat()}T01:00:00+00:00")])
+    conn.close()
+    seen = {}
+
+    def fake_run(rows, **kw):
+        seen["rows"], seen["info"] = rows, kw["due_info"]
+        return promotion.RunSummary()
+    monkeypatch.setattr(promotion, "run_items", fake_run)
+    s, later = promotion.run_revalidations(llm=None, embedder=None, db_path=due_setup, today=TODAY)
+    assert [r["pain"] for r in seen["rows"]] == ["gate_failed_new12"]       # 이번 달 9건 사용 → 1건만
+    assert seen["info"][seen["rows"][0]["id"]] == {"new_keys": 12, "age_days": 10}
+    assert [d.pain for d in later] == ["saturated_new10", "old91"]          # 다음 달로
+
+
+def test_report_hits_keep_semantic_keys_beyond_cap(golden_db, fake_client, monkeypatch):
+    """판정 표본은 의미 검색 상한에서 잘려도, 재검증 기준선은 임계 이상 적중을 전부 저장한다."""
+    _map(golden_db, fake_client)                         # 의미 검색용 추출 문장
+    monkeypatch.setattr(config, "SEMANTIC_CAP", 5)
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None)
+    report, _ = generate_report(GenerateRequest(pain="배달이 늦게 온다", target="20대", terms=["우주선"]),
+                                db_path=golden_db, llm=llm, embedder=HashEmbedder(), today=TODAY)
+    assert report.metrics.n_hit_semantic <= 5
+    conn = db.open_read(golden_db)
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM report_hits WHERE report_id=? AND via='sem'", (report.id,)).fetchone()[0]
+    finally:
+        conn.close()
+    assert n > 5

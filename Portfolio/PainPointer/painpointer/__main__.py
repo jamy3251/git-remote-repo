@@ -17,6 +17,9 @@
   python -m painpointer radar-fields community --source dcinside --board <갤러리> --field security
   python -m painpointer radar-collect --field ai [--source openalex] [--limit 10]
   python -m painpointer radar-link --report <리포트 id> --field ai [--limit 10] [--no-gap]   # 연결층(LLM, 레이더 예산)
+  python -m painpointer radar-promote enqueue --map <지도 id> [--target ...]   # 지도 묶음 → 승격 큐(동일성 0.9)
+  python -m painpointer radar-promote run [--first | --per-pool 2]   # 풀별 상위 승격(리포트, 승격 예산 일 $2)
+  python -m painpointer radar-promote due | revalidate | list        # 재검증 대상(D16, LLM 없음) · 실행 · 큐 현황
 """
 from __future__ import annotations
 
@@ -321,6 +324,59 @@ def cmd_radar_link(a):
                    + ", ".join(f"{k}:{v['status']}/{v['n_similar']}" for k, v in g.sources.items()))
 
 
+def cmd_radar_promote(a):
+    """승격 큐: 지도 묶음을 검증 리포트로 승격하고, 승격한 페인을 새 글·노후 기준으로 재검증한다."""
+    from . import db as _db
+    from .embed import Embedder
+    from .radar import promotion, radar_db
+    _db.init_db(a.db)
+    radar_db.init_radar_db()
+    if a.action == "list":
+        conn = radar_db.open_read()
+        try:
+            for pool, c in sorted(promotion.queue_counts(conn).items()):
+                _print(f"{pool}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
+            for r in conn.execute("SELECT * FROM promotion_runs ORDER BY id DESC LIMIT 10"):
+                _print(f"  {r['ran_at']} {r['kind']} #{r['queue_id']} {r['status']} {r['report_id'] or r['error'] or ''}")
+        finally:
+            conn.close()
+        return
+    emb = Embedder()
+    if a.action == "enqueue":
+        if not a.map:
+            raise SystemExit("radar-promote enqueue --map <지도 id>")
+        res = promotion.enqueue_map(a.map, embedder=emb, db_path=a.db, target=a.target)
+        for it in res.added:
+            _print(f"넣음 #{it['id']} [{it['pool']}·{it['basis']}] 후보 신호 {it['n_signals']} — {it['pain']}")
+        for it in res.same:
+            _print(f"같은 페인(유사도 {it['similarity']}) → #{it['same_as_id']} {it['same_as_pain']} — {it['pain']}")
+        _print(f"넣음 {len(res.added)} · 같은 페인으로 건너뜀 {len(res.same)}")
+        return
+    if a.action == "due":
+        due, left = promotion.revalidation_due(embedder=emb, db_path=a.db)
+        _print(f"재검증 대상 {len(due)}건 · 이번 달 남은 재검증 {left}건 (월 상한 {promotion.REVALIDATE_MONTHLY_CAP})")
+        for i, d in enumerate(due):
+            mark = "" if i < left else " (다음 달)"
+            _print(f"  #{d.queue_id} {d.status} · " + " · ".join(d.reasons) + f" · 기준 키 {d.baseline_keys}{mark} — {d.pain}")
+        return
+    from .llm import LLM
+    config.require_models()
+    llm = LLM(a.db, scope="promotion")
+    if a.action == "run":
+        per = promotion.FIRST_RUN_PER_POOL if a.first else a.per_pool
+        s = promotion.run_promotions(llm=llm, embedder=emb, per_pool=per, db_path=a.db, progress=_print)
+    else:
+        s, later = promotion.run_revalidations(llm=llm, embedder=emb, db_path=a.db, progress=_print)
+        if later:
+            _print(f"월 상한으로 다음 달로 넘긴 재검증 {len(later)}건")
+    for d in s.done:
+        _print(f"  #{d['id']} {d['status']} 리포트 {d['report_id']} — {d['pain']}")
+    for d in s.errors:
+        _print(f"  #{d['id']} 오류 {d['error']} — {d['pain']}")
+    if s.stopped:
+        _print(f"예산 부족으로 {s.carried}건 다음 날로 이월: {s.stopped}")
+
+
 def cmd_radar_sources(a):
     from .radar import radar_db, sources
     radar_db.init_radar_db()
@@ -419,6 +475,12 @@ def main(argv=None):
     rl.add_argument("--report", required=True); rl.add_argument("--field", required=True)
     rl.add_argument("--limit", type=int, default=10); rl.add_argument("--no-gap", action="store_true")
     rl.set_defaults(func=cmd_radar_link)
+    rp = sub.add_parser("radar-promote", help="승격 큐: 지도 묶음 → 검증 리포트, 승격 페인 재검증(D16)")
+    rp.add_argument("action", choices=["enqueue", "run", "due", "revalidate", "list"])
+    rp.add_argument("--map"); rp.add_argument("--target")
+    rp.add_argument("--first", action="store_true", help="첫 실행: 풀당 10개")
+    rp.add_argument("--per-pool", type=int, default=2)
+    rp.set_defaults(func=cmd_radar_promote)
     a = p.parse_args(argv)
     a.db = Path(a.db)
     a.func(a)

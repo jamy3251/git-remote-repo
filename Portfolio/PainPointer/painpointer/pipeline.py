@@ -184,6 +184,9 @@ def generate_report(req: GenerateRequest, *, db_path: str | Path | None = None, 
         say(f"검색 적중 {sr.n_raw}건 → 중복 제거 후 {len(sr.posts)}건"
             + (f" (의미 검색으로 추가 {len(sr.semantic_keys)}건)" if sr.semantic else ""))
         hits = sr.posts
+        hit_keys = {k: "kw" for k in sr.kw_keys}
+        for k in (sem or {}).get("keys_all", []):
+            hit_keys.setdefault(k, "sem")
         sample, sampled = stratified_sample(hits, config.SAMPLE_MAX, seed=qh)
         say(f"판정 표본 {len(sample)}건{' (층화 표본)' if sampled else ' (전수)'}")
 
@@ -282,6 +285,8 @@ def generate_report(req: GenerateRequest, *, db_path: str | Path | None = None, 
                  json.dumps(q.terms, ensure_ascii=False), json.dumps(sources_used, ensure_ascii=False),
                  since, now, metrics.snapshot_date),
             )
+            wconn.executemany("INSERT OR IGNORE INTO report_hits(report_id, post_key, via) VALUES (?,?,?)",
+                              [(rid, k, v) for k, v in sorted(hit_keys.items())])
     finally:
         wconn.close()
     log_event("report", job_id=job_id, report_id=rid, query_hash=qh, n_relevant=metrics.n_relevant,
