@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>후루룩</title>
+<link rel="stylesheet" href="css/ui.css?v=6">
+</head>
+<body>
+
+<div id="hud-top" class="hud">
+  <div id="h-time">0:00.0</div>
+  <div class="label" id="h-left">남은 면 100%</div>
+  <div class="bar wide"><i id="b-left"></i></div>
+</div>
+
+<div id="hud-body" class="hud">
+  <div class="label">숨</div><div class="bar"><i id="b-breath"></i></div>
+  <div class="label">혀 화상</div><div class="bar"><i id="b-burn"></i></div>
+  <div class="label" id="h-temp">입 앞에 면이 없다</div>
+</div>
+
+<div id="hud-grip" class="hud">
+  <div class="label" id="l-force">조임력</div><div class="bar"><i id="b-force"></i></div>
+  <div class="label">미끄러짐 (가득 차면 놓친다)</div><div class="bar"><i id="b-hold"></i></div>
+  <div class="label">끊김 (가득 차면 끊어진다)</div><div class="bar"><i id="b-break"></i></div>
+  <div class="label" id="h-pinned">문 면 없음</div>
+</div>
+
+<div id="help" class="hud">
+  <h3>조작</h3>
+  <dl>
+    <dt>마우스</dt><dd>손 위치</dd>
+    <dt>휠</dt><dd>손 높이</dd>
+    <dt>Q E</dt><dd id="k-qe">손목 돌리기</dd>
+    <dt>왼쪽 버튼</dt><dd id="k-l">누르는 동안 세게 조인다</dd>
+    <dt>오른쪽 버튼</dt><dd id="k-r">누르는 동안 푼다</dd>
+    <dt>W S</dt><dd>그릇에 다가가기, 물러나기</dd>
+    <dt>A D</dt><dd>머리 좌우</dd>
+    <dt>Space</dt><dd>빨아들이기</dd>
+    <dt>F</dt><dd>불어서 식히기</dd>
+    <dt>H</dt><dd>이 안내 접기</dd>
+    <dt>Esc</dt><dd>잠시 멈춤</dd>
+  </dl>
+</div>
+
+<div id="mouth"></div>
+<div id="toast"></div>
+
+<div id="menu" class="overlay">
+  <div class="sheet">
+    <header>
+      <div><p class="kicker">면 먹기</p><h1>후루룩</h1></div>
+      <div class="purse"><span>가진 돈</span><b id="m-coins">0냥</b><button id="m-music">음악 켜짐</button></div>
+    </header>
+    <p class="how">도구로 면을 물어 화면 아래 입 표시까지 들어 올리고, F로 불어 식힌 다음 Space로 빨아들인다. 약하게 쥐면 미끄러지고 세게 쥐면 끊어진다. 그릇을 비우면 돈을 받고, 그 돈으로 가게에서 몸과 도구를 고친다. 아무것도 쓰지 않고 비우면 1.5배를 받는다.</p>
+    <div class="cols">
+      <section><h3>차림표</h3><div id="m-levels"></div></section>
+      <section><h3>가게</h3><div id="m-shop"></div><p class="note">산 물건은 눌러서 쓰거나 벗어 둘 수 있다.</p></section>
+    </div>
+  </div>
+</div>
+
+<div id="pause" class="overlay">
+  <div class="card small"><h2>잠시 멈춤</h2><p class="go">Esc 계속 · R 처음부터 · M 차림표</p></div>
+</div>
+
+<div id="result" class="overlay">
+  <div class="card">
+    <p class="kicker" id="r-kicker">라면</p>
+    <div class="grade" id="r-grade">A</div>
+    <div class="total" id="r-total">0:00.0</div>
+    <div id="r-rows"></div>
+    <div class="acts"><button data-act="again">다시 먹기 (R)</button><button data-act="menu">차림표로 (M)</button></div>
+  </div>
+</div>
+
+<div id="fatal" class="overlay">
+  <div class="card small"><h2>실행할 수 없습니다</h2><p>이 브라우저에서 3D 그래픽(WebGL)을 쓸 수 없습니다. 최신 Chrome이나 Edge에서 열어 주세요.</p></div>
+</div>
+
+<script src="js/vendor/three.min.js"></script>
+<script src="js/content.js?v=6"></script>
+<script src="js/sim.js?v=6"></script>
+<script src="js/render.js?v=6"></script>
+<script src="js/audio.js?v=6"></script>
+<script src="js/game.js?v=6"></script>
+</body>
+</html>

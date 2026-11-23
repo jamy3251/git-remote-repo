@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>면 집기 스파이크</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14110f; color: #e9e2d6; font: 13px/1.5 "Malgun Gothic", system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #hud { position: fixed; left: 14px; top: 12px; width: 300px; background: rgba(20,17,15,.78); padding: 10px 12px; border: 1px solid #3a322b; }
+  #hud b { color: #f2c27a; font-weight: 600; }
+  .bar { height: 8px; background: #2a2420; margin: 3px 0 7px; position: relative; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: #d9a15a; }
+  .bar u { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #e25b45; }
+  #help { position: fixed; right: 14px; top: 12px; width: 250px; background: rgba(20,17,15,.78); padding: 10px 12px; border: 1px solid #3a322b; white-space: pre-line; }
+  .on { color: #9fd38a; }
+</style>
+</head>
+<body>
+<div id="hud"></div>
+<div id="help">마우스: 손 위치
+휠: 손 높이
+Q / E: 손목 회전
+좌클릭 유지: 조이기 (오래 누르면 세짐)
+W A S D: 입 위치
+Space: 빨아들이기
+
+1: 홈 파인 젓가락 (마찰 2배)
+2: 떨림 안정 밴드
+3: 가벼운 장갑 (관성 제거)
+N: 면 바꾸기   R: 다시 담기</div>
+<script src="vendor/three.min.js"></script>
+<script src="sim.js"></script>
+<script>
+(function () {
+  'use strict';
+  var NS = NoodleSim, TYPES = Object.keys(NS.NOODLES), typeIdx = 0;
+  var STRANDS = 60, NODES = 32;
+  var q = new URLSearchParams(location.search);
+  if (q.get('strands')) STRANDS = +q.get('strands');
+  var SUB = +(q.get('sub') || 8);
+
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x14110f);
+  var cam = new THREE.PerspectiveCamera(42, 1, 0.01, 5);
+  cam.position.set(0, 0.40, 0.36); cam.lookAt(0, 0.06, 0);
+  scene.add(new THREE.HemisphereLight(0xfff1dc, 0x2a2018, 1.1));
+  var sun = new THREE.DirectionalLight(0xffe2b8, 1.6); sun.position.set(0.3, 0.8, 0.4); scene.add(sun);
+
+  // 식탁, 그릇, 국물
+  var table = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshStandardMaterial({ color: 0x4a3526, roughness: .8 }));
+  table.rotation.x = -Math.PI / 2; scene.add(table);
+  var B = NS.BOWL, pts = [];
+  for (var i = 0; i <= 24; i++) { var yy = B.rim * i / 24, rr = Math.sqrt(Math.max(0, B.R * B.R - (yy - B.R) * (yy - B.R))); pts.push(new THREE.Vector2(rr + 0.004, yy)); }
+  var bowl = new THREE.Mesh(new THREE.LatheGeometry(pts, 48), new THREE.MeshStandardMaterial({ color: 0xe8e1d4, roughness: .35, side: THREE.DoubleSide }));
+  scene.add(bowl);
+  var br = Math.sqrt(B.R * B.R - (B.broth - B.R) * (B.broth - B.R));
+  var broth = new THREE.Mesh(new THREE.CircleGeometry(br, 48), new THREE.MeshStandardMaterial({ color: 0xb5702a, transparent: true, opacity: .55, roughness: .1 }));
+  broth.rotation.x = -Math.PI / 2; broth.position.y = B.broth; scene.add(broth);
+
+  // 젓가락, 입
+  var stickGeo = new THREE.CylinderGeometry(NS.STICK.r * 1.3, NS.STICK.r * 0.8, NS.STICK.len, 8);
+  var stickMat = new THREE.MeshStandardMaterial({ color: 0x2b1d14, roughness: .5 });
+  var st = [new THREE.Mesh(stickGeo, stickMat), new THREE.Mesh(stickGeo, stickMat)];
+  scene.add(st[0], st[1]);
+  var mouth = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.003, 8, 24), new THREE.MeshStandardMaterial({ color: 0xc8553d }));
+  scene.add(mouth);
+
+  var S, inst, dummy = new THREE.Object3D(), col = new THREE.Color();
+  var COLORS = { ramen: 0xf0d27a, somen: 0xf4efe2, pasta: 0xe9c56b, himokawa: 0xefe6cf };
+  function reset() {
+    if (inst) { scene.remove(inst); inst.dispose(); }
+    S = NS.create({ type: TYPES[typeIdx], strands: STRANDS, nodes: NODES, substeps: SUB });
+    NS.dropIntoBowl(S, 7);
+    inst = new THREE.InstancedMesh(new THREE.SphereGeometry(S.type.r * 1.15, 8, 6), new THREE.MeshStandardMaterial({ roughness: .45 }), S.n);
+    inst.frustumCulled = false; scene.add(inst);
+    applyItems();
+  }
+
+  // 입력 → 손. 불편함은 전부 여기서 만든다.
+  var item = { grip: false, steady: false, light: false };
+  var target = { x: 0, z: 0 }, hand = { x: 0, y: 0.16, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, gap: 0.02, force: 0 };
+  var keys = {}, down = false, t = 0;
+  function applyItems() { S.muMul = item.grip ? 2 : 1; }
+  addEventListener('mousemove', function (e) { target.x = (e.clientX / innerWidth * 2 - 1) * 0.17; target.z = (e.clientY / innerHeight * 2 - 1) * 0.14; });
+  addEventListener('wheel', function (e) { hand.vy -= Math.sign(e.deltaY) * 0.06; });
+  addEventListener('mousedown', function (e) { if (e.button === 0) down = true; });
+  addEventListener('mouseup', function (e) { if (e.button === 0) down = false; });
+  addEventListener('keydown', function (e) {
+    keys[e.code] = true;
+    if (e.code === 'Digit1') { item.grip = !item.grip; applyItems(); }
+    if (e.code === 'Digit2') item.steady = !item.steady;
+    if (e.code === 'Digit3') item.light = !item.light;
+    if (e.code === 'KeyN') { typeIdx = (typeIdx + 1) % TYPES.length; reset(); }
+    if (e.code === 'KeyR') reset();
+    if (e.code === 'Space') e.preventDefault();
+  });
+  addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+  var FMAX = 2.0;
+  function driveHand(dt) {
+    t += dt;
+    if (item.light) { hand.x = target.x; hand.z = target.z; hand.vx = hand.vz = 0; }
+    else {       // 덜 감쇠된 스프링: 늦게 따라오고 지나친다
+      var k = 60, c = 7;
+      hand.vx += (k * (target.x - hand.x) - c * hand.vx) * dt; hand.vz += (k * (target.z - hand.z) - c * hand.vz) * dt;
+      hand.x += hand.vx * dt; hand.z += hand.vz * dt;
+    }
+    hand.vy *= Math.max(0, 1 - 2.5 * dt);       // 휠은 속도를 준다: 멈추려면 반대로 굴려야 한다
+    hand.y = Math.min(0.30, Math.max(0.006, hand.y + hand.vy * dt));
+    hand.yaw += ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 1.6 * dt;
+    if (down) { hand.gap = Math.max(0.004, hand.gap - 0.07 * dt); if (hand.gap <= 0.0125) hand.force = Math.min(FMAX, hand.force + 0.7 * dt); }
+    else { hand.gap = Math.min(0.02, hand.gap + 0.12 * dt); hand.force = 0; }
+    var a = item.steady ? 0 : 0.0012;   // 3.5mm·5~10Hz 는 "너무 떨린다"는 의견 → 1.2mm·1~3Hz
+    var tx = a * (Math.sin(t * 7) + .5 * Math.sin(t * 17 + 1)), tz = a * (Math.sin(t * 6 + 2) + .5 * Math.sin(t * 15)), ty = a * .6 * Math.sin(t * 11 + 4);
+    var m = S.mouth;
+    m.x += ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * 0.12 * dt;
+    m.y += ((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0)) * 0.12 * dt;
+    m.x = Math.max(-0.12, Math.min(0.12, m.x)); m.y = Math.max(0.09, Math.min(0.26, m.y));
+    m.on = !!keys.Space;
+    return NS.makeHand(hand.x + tx, hand.y + ty, hand.z + tz, hand.yaw, 50 * Math.PI / 180, hand.gap, hand.force);
+  }
+
+  var up = new THREE.Vector3(0, 1, 0), vD = new THREE.Vector3();
+  function draw(h) {
+    var x = S.x, base = COLORS[TYPES[typeIdx]];
+    for (var i = 0; i < S.n; i++) {
+      var a = i * 3;
+      dummy.position.set(x[a], S.active[i] ? x[a + 1] : -9, x[a + 2]); dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      col.setHex(S.pin[i] ? (S.slipping[i] & 1 ? 0xe25b45 : 0xf08a3c) : base);
+      inst.setColorAt(i, col);
+    }
+    inst.instanceMatrix.needsUpdate = true; inst.instanceColor.needsUpdate = true;
+    vD.set(h.D[0], h.D[1], h.D[2]);
+    for (var s = 0; s < 2; s++) {
+      var sg = s ? 1 : -1, g = S.gapEff * 0.5 * sg, L = NS.STICK.len * 0.5;
+      st[s].position.set(h.P[0] + h.A[0] * g + h.D[0] * L, h.P[1] + h.A[1] * g + h.D[1] * L, h.P[2] + h.A[2] * g + h.D[2] * L);
+      st[s].quaternion.setFromUnitVectors(up, vD);
+    }
+    mouth.position.set(S.mouth.x, S.mouth.y, S.mouth.z);
+    mouth.scale.setScalar(S.mouth.on ? 1.5 : 1);
+    renderer.render(scene, cam);
+  }
+
+  var hud = document.getElementById('hud'), simMs = 0, frameMs = 16.7, last = performance.now(), worst = 0, frames = 0;
+  function bar(v, mark) { return '<div class="bar"><i style="width:' + Math.min(100, v * 100).toFixed(0) + '%"></i>' + (mark != null ? '<u style="left:' + Math.min(100, mark * 100).toFixed(0) + '%"></u>' : '') + '</div>'; }
+  function showHud() {
+    var np = S.pinned ? hand.force / S.pinned : 0, cap = S.capacity || 0, load = S.load || 0;
+    hud.innerHTML =
+      '<b>' + TYPES[typeIdx] + '</b> ' + STRANDS + '가닥 x ' + NODES + '마디, 서브스텝 ' + SUB + '<br>' +
+      '화면 ' + (1000 / frameMs).toFixed(0) + ' fps / 시뮬 ' + simMs.toFixed(2) + ' ms (최악 ' + worst.toFixed(1) + ')<br>' +
+      '조임력 ' + hand.force.toFixed(2) + ' N' + bar(hand.force / FMAX) +
+      '마디당 조임 ' + np.toFixed(2) + ' N (빨간 선 넘으면 끊김)' + bar(np / (S.type.breakN * 1.5), 1 / 1.5) +
+      '하중 / 버팀 한계 ' + load.toFixed(3) + ' / ' + cap.toFixed(3) + ' N' + bar(cap ? load / cap : 0, 1) +
+      '집힌 마디 ' + S.pinned + ' · 먹은 양 ' + (S.eaten / S.n * 100).toFixed(0) + '% · 끊김 ' + S.cuts + '<br>' +
+      '<span class="' + (item.grip ? 'on' : '') + '">1 홈 젓가락</span> · <span class="' + (item.steady ? 'on' : '') + '">2 안정 밴드</span> · <span class="' + (item.light ? 'on' : '') + '">3 가벼운 장갑</span>';
+  }
+
+  function resize() { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
+  addEventListener('resize', resize); resize(); reset();
+
+  // ?bench : 브라우저 안에서 시뮬+그리기 시간을 재서 화면에 적는다 (헤드리스 측정용)
+  if (q.has('bench')) {
+    for (var f = 0; f < 240; f++) NS.step(S, 1 / 60, null);
+    var ts = [], td = [], h0 = NS.makeHand(0, 0.16, 0, 0, 0.87, 0.02, 0);
+    for (f = 0; f < 300; f++) {
+      var a0 = performance.now(); NS.step(S, 1 / 60, h0); var a1 = performance.now(); draw(h0); renderer.getContext().finish(); var a2 = performance.now();
+      ts.push(a1 - a0); td.push(a2 - a1);
+    }
+    var avg = function (v) { return (v.reduce(function (p, c) { return p + c; }) / v.length).toFixed(2); };
+    ts.sort(function (p, c) { return p - c; }); td.sort(function (p, c) { return p - c; });
+    hud.id = 'benchresult';
+    hud.textContent = 'BENCH strands=' + STRANDS + ' sub=' + SUB + ' sim_avg=' + avg(ts) + ' sim_p95=' + ts[285].toFixed(2) + ' draw_avg=' + avg(td) + ' draw_p95=' + td[285].toFixed(2) +
+      ' gl=' + renderer.getContext().getParameter(renderer.getContext().VERSION);
+    return;
+  }
+
+  function frame(now) {
+    var dtReal = now - last; last = now; frameMs += (dtReal - frameMs) * 0.05;
+    var h = driveHand(1 / 60);
+    var a = performance.now(); NS.step(S, 1 / 60, h); var ms = performance.now() - a;
+    simMs += (ms - simMs) * 0.05; if (++frames > 120 && ms > worst) worst = ms;
+    draw(h); if (frames % 6 === 0) showHud();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
