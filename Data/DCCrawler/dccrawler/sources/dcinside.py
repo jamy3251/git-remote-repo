@@ -33,6 +33,14 @@ _NICK_IP_RE = re.compile(r"\((\d{1,3}\.\d{1,3})\)\s*$")
 MIN_HTML_FOR_DRIFT = 2000
 
 
+def _type_of_path(path: str) -> str | None:
+    """목록 주소 경로 → 갤러리 종류. 목록 주소가 아니면 None."""
+    for gtype, prefix in _PATHS.items():
+        if path.startswith(prefix + "/lists"):
+            return gtype
+    return None
+
+
 def parse_author_id(nick: str | None, uid: str | None, ip: str | None) -> tuple[str | None, str]:
     """(author_id, author_id_kind). 고정닉 uid > 유동닉 ip 2옥텟 > 닉 문자열의 '(121.135)' > none."""
     uid = (uid or "").strip()
@@ -77,6 +85,8 @@ class DcinsideSource(BaseSource):
                 r = self.client.get(url)
                 r.encoding = "utf-8"
                 if r.status_code == 200 and self._parse_rows(r.text, gtype, gid):
+                    # 종류가 다르면 맞는 주소로 302를 준다. 그때 page가 빠지므로 도착한 주소의 종류를 쓴다.
+                    gtype = _type_of_path(r.url.path) or gtype
                     self._type_cache[gid] = gtype
                     return gtype
             except httpx_error():  # pragma: no cover

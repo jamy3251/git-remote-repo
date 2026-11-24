@@ -108,3 +108,32 @@ def test_review_to_post():
     assert p.rating == 1 and p.likes == 7 and p.author_id_kind == "none"
     assert p.created_at == "2026-07-10T09:00:00"
     assert "reviewId=gp:abc" in p.source_ref and "play.google.com" in p.source_ref
+
+
+def _redirecting_source(real_path):
+    """실제 종류가 아닌 주소는 real_path로 302(page 빠짐), mini는 404를 주는 가짜 디시."""
+    import httpx
+
+    def handler(req):
+        if req.url.path.startswith(real_path):
+            return httpx.Response(200, text=LIST_HTML)
+        if req.url.path.startswith("/mini"):
+            return httpx.Response(404)
+        return httpx.Response(302, headers={"Location": f"https://gall.dcinside.com{real_path}/lists/?id=g"})
+    src = DcinsideSource()
+    src.client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    return src
+
+
+def test_detect_type_follows_redirect_to_real_gallery_type():
+    assert _redirecting_source("/board")._detect_type("g", None) == "main"
+    assert _redirecting_source("/mgallery/board")._detect_type("g", "main") == "mgallery"
+
+
+def test_crawl_keeps_page_number_after_type_redirect():
+    src = _redirecting_source("/board")
+    urls = []
+    src.client.event_hooks["request"].append(lambda req: urls.append(str(req.url)))
+    src.crawl("g", 1, 2, delay=0)
+    assert [u for u in urls if u.endswith("page=2")] == ["https://gall.dcinside.com/board/lists/?id=g&page=2"]
+    assert not urls[-1].endswith("id=g")          # 마지막 요청이 page 없는 주소로 넘어가지 않는다
