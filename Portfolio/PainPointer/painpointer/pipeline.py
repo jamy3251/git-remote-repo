@@ -30,6 +30,7 @@ from .llm import LLM
 from .log import Timer, log_event
 from .models import Judgment, LLMCallRef, Query, Quote, Report, SourceStatus
 from .render import render_report
+from .promo import split_promo
 from .search import DEDUP_RULES_TEXT, search_corpus, semantic_search
 from .textnorm import NORM_VERSION, mask_author, query_hash
 
@@ -183,7 +184,10 @@ def generate_report(req: GenerateRequest, *, db_path: str | Path | None = None, 
                   n_semantic=len(sr.semantic_keys))
         say(f"검색 적중 {sr.n_raw}건 → 중복 제거 후 {len(sr.posts)}건"
             + (f" (의미 검색으로 추가 {len(sr.semantic_keys)}건)" if sr.semantic else ""))
-        hits = sr.posts
+        # 홍보 양식 글은 판정 전에 뺀다(적중 수·월별 분모에도 안 들어간다). report_hits는 뺀 글까지 남긴다(재검증 기준 키).
+        hits, promo = split_promo(sr.posts)
+        if promo:
+            say(f"홍보 글 {len(promo)}건 제외 → 판정 대상 {len(hits)}건")
         hit_keys = {k: "kw" for k in sr.kw_keys}
         for k in (sem or {}).get("keys_all", []):
             hit_keys.setdefault(k, "sem")
@@ -204,7 +208,7 @@ def generate_report(req: GenerateRequest, *, db_path: str | Path | None = None, 
         posts_by_key = {p.key: p for p in sample}
         metrics = aggregate(hits=hits, sample=sample, sampled=sampled, judgments=judgments, conn=conn, today=today,
                             sources=q.sources or None, merged=sr.merged, n_cached=n_cached, n_new=n_new,
-                            n_injection=n_injection, semantic_keys=sr.semantic_keys, semantic=sr.semantic)
+                            n_injection=n_injection, semantic_keys=sr.semantic_keys, semantic=sr.semantic, n_promo=len(promo))
         say(f"관련 {metrics.n_relevant}건 / 페인 신호 {metrics.n_pain}건" + (" — 근거 부족" if metrics.insufficient else ""))
 
         rel_posts = [posts_by_key[j.post_id] for j in judgments if j.status == "ok" and j.relevant and j.post_id in posts_by_key]

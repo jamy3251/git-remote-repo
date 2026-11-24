@@ -91,7 +91,8 @@ def pattern_hits(posts: list[Post]) -> int:
 def aggregate(*, hits: list[Post], sample: list[Post], sampled: bool, judgments: list[Judgment],
               conn: sqlite3.Connection, today: date, sources: list[str] | None,
               merged: dict[str, int], n_cached: int = 0, n_new: int = 0, n_injection: int = 0,
-              semantic_keys: set[str] | None = None, semantic: dict | None = None) -> Metrics:
+              semantic_keys: set[str] | None = None, semantic: dict | None = None,
+              n_promo: int = 0) -> Metrics:
     since = window_since(today)
     months = window_months(today)
     month_set = set(months)
@@ -145,7 +146,7 @@ def aggregate(*, hits: list[Post], sample: list[Post], sampled: bool, judgments:
         since=since, window_months=config.WINDOW_MONTHS,
         n_hit_semantic=sum(1 for p in hits if p.key in (semantic_keys or ())),
         n_relevant_semantic=sum(1 for j in relevant if j.post_id in (semantic_keys or ())),
-        semantic=semantic,
+        semantic=semantic, n_promo=n_promo,
     )
 
 

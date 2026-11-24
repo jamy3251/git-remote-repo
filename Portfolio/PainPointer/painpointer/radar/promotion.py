@@ -375,7 +375,8 @@ class Due:
 def current_hit_keys(store, conn, *, pain: str, terms: list[str], sources: list[str] | None, since_day: str,
                      embedder) -> set[str]:
     """지금 코퍼스에서 이 페인의 적중 키: 키워드 FTS 전체 + 의미 검색(임계 이상, 상한 없음)."""
-    from ..search import semantic_search
+    from ..promo import split_promo
+    from ..search import load_posts_by_keys, semantic_search
     from ..textnorm import fts_match
     match = fts_match(terms)
     keys = set(store.search_keys(match, sources=sources or None, since_day=since_day)) if match else set()
@@ -384,7 +385,8 @@ def current_hit_keys(store, conn, *, pain: str, terms: list[str], sources: list[
         sem = semantic_search(conn, vec, embedder, sources=sources or None, since_day=since_day,
                               threshold=config.SEMANTIC_THRESHOLD, cap=None)
         keys |= set(sem["keys_all"])
-    return keys
+    keep, _ = split_promo(load_posts_by_keys(store, sorted(keys)))   # 홍보 글이 쌓였다고 재검증하지 않는다
+    return {p.key for p in keep}
 
 
 def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path: str | Path | None = None,

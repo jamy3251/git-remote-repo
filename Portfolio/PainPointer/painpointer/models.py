@@ -90,6 +90,7 @@ class Metrics:
     n_hit_semantic: int = 0
     n_relevant_semantic: int = 0
     semantic: dict | None = None
+    n_promo: int = 0                 # 판정 전에 규칙으로 뺀 홍보 글(적중 수에 안 들어감)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -100,6 +100,7 @@ footer{margin-top:40px;padding-top:12px;border-top:1px solid var(--line);font-si
 
     <h3>중복 제거</h3>
     <div>{{ r.dedup_rules }}</div>
+    {% if m.n_promo %}<div>홍보 글 {{ m.n_promo|num }}건 제외 (공모전·모집 양식 규칙, 판정 전 · 적중 수에 포함 안 함)</div>{% endif %}
     <div>병합 {{ m.merged_duplicates|num }}건 (URL {{ m.merged_detail.get("url", 0) }} / 본문 해시 {{ m.merged_detail.get("body", 0) }} / 작성자+일자+제목 {{ m.merged_detail.get("author_title", 0) }}) · 정규화 규칙 v{{ r.norm_version }}</div>
 
     <h3>소스별 작성자 식별 등급</h3>
