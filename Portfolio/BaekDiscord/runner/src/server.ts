@@ -9,7 +9,7 @@ import { SessionManager } from "./sessions.js";
 import { presetInfos } from "./presets.js";
 import { languageInfos } from "./compiler/languages.js";
 import { compileAndRun, judge, Semaphore } from "./compiler/run.js";
-import { NOTIFY_EVENTS, Notifier, buildChannels, formatDigest, formatFinished, formatReview, formatStarted, type NotifyConfig, type SendResult } from "./notify.js";
+import { NOTIFY_EVENTS, Notifier, buildChannels, formatDigest, formatFinished, displayName, formatReview, formatStarted, resultText, type NotifyConfig, type SendResult } from "./notify.js";
 import { createBrain } from "./supervisor/brain.js";
 import { Supervisor } from "./supervisor/supervisor.js";
 import { DecisionLog, type LogRecord } from "./supervisor/decisions.js";
@@ -285,7 +285,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const p1 = r.findings.filter((f) => f.severity === "P1").length;
     const verdict = r.status === "failed" ? "실패" : r.verdict === "pass" ? "통과" : r.verdict === "fail" ? `수정 필요 (P1 ${p1}건, 전체 ${r.findings.length}건)` : "판단 보류";
     supervisor.log(r.verdict === "fail" ? "warn" : "info", reviewSessionId, "system", `교차검증 ${verdict}: ${entry.name}`);
-    void notifier.emit("review", formatReview(entry.name, verdict, r.summary));
+    void notifier.emit("review", formatReview(displayName(entry), verdict, r.summary));
   }
 
   async function recordWork(id: string): Promise<void> {
@@ -326,7 +326,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
     worklog.add(entry);
     broadcast({ type: "worklog_entry", entry });
-    void notifier.emit("done", formatFinished(entry));
+    void notifier.emit("done", formatFinished(entry, s.mode === "pipe" ? resultText(entry.tail) : null));
     const auto = sessions.crossReviewOf(id);
     if (auto && s.status === "exited") {
       startReview(id, auto, "review", "system").catch((e) => supervisor.log("error", id, "system", `자동 교차검증 실패: ${(e as Error).message}`));

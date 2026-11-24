@@ -105,8 +105,12 @@ describe("notifications from a running runner", () => {
     const r = await fetch(`http://127.0.0.1:${port}/runner/sessions`, { method: "POST", headers: auth, body: JSON.stringify({ preset: "custom", command: "echo notify-check", cwd: work, name: "알림 확인", goal: "시작과 끝" }) });
     expect(r.status).toBe(201);
     await until(() => received.some((t) => t.startsWith("[DevHub] 시작: 알림 확인")));
-    expect(received.find((t) => t.startsWith("[DevHub] 시작"))).toBe("[DevHub] 시작: 알림 확인 (custom)\n폴더: work\n목표: 시작과 끝");
+    expect(received.find((t) => t.startsWith("[DevHub] 시작"))).toBe("[DevHub] 시작: 알림 확인\n폴더: work · custom\n목표: 시작과 끝");
     await until(() => received.some((t) => t.startsWith("[DevHub] 완료: 알림 확인")));
-    expect(received.find((t) => t.startsWith("[DevHub] 완료"))).toContain("파일 변경 없음");
+    const done = received.find((t) => t.startsWith("[DevHub] 완료"))!;
+    expect(done).toContain("파일 변경 없음");
+    // A run-once session reports what it printed, not only its last line or the runner's own lines.
+    expect(done).toContain("notify-check");
+    expect(done).not.toContain("[runner]");
   });
 });

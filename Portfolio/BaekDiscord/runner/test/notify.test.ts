@@ -7,6 +7,9 @@ import {
   Notifier,
   buildChannels,
   discordChannel,
+  RESULT_MAX,
+  displayName,
+  resultText,
   formatDigest,
   formatFinished,
   formatReview,
@@ -95,7 +98,29 @@ describe("message text", () => {
   });
 
   it("start message carries the folder name, not the full path", () => {
-    expect(formatStarted(session({ goal: "환불 버그" }))).toBe("[DevHub] 시작: 결제 수정 (claude)\n폴더: Shop\n목표: 환불 버그");
+    expect(formatStarted(session({ goal: "환불 버그" }))).toBe("[DevHub] 시작: 결제 수정\n폴더: Shop · claude\n목표: 환불 버그");
+  });
+
+  it("a session started without a name is called by its goal, in every message", () => {
+    const auto = { id: "ec6834b5", name: "claude-print-ec6834b5", preset: "claude-print" };
+    expect(formatStarted(session({ ...auto, goal: "이 폴더를 세 줄로 요약해줘" }))).toBe("[DevHub] 시작: 이 폴더를 세 줄로 요약해줘\n폴더: Shop · claude-print");
+    expect(formatFinished(entry({ ...auto, goal: null, prompt: "첫 줄 지시\n둘째 줄" }))).toMatch(/^\[DevHub\] 완료: 첫 줄 지시\n/);
+    expect(formatDigest([session({ ...auto, goal: "요약" })], 60_000)).toContain("- 요약: 작업 중");
+    // A long goal is cut in the title and given whole on its own line.
+    const long = "가".repeat(80);
+    const lines = formatStarted(session({ ...auto, goal: long })).split("\n");
+    expect(lines[0]).toBe(`[DevHub] 시작: ${"가".repeat(49)}…`);
+    expect(lines[2]).toBe(`목표: ${long}`);
+    // Nothing to go by: the generated name stays.
+    expect(displayName({ ...auto, goal: null })).toBe("claude-print-ec6834b5");
+  });
+
+  it("a run-once session reports its whole answer, without the runner's own lines", () => {
+    const tail = ["[runner] > 요약해줘", "요약입니다.", "1. 첫째", "2. 둘째", "[runner] process exited (code 0)"];
+    expect(resultText(tail)).toBe("요약입니다.\n1. 첫째\n2. 둘째");
+    expect(formatFinished(entry({ summary: "정상 종료 · 2. 둘째" }), resultText(tail))).toBe("[DevHub] 완료: 결제 수정\n12분 · 파일 3개 (+40 −5)\n요약입니다.\n1. 첫째\n2. 둘째");
+    expect(resultText(["[runner] process exited (code 0)"])).toBeNull();
+    expect(resultText(["나".repeat(RESULT_MAX + 50)])).toHaveLength(RESULT_MAX);
   });
 
   it("digest lists running sessions, waiting ones first, and is null when nothing runs", () => {

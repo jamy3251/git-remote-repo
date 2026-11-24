@@ -6,6 +6,7 @@ import type { Brain, BrainDecision } from "./brain.js";
 import { detectPrompt, heuristicSuggestion, isSafeAutoInput, judgeHeuristically, type Judgment } from "./heuristics.js";
 import { answersPermission, nextHookPhase, type HookPhase, type HookSignal } from "../hooks.js";
 import { redactSecrets } from "../security.js";
+import { displayName } from "../notify.js";
 import { JUDGE_PROMPT_HASH } from "./brain.js";
 import type { DecisionLog } from "./decisions.js";
 
@@ -416,7 +417,7 @@ export class Supervisor extends EventEmitter {
     if (now - t.lastNotifyAt < 60_000) return;
     t.lastNotifyAt = now;
     try {
-      await this.opts.notify(redactSecrets(`[DevHub] ${s.name} (${s.preset})\n${text}`));
+      await this.opts.notify(redactSecrets(`[DevHub] ${displayName(s)}\n${text}`));
     } catch (e) {
       this.log("error", s.id, "system", `알림 실패: ${(e as Error).message.slice(0, 120)}`);
     }

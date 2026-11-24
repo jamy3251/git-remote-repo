@@ -201,14 +201,48 @@ export function duration(ms: number): string {
 
 const folderName = (cwd: string): string => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 
-export function formatStarted(s: SessionInfo): string {
-  return [`[DevHub] 시작: ${s.name} (${s.preset})`, `폴더: ${folderName(s.cwd)}`, ...(s.goal ? [`목표: ${clip(s.goal, 120)}`] : [])].join("\n");
+type Named = Pick<SessionInfo, "id" | "name" | "preset" | "goal"> & { prompt?: string | null };
+
+/**
+ * What to call a session in a message. A session started without a name is called "<preset>-<id>",
+ * which says nothing on a phone, so its goal (or instruction) stands in.
+ */
+export function displayName(s: Named): string {
+  if (s.name !== `${s.preset}-${s.id}`) return s.name;
+  const first = (s.goal?.trim() || s.prompt?.trim() || "").split(/\r?\n/)[0].trim();
+  return first ? clip(first, 50) : s.name;
 }
 
-export function formatFinished(e: WorkLogEntry): string {
+export function formatStarted(s: SessionInfo): string {
+  const title = displayName(s);
+  const goal = s.goal?.trim() ?? "";
+  // The goal line is dropped when the title already says all of it.
+  const goalLine = goal && goal !== title ? [`목표: ${clip(goal, 300)}`] : [];
+  return [`[DevHub] 시작: ${title}`, `폴더: ${folderName(s.cwd)} · ${s.preset}`, ...goalLine].join("\n");
+}
+
+/** Longest answer put into a message whole; longer ones are cut here. */
+export const RESULT_MAX = 800;
+
+/** The answer of a run-once session: its output without the runner's own lines. Null when empty. */
+export function resultText(tail: string[]): string | null {
+  const text = tail
+    .filter((l) => !l.startsWith("[runner]"))
+    .join("\n")
+    .trim();
+  return text ? clip(text, RESULT_MAX) : null;
+}
+
+/**
+ * `result` is the answer of a run-once session (see resultText). It replaces the one-line summary,
+ * which only keeps the last output line. Interactive sessions pass none: their output is screen
+ * drawing, not an answer.
+ */
+export function formatFinished(e: WorkLogEntry, result: string | null = null): string {
   const head = e.status === "exited" && (e.exitCode ?? 0) === 0 ? "완료" : e.status === "killed" ? "중단" : `실패${e.exitCode !== null ? ` (코드 ${e.exitCode})` : ""}`;
   const git = e.git && e.git.files.length ? `파일 ${e.git.files.length}개 (+${e.git.insertions} −${e.git.deletions})` : "파일 변경 없음";
-  return [`[DevHub] ${head}: ${e.name}`, `${duration(e.endedAt - e.startedAt)} · ${git}`, ...(e.summary ? [clip(e.summary, 400)] : [])].join("\n");
+  const body = result ?? (e.summary ? clip(e.summary, 400) : "");
+  return [`[DevHub] ${head}: ${displayName(e)}`, `${duration(e.endedAt - e.startedAt)} · ${git}`, ...(body ? [body] : [])].join("\n");
 }
 
 export function formatReview(name: string, verdict: string, summary: string): string {
@@ -227,6 +261,6 @@ export function formatDigest(sessions: SessionInfo[], now: number): string | nul
   const order = (s: SessionInfo) => (s.state === "waiting_input" ? 0 : s.state === "error" ? 1 : 2);
   const lines = [...running]
     .sort((a, b) => order(a) - order(b))
-    .map((s) => `- ${s.name}: ${STATE_LABEL[s.state] ?? s.state}${s.stateReason ? `, ${clip(s.stateReason, 60)}` : ""} (${duration(now - s.createdAt)}째)`);
+    .map((s) => `- ${displayName(s)}: ${STATE_LABEL[s.state] ?? s.state}${s.stateReason ? `, ${clip(s.stateReason, 60)}` : ""} (${duration(now - s.createdAt)}째)`);
   return [`[DevHub] 진행 상황 ${time}`, parts.join(" · "), ...lines].join("\n");
 }
