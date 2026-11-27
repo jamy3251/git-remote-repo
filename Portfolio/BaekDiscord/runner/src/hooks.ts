@@ -57,7 +57,9 @@ export function hookSettings(nodePath: string, scriptPath: string): { hooks: Rec
   // Forward slashes: the line runs under cmd on some setups and Git Bash on others.
   const command = `"${slash(nodePath)}" "${slash(scriptPath)}"`;
   const entry = [{ hooks: [{ type: "command", command, async: true, timeout: 10 }] }];
-  return { hooks: Object.fromEntries(HOOK_EVENTS.map((e) => [e, entry])) };
+  // SessionStart waits for the script: what it prints (the project's handoff records) becomes context for the session.
+  const start = [{ hooks: [{ type: "command", command, timeout: 10 }] }];
+  return { hooks: Object.fromEntries(HOOK_EVENTS.map((e) => [e, e === "SessionStart" ? start : entry])) };
 }
 
 export function writeHookSettings(dir: string, sessionId: string, nodePath: string, scriptPath: string): string {

@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import type { CrossReview, PlaybookInput, ReviewMode, ReviewerId, WorkLogEntry } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
-import { fmtDuration, shortPath } from "./labels";
+import { fmtDuration, shortPath, sessionTitle } from "./labels";
+import { WorktreeLine } from "./worktree-line";
 
 /** A new task to pre-fill (past instruction, or a fix for review findings). */
 export interface DraftRequest {
@@ -145,7 +146,7 @@ function Item({ entry: e, runner, onDraft, onPlaybook }: { entry: WorkLogEntry; 
       <button className="block w-full text-left" onClick={() => setOpen((v) => !v)}>
         <div className="flex items-baseline gap-2">
           <span className={`shrink-0 text-xs font-medium ${o.cls}`}>{o.text}</span>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{e.name}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{sessionTitle(e)}</span>
           <span className="shrink-0 text-[11px] text-muted">
             {new Date(e.endedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })} · {fmtDuration(e.startedAt, e.endedAt)}
           </span>
@@ -160,7 +161,13 @@ function Item({ entry: e, runner, onDraft, onPlaybook }: { entry: WorkLogEntry; 
         </div>
         <p className={`mt-1 text-[13px] leading-snug ${e.summarySource === "brain" ? "text-foreground" : "text-foreground/80"} ${open ? "" : "line-clamp-2"}`}>{e.summary}</p>
         {last && !open && <ReviewLine review={last} />}
+        {e.worktree?.state === "kept" && !open && <p className="mt-1 text-[11px] text-warn">격리된 작업 공간의 변경이 적용을 기다립니다</p>}
       </button>
+      {e.worktree && open && (
+        <div className="mt-2">
+          <WorktreeLine entry={e} runner={runner} />
+        </div>
+      )}
 
       {open && (
         <div className="mt-2 space-y-2">

@@ -15,7 +15,7 @@ type Load = { state: "loading" } | { state: "ready"; status: MessengerStatus } |
 export function MessengerBar({ runner }: { runner: RunnerApi }) {
   const { settings, status, info } = runner;
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [busy, setBusy] = useState<"test" | "digest" | null>(null);
+  const [busy, setBusy] = useState<"test" | "digest" | "briefing" | null>(null);
   const [lines, setLines] = useState<ResultLine[]>([]);
   const open = status === "open";
   const demo = info?.demo === true;
@@ -34,12 +34,12 @@ export function MessengerBar({ runner }: { runner: RunnerApi }) {
   // The demo runner has no HTTP API and sends nothing.
   if (demo) return null;
 
-  async function send(kind: "test" | "digest") {
+  async function send(kind: "test" | "digest" | "briefing") {
     setBusy(kind);
     setLines([]);
     try {
       const r = await runnerFetch<{ results: MessengerSendResult[]; sent?: boolean }>(settings, `/notify/${kind}`, { method: "POST" });
-      setLines(resultLines(r.results, r.sent ?? true));
+      setLines(kind === "briefing" && r.sent === false ? [{ text: "최근 24시간 인계 기록이 없어 보내지 않았습니다", ok: true }] : resultLines(r.results, r.sent ?? true));
     } catch (e) {
       setLines([{ text: (e as Error).message, ok: false }]);
     } finally {
@@ -73,6 +73,9 @@ export function MessengerBar({ runner }: { runner: RunnerApi }) {
             </button>
             <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void send("digest")} title="실행 중인 세션의 상태를 지금 메신저로 보냅니다">
               {busy === "digest" ? "보내는 중…" : "진행 상황 보내기"}
+            </button>
+            <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void send("briefing")} title="최근 24시간 동안 팀이 남긴 인계 기록을 묶어 지금 보냅니다">
+              {busy === "briefing" ? "보내는 중…" : "팀 브리핑 보내기"}
             </button>
           </span>
         </>

@@ -7,6 +7,8 @@ import { useAttention } from "@/lib/runner/use-attention";
 import { metricItems } from "@/lib/runner/metrics";
 import { NotifyBar } from "@/components/control/notify-bar";
 import { MessengerBar } from "@/components/control/messenger-bar";
+import { HandoffView } from "@/components/control/handoff-view";
+import { QueueBar } from "@/components/control/queue-bar";
 import { RunnerSettingsBar } from "@/components/runner-settings-bar";
 import { Overview } from "@/components/control/overview";
 import { RemotePanel } from "@/components/control/remote-panel";
@@ -84,6 +86,7 @@ export function ControlView() {
           {tab === "chat" && <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => setTab("log")} className="h-full" />}
           {tab === "sessions" && (
             <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
+              <QueueBar runner={runner} />
               <SessionsSection runner={runner} />
               <AppPanel />
               <SupervisorBar runner={runner} />
@@ -105,8 +108,9 @@ export function ControlView() {
             </div>
           )}
           {tab === "log" && (
-            <div className="h-full overflow-y-auto px-3 py-3">
+            <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
               <WorkLogView runner={runner} onDraft={reuse} onPlaybook={toPlaybook} />
+              <HandoffView runner={runner} onDraft={reuse} />
             </div>
           )}
           {tab === "playbook" && (
@@ -140,15 +144,18 @@ export function ControlView() {
       </div>
 
       <RunnerSettingsBar settings={runner.settings} status={runner.status} nextRetryAt={runner.nextRetryAt} rttMs={runner.rttMs} onSave={runner.updateSettings} onConnect={runner.connect} error={runner.lastError} />
-      <SupervisorBar runner={runner} />
-      <NotifyBar attention={attention} />
-      <MessengerBar runner={runner} />
       <Overview sessions={runner.sessions} workspaces={runner.workspaces} />
+      <SupervisorBar runner={runner} />
+      <div className="grid gap-3 xl:flex xl:[&>*]:flex-1">
+        <NotifyBar attention={attention} />
+        <MessengerBar runner={runner} />
+      </div>
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="space-y-3">
           <NewTaskForm runner={runner} draft={draft} />
           <RemotePanel tunnel={runner.tunnel} runner={runner} />
+          <QueueBar runner={runner} />
           <SessionsSection runner={runner} />
           <EventLog events={runner.events} sessions={runner.sessions} />
         </div>
@@ -164,6 +171,7 @@ export function ControlView() {
             <Feed runner={runner} onOpenTerminal={setTermId} className="min-h-0 flex-1" />
           </div>
           <WorkLogView runner={runner} onDraft={reuse} onPlaybook={(d) => setPlaybookDraft(d)} className="max-h-[70vh] overflow-y-auto" />
+          <HandoffView runner={runner} onDraft={reuse} className="max-h-[70vh] overflow-y-auto" />
           <div className="card space-y-2 p-3">
             <h2 className="text-sm font-medium">난제 해결 사전</h2>
             <PlaybookView key={playbookDraft ? "draft" : "list"} runner={runner} draft={playbookDraft} onDraftConsumed={() => setPlaybookDraft(null)} />
@@ -216,7 +224,7 @@ function MobileShell({ runner, tab, setTab, children }: { runner: RunnerApi; tab
       <DemoBanner demo={runner.info?.demo} />
       <TunnelBanner tunnel={runner.tunnel} runner={runner} />
       <div className="min-h-0 flex-1">{children}</div>
-      <nav className="grid grid-cols-5 border-t border-border bg-surface" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} aria-label="관제 메뉴">
+      <nav className="grid grid-cols-6 border-t border-border bg-surface" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} aria-label="관제 메뉴">
         {tabs.map((t) => (
           <button key={t.id} className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[13px] ${tab === t.id ? "text-foreground" : "text-muted"}`} onClick={() => setTab(t.id)} aria-current={tab === t.id ? "page" : undefined}>
             {tab === t.id && <span className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-accent" />}

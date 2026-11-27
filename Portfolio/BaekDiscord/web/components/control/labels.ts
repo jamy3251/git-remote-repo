@@ -64,3 +64,14 @@ export function shortPath(p: string, max = 36): string {
   }
   return `…/${out}`;
 }
+
+/**
+ * What to call a session on screen. A session started without a name gets "<preset>-<id>" from the
+ * runner; its goal (or instruction) says more, so the first line of that is shown instead.
+ */
+export function sessionTitle(s: { id: string; name: string; preset: string; goal?: string | null; prompt?: string | null; promptLine?: string | null }): string {
+  if (s.name !== `${s.preset}-${s.id}`) return s.name;
+  const first = (s.goal?.trim() || s.prompt?.trim() || s.promptLine?.trim() || "").split(/\r?\n/)[0].trim();
+  if (!first) return s.name;
+  return first.length > 50 ? `${first.slice(0, 49)}…` : first;
+}

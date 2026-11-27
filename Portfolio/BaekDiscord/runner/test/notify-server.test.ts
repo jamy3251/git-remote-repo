@@ -78,7 +78,7 @@ describe("notifications from a running runner", () => {
 
   it("reports the configured channels", async () => {
     const r = await fetch(`http://127.0.0.1:${port}/runner/notify`, { headers: auth });
-    expect(await r.json()).toEqual({ channels: ["discord"], events: ["start", "wait", "done", "review", "digest"], digestMin: 0 });
+    expect(await r.json()).toEqual({ channels: ["discord"], events: ["start", "wait", "done", "review", "digest"], digestMin: 0, briefingAt: null });
   });
 
   it("sends a test message and returns the result per channel", async () => {

@@ -15,8 +15,8 @@ import path from "node:path";
 import { redactSecrets, registerExactSecret } from "./security.js";
 import type { SessionInfo, WorkLogEntry } from "./protocol.js";
 
-export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest";
-export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest"];
+export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing";
+export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing"];
 
 export interface NotifyConfig {
   webhook: string | null;
@@ -30,6 +30,8 @@ export interface NotifyConfig {
   events: NotifyEvent[];
   /** Link put on messages that support one (the dashboard address you open from the phone). */
   linkUrl: string | null;
+  /** Local time ("09:00") of the daily team briefing from handoff records; null turns it off. */
+  briefingAt?: string | null;
 }
 
 type Fetch = typeof fetch;

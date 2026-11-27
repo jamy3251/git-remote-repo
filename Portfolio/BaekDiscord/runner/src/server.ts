@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RunnerConfig } from "./config.js";
-import type { ClientMessage, CompileRequest, CreateSessionRequest, CrossReview, FolderOverlap, GitFileChange, Policy, ReviewMode, ReviewerId, ServerMessage, SessionInfo, SupervisorEvent, WorkLogEntry } from "./protocol.js";
+import type { ClientMessage, CompileRequest, CreateSessionRequest, CrossReview, FolderOverlap, GitFileChange, Policy, HandoffProject, QueuedJob, ReviewMode, WorktreeInfo, ReviewerId, ServerMessage, SessionInfo, SupervisorEvent, WorkLogEntry } from "./protocol.js";
 import { SessionManager } from "./sessions.js";
 import { presetInfos } from "./presets.js";
 import { languageInfos } from "./compiler/languages.js";
@@ -31,6 +31,11 @@ import { RunnerError, errorInfo, toErrorInfo, type ErrorCode } from "./errors.js
 import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } from "./tunnelidle.js";
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
+import { JobQueue } from "./queue.js";
+import { applyWorktree, createWorktree, discardWorktree } from "./worktree.js";
+import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
+import { randomUUID } from "node:crypto";
+import { HANDOFF_DIR, authorOf, compactHandoffs, buildHandoff, conversationContext, extractHandoff, findHandoffRoot, initHandoffs, listHandoffs, ownRecord, recordName, relFolder, relevantHandoffs, resolveOpen, stripHandoffBlock, wrapPrompt, writeHandoff } from "./handoff.js";
 
 export const RUNNER_VERSION = "0.2.0";
 const API_PREFIX = "/runner";
@@ -142,6 +147,12 @@ export function createRunnerServer(cfg: RunnerConfig) {
     beforeSpawn: (info) => {
       if (!info.tags.includes("review")) gitBaseline.set(info.id, gitChangesSync(info.cwd));
     },
+    // A project with handoff records: earlier records go in front of the instruction, and the AI is asked for a new one.
+    wrapPrompt: (info, prompt, req) => {
+      if (req.handoff === false || info.tags.includes("review")) return prompt;
+      const root = findHandoffRoot(info.cwd, cfg.cwdRoot);
+      return root ? wrapPrompt(prompt, relevantHandoffs(resolveOpen(listHandoffs(root)), relFolder(root, info.cwd))) : prompt;
+    },
   });
   const brain = createBrain({
     preference: cfg.supervisor.brain,
@@ -229,6 +240,67 @@ export function createRunnerServer(cfg: RunnerConfig) {
     claude: claudeActivity(),
   });
   const worklog = new WorkLog(path.join(process.cwd(), ".data", "worklog.jsonl"));
+  const queue = new JobQueue();
+  /** Sessions working in their own worktree, until their work-log entry carries it. */
+  const worktrees = new Map<string, WorktreeInfo>();
+  const limitTimers = new Map<string, NodeJS.Timeout>();
+  const stopReasons = new Map<string, string>();
+  const runningCount = () => sessions.list().filter((s) => s.status === "running").length;
+
+  type StartResult = { session: SessionInfo } | { queued: QueuedJob } | { overlaps: FolderOverlap[] };
+  /**
+   * Start a session the way every client asks for one: folder overlap check (not for a worktree, which
+   * cannot collide), the queue when every slot is taken, and a worktree of its own when asked.
+   */
+  function startSession(req: CreateSessionRequest, actor: "human" | "system", via: string): StartResult {
+    const overlaps = req.worktree ? [] : overlapsFor(req);
+    if (overlaps.length) return { overlaps };
+    if (req.queue === true && runningCount() >= cfg.maxSessions) {
+      const job = queue.add(req);
+      supervisor.log("action", null, actor, `대기열에 넣음(${via}): ${req.name || req.goal?.slice(0, 40) || req.preset} · 앞에 ${queue.size - 1}개`);
+      return { queued: job };
+    }
+    let wt: WorktreeInfo | null = null;
+    if (req.worktree === true) wt = createWorktree(sessions.resolveCwd(req.cwd), randomUUID().slice(0, 8), process.env.RUNNER_WORKTREE_DIR ?? null);
+    try {
+      const session = sessions.create(req, wt ? { cwd: wt.cwd } : {});
+      if (wt) worktrees.set(session.id, wt);
+      supervisor.log("action", session.id, actor, `세션 생성(${via}): ${session.name} (${session.preset}) @ ${session.cwd}${wt ? ` · 작업 공간 ${wt.branch}` : ""}`);
+      return { session };
+    } catch (e) {
+      if (wt) discardWorktree(wt);
+      throw e;
+    }
+  }
+
+  function drainQueue(): void {
+    if (!queue.size) return;
+    queue.drain((job) => {
+      if (runningCount() >= cfg.maxSessions) return { result: "full" };
+      try {
+        const r = startSession(job.req, "system", "대기열");
+        if ("overlaps" in r) return { result: "busy", reason: overlapMessage(r.overlaps) };
+        if ("queued" in r) return { result: "full" };
+        broadcast({ type: "created", session: r.session });
+        return { result: "started" };
+      } catch (e) {
+        supervisor.log("error", null, "system", `대기열 작업을 시작하지 못해 뺐습니다: ${(e as Error).message}`);
+        return { result: "failed" };
+      }
+    });
+  }
+
+  /** Apply or discard the worktree of a finished session; the work-log entry keeps the outcome. */
+  function settleWorktree(entryId: string, action: "apply" | "discard"): WorkLogEntry {
+    const entry = worklog.get(entryId);
+    if (!entry?.worktree) throw new RunnerError("not_found", `작업 공간이 있는 작업 내역 ${entryId} 없음`);
+    if (sessions.get(entryId)?.status === "running") throw new RunnerError("busy", "세션이 아직 실행 중입니다");
+    const next = action === "apply" ? applyWorktree(entry.worktree) : discardWorktree(entry.worktree);
+    const updated = worklog.update(entryId, { worktree: next })!;
+    broadcast({ type: "worklog_entry", entry: updated });
+    supervisor.log(next.error ? "warn" : "action", entryId, "human", next.error ? `작업 공간 ${action === "apply" ? "적용" : "버리기"} 실패: ${next.error}` : `작업 공간 ${action === "apply" ? "적용" : "버림"}: ${next.branch}`);
+    return updated;
+  }
   const summarizing = new Set<string>();
   const playbook = new PlaybookStore(process.env.RUNNER_PLAYBOOK_DIR ?? path.resolve(process.cwd(), "..", "docs", "playbook"), brain);
   const products = new ProductStore(cfg.cwdRoot, path.join(process.cwd(), ".data", "products.json"), { worklog: () => worklog.list(500), brain });
@@ -297,6 +369,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const after = gitChangesSync(s.cwd);
     const before = gitBaseline.get(id) ?? null;
     gitBaseline.delete(id);
+    const handoffRoot = sessions.handoffOf(id) ? findHandoffRoot(s.cwd, cfg.cwdRoot) : null;
+    const handoffBody = handoffRoot ? extractHandoff(sessions.history(id)) : null;
+    const tailLines = sessions.tail(id, handoffBody ? 140 : 80);
     const entry: WorkLogEntry = {
       id,
       name: s.name,
@@ -309,12 +384,24 @@ export function createRunnerServer(cfg: RunnerConfig) {
       status: s.status,
       exitCode: s.exitCode,
       bytes: s.bytes,
-      tail: sessions.tail(id, 80).map((l) => redactSecrets(l).slice(0, 400)),
+      // The handoff block is saved as its own file; in the log and in messages it would only repeat.
+      tail: (handoffBody ? stripHandoffBlock(tailLines).slice(-80) : tailLines).map((l) => redactSecrets(l).slice(0, 400)),
       git: git ? gitDelta(before, { ...git, changed: after ?? git.changed }) : null,
       summary: "",
       summarySource: "heuristic",
     };
     entry.summary = heuristicSummary(entry);
+    const wt = worktrees.get(id);
+    if (wt) {
+      entry.worktree = wt;
+      worktrees.delete(id);
+    }
+    const stopped = stopReasons.get(id);
+    if (stopped) {
+      entry.stopReason = stopped;
+      entry.summary = `${stopped} · ${entry.summary}`;
+      stopReasons.delete(id);
+    }
     if (git && entry.git?.files.length) {
       try {
         const diff = await collectDiff(git.repoRoot, entry.git.files);
@@ -322,6 +409,20 @@ export function createRunnerServer(cfg: RunnerConfig) {
         fs.writeFileSync(diffFile(id), diff, "utf8");
       } catch {
         /* no copy: a later review falls back to the live diff */
+      }
+    }
+    if (handoffRoot) {
+      try {
+        // A conversation is told to write its own record file; do not add a second one next to it.
+        const own = ownRecord(handoffRoot, id);
+        if (own) supervisor.log("info", id, "system", `인계 기록 저장: ${relFolder(handoffRoot, path.join(handoffRoot, HANDOFF_DIR, own))} (세션이 직접 씀)`);
+        const handoff = own ? null : buildHandoff(entry, handoffBody, { root: handoffRoot, author: authorOf(s.cwd) });
+        if (handoff) {
+          const file = writeHandoff(handoffRoot, handoff);
+          supervisor.log("info", id, "system", `인계 기록 저장: ${relFolder(handoffRoot, file)}${handoffBody ? "" : " (AI가 남기지 않아 본 것만 기록)"}`);
+        }
+      } catch (e) {
+        supervisor.log("error", id, "system", `인계 기록 저장 실패: ${(e as Error).message}`);
       }
     }
     worklog.add(entry);
@@ -351,6 +452,17 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
   }
 
+  /** Records of the project `cwd` belongs to, or of every project the runner has worked in. */
+  function handoffProjects(cwdInput: string | null): HandoffProject[] {
+    const folders = cwdInput ? [sessions.resolveCwd(cwdInput)] : [...sessions.list().map((s) => s.cwd), ...worklog.list(300).map((e) => e.worktree?.original ?? e.cwd)];
+    const roots = new Set<string>();
+    for (const f of folders) {
+      const root = findHandoffRoot(f, cfg.cwdRoot);
+      if (root) roots.add(root);
+    }
+    return [...roots].map((root) => ({ root, entries: resolveOpen(listHandoffs(root)).slice(0, 200) }));
+  }
+
   async function refine(text: string, cwdInput?: string) {
     const listing = listFolder(cfg.cwdRoot, cwdInput ?? null);
     const git = await gitSummary(listing.path).catch(() => null);
@@ -377,10 +489,25 @@ export function createRunnerServer(cfg: RunnerConfig) {
   sessions.on("output", (id: string, data: string) => broadcast({ type: "output", id, data }, (c) => c.attached.has(id)));
   sessions.on("exit", (id: string, exitCode: number | null, status) => {
     broadcast({ type: "exit", id, exitCode, status });
+    clearTimeout(limitTimers.get(id));
+    limitTimers.delete(id);
     // Record the finished session once its last output and the git state have settled.
     setTimeout(() => void recordWork(id), 1500);
+    // A slot is free: start what waits.
+    setTimeout(drainQueue, 200);
   });
   sessions.on("created", (session: SessionInfo) => {
+    const limit = sessions.maxMinutesOf(session.id);
+    if (limit) {
+      const t = setTimeout(() => {
+        if (sessions.get(session.id)?.status !== "running") return;
+        stopReasons.set(session.id, `시간 제한 ${limit}분 초과로 중단`);
+        supervisor.log("warn", session.id, "system", `시간 제한 ${limit}분이 지나 세션을 멈췄습니다`);
+        sessions.kill(session.id);
+      }, limit * 60_000);
+      t.unref?.();
+      limitTimers.set(session.id, t);
+    }
     // Reviewer sessions report through their verdict, not as work of their own.
     if (!session.tags.includes("review")) void notifier.emit("start", formatStarted(session));
   });
@@ -457,6 +584,20 @@ export function createRunnerServer(cfg: RunnerConfig) {
   };
   const digestTimer = notifier.wants("digest") && notifyCfg.digestMin > 0 ? setInterval(() => void sendDigest(), notifyCfg.digestMin * 60_000) : null;
   digestTimer?.unref?.();
+  const sendBriefing = async (): Promise<SendResult[] | null> => {
+    const text = briefingText(handoffProjects(null));
+    return text ? notifier.send(text) : null;
+  };
+  let briefingTimer: NodeJS.Timeout | null = null;
+  const scheduleBriefing = () => {
+    if (!notifyCfg.briefingAt || !notifier.wants("briefing")) return;
+    briefingTimer = setTimeout(() => {
+      void sendBriefing().catch(() => undefined);
+      scheduleBriefing();
+    }, nextBriefingAt(notifyCfg.briefingAt) - Date.now());
+    briefingTimer.unref?.();
+  };
+  scheduleBriefing();
   tunnel.on("warn", (m: string) => supervisor.log("warn", null, "system", m));
   supervisor.start();
 
@@ -535,6 +676,22 @@ export function createRunnerServer(cfg: RunnerConfig) {
       const signal = parseHookBody(body);
       if (!signal) return reject("bad_request", "not a hook call: expected { id, ts, payload.hook_event_name }");
       if (supervisor.hookSignal(sid, signal) === "duplicate") return reject("hook_duplicate", "hook call already handled");
+      // A starting conversation gets the project's handoff records and where to leave its own.
+      if (signal.event === "SessionStart") {
+        try {
+          const s = sessions.get(sid);
+          const root = s && sessions.handoffOf(sid) && !s.tags.includes("review") ? findHandoffRoot(s.cwd, cfg.cwdRoot) : null;
+          if (s && root) {
+            const author = authorOf(s.cwd);
+            const folder = relFolder(root, s.cwd);
+            const git = await gitSummary(s.cwd).catch(() => null);
+            const file = path.join(root, HANDOFF_DIR, `${recordName(s.createdAt, author, sid)}.md`);
+            return json(200, { ok: true, context: conversationContext(relevantHandoffs(resolveOpen(listHandoffs(root)), folder), { file, author, folder, branch: git?.branch ?? null, agent: s.preset }) });
+          }
+        } catch {
+          /* no context: the session starts as it would without records */
+        }
+      }
       return json(200, { ok: true });
     }
     if (!httpLimiter.allow(client)) return fail("rate_limited", "too many requests");
@@ -560,13 +717,28 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (route === "/tunnel" && req.method === "GET") return json(200, { status: tunnel.status() });
       if (route === "/products" && req.method === "GET") return json(200, await products.list(url.searchParams.get("refresh") === "1"));
       if (route === "/worklog" && req.method === "GET") return json(200, { entries: worklog.list(Number(url.searchParams.get("limit")) || 50) });
-      if (route === "/notify" && req.method === "GET") return json(200, { channels: notifier.names, events: notifyCfg.events, digestMin: notifyCfg.digestMin });
+      if (route === "/notify" && req.method === "GET") return json(200, { channels: notifier.names, events: notifyCfg.events, digestMin: notifyCfg.digestMin, briefingAt: notifyCfg.briefingAt ?? null });
+      if (route === "/notify/briefing" && req.method === "POST") {
+        if (!notifier.enabled) return fail("bad_request", "알림 채널이 없습니다. docs/notify.md를 보고 채널을 설정하세요.");
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "notify rate limit");
+        const results = await sendBriefing();
+        return json(200, { results: results ?? [], sent: results !== null });
+      }
       if ((route === "/notify/test" || route === "/notify/digest") && req.method === "POST") {
         if (!notifier.enabled) return fail("bad_request", "알림 채널이 없습니다. NOTIFY_TELEGRAM_TOKEN, NOTIFY_KAKAO_REST_KEY, SUPERVISOR_NOTIFY_WEBHOOK 중 하나를 설정하고 러너를 다시 시작하세요.");
         if (!aiLimiter.allow(client)) return fail("rate_limited", "notify rate limit");
         if (route === "/notify/test") return json(200, { results: await notifier.send("[DevHub] 알림 시험입니다. 이 메시지가 보이면 연결된 것입니다.") });
         const results = await sendDigest();
         return json(200, { results: results ?? [], sent: results !== null });
+      }
+      if (route === "/handoffs" && req.method === "GET") return json(200, { projects: handoffProjects(url.searchParams.get("cwd")) });
+      if (route === "/handoffs/init" && req.method === "POST") {
+        const body = (await readJson(req, 4000)) as { cwd?: string };
+        if (typeof body.cwd !== "string" || !body.cwd.trim()) return fail("bad_request", "cwd required");
+        const root = sessions.resolveCwd(body.cwd);
+        initHandoffs(root);
+        supervisor.log("action", null, "human", `인계 기록 시작: ${root}`);
+        return json(200, { projects: handoffProjects(root) });
       }
       if (route === "/refine" && req.method === "POST") {
         const body = (await readJson(req, 64_000)) as { text?: string; cwd?: string };
@@ -589,15 +761,50 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }
       if (route === "/sessions" && req.method === "POST") {
         const body = (await readJson(req, 64_000)) as CreateSessionRequest;
-        const overlaps = overlapsFor(body);
-        if (overlaps.length) {
-          const { status, ...info } = errorInfo("folder_busy", overlapMessage(overlaps));
-          return json(status, { ...info, overlaps });
+        const r = startSession(body, "human", "HTTP");
+        if ("overlaps" in r) {
+          const { status, ...info } = errorInfo("folder_busy", overlapMessage(r.overlaps));
+          return json(status, { ...info, overlaps: r.overlaps });
         }
-        const session = sessions.create(body);
-        supervisor.log("action", session.id, "human", `세션 생성(HTTP): ${session.name}`);
-        broadcast({ type: "created", session });
-        return json(201, { session });
+        if ("queued" in r) return json(202, { queued: r.queued });
+        broadcast({ type: "created", session: r.session });
+        return json(201, { session: r.session });
+      }
+      if (route === "/queue" && req.method === "GET") return json(200, { jobs: queue.list(), running: runningCount(), max: cfg.maxSessions });
+      const queueRoute = route.match(/^\/queue\/([A-Za-z0-9_-]{1,64})\/cancel$/);
+      if (queueRoute && req.method === "POST") {
+        if (!queue.remove(queueRoute[1])) return fail("not_found", "대기열에 없습니다");
+        supervisor.log("action", null, "human", `대기열에서 뺌: ${queueRoute[1]}`);
+        return json(200, { jobs: queue.list() });
+      }
+      const wtRoute = route.match(/^\/worktrees\/([A-Za-z0-9_-]{1,64})\/(apply|discard)$/);
+      if (wtRoute && req.method === "POST") return json(200, { entry: settleWorktree(wtRoute[1], wtRoute[2] as "apply" | "discard") });
+      if (route === "/templates" && req.method === "GET") {
+        const cwd = sessions.resolveCwd(url.searchParams.get("cwd") ?? undefined);
+        const root = findTemplateRoot(cwd, cfg.cwdRoot);
+        return json(200, { root, templates: root ? listTemplates(root) : [] });
+      }
+      if (route === "/templates" && req.method === "POST") {
+        const body = (await readJson(req, 32_000)) as { cwd?: string; title?: string; prompt?: string; goal?: string; preset?: string };
+        const cwd = sessions.resolveCwd(body.cwd);
+        const root = findTemplateRoot(cwd, cfg.cwdRoot) ?? findHandoffRoot(cwd, cfg.cwdRoot) ?? cwd;
+        const template = saveTemplate(root, body);
+        supervisor.log("action", null, "human", `지시 템플릿 저장: ${template.title} @ ${root}`);
+        return json(200, { root, template });
+      }
+      if (route === "/issues" && req.method === "GET") {
+        const cwd = sessions.resolveCwd(url.searchParams.get("cwd") ?? undefined);
+        const issues = await listIssues(cwd);
+        return json(200, { issues: issues.map((i) => ({ ...i, prompt: issuePrompt(i) })) });
+      }
+      if (route === "/handoffs/compact" && req.method === "POST") {
+        const body = (await readJson(req, 4000)) as { cwd?: string; days?: number };
+        const root = findHandoffRoot(sessions.resolveCwd(body.cwd), cfg.cwdRoot);
+        if (!root) return fail("not_found", "이 폴더에는 인계 기록이 없습니다");
+        const days = typeof body.days === "number" && body.days >= 1 ? Math.floor(body.days) : undefined;
+        const done = compactHandoffs(root, days);
+        if (done) supervisor.log("action", null, "human", `인계 기록 정리: ${done.folded}건을 하나로 묶음 @ ${root}`);
+        return json(200, { folded: done?.folded ?? 0, projects: handoffProjects(root) });
       }
       const sessionRoute = route.match(/^\/sessions\/([A-Za-z0-9_-]{1,64})\/(input|kill|output|workspace)$/);
       if (sessionRoute) {
@@ -747,16 +954,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
         case "presets":
           return send(state, { type: "presets", presets: presetInfos() });
         case "create": {
-          const overlaps = overlapsFor(msg.req);
-          if (overlaps.length) {
-            const { status: _status, error, ...rest } = errorInfo("folder_busy", overlapMessage(overlaps));
+          const r = startSession(msg.req, "human", "관제");
+          if ("overlaps" in r) {
+            const { status: _status, error, ...rest } = errorInfo("folder_busy", overlapMessage(r.overlaps));
             void _status;
-            return send(state, { type: "error", message: error, ...rest, overlaps, ...(msg.reqId ? { reqId: msg.reqId } : {}) });
+            return send(state, { type: "error", message: error, ...rest, overlaps: r.overlaps, ...(msg.reqId ? { reqId: msg.reqId } : {}) });
           }
-          const session = sessions.create(msg.req);
-          state.attached.add(session.id);
-          supervisor.log("action", session.id, "human", `세션 생성: ${session.name} (${session.preset}) @ ${session.cwd}`);
-          broadcast({ type: "created", session, reqId: msg.reqId });
+          if ("queued" in r) return;
+          state.attached.add(r.session.id);
+          broadcast({ type: "created", session: r.session, reqId: msg.reqId });
           return;
         }
         case "attach": {
@@ -977,6 +1183,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
       new Promise<void>((resolve) => {
         clearInterval(heartbeat);
         if (digestTimer) clearInterval(digestTimer);
+        if (briefingTimer) clearTimeout(briefingTimer);
+        for (const t of limitTimers.values()) clearTimeout(t);
         supervisor.stop();
         tunnel.stop();
         sessions.killAll();

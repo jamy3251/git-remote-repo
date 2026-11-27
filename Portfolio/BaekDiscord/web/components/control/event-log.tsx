@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { SessionInfo, SupervisorEvent } from "@/lib/runner/protocol";
-import { actorLabel, fmtTime, levelCls } from "./labels";
+import { actorLabel, fmtTime, levelCls, sessionTitle } from "./labels";
 
 interface Props {
   events: SupervisorEvent[];
@@ -14,7 +14,7 @@ type LevelFilter = "all" | SupervisorEvent["level"];
 export function EventLog({ events, sessions }: Props) {
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [open, setOpen] = useState(true);
-  const names = useMemo(() => new Map(sessions.map((s) => [s.id, s.name])), [sessions]);
+  const names = useMemo(() => new Map(sessions.map((s) => [s.id, sessionTitle(s)])), [sessions]);
   const rows = useMemo(() => {
     const list = filter === "all" ? events : events.filter((e) => e.level === filter);
     return list.slice(-300).reverse();

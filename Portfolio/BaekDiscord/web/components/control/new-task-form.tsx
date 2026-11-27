@@ -5,6 +5,8 @@ import type { Policy, RefinedPrompt } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { policyLabel, policyOptions } from "./labels";
 import { FolderPicker, rememberFolder } from "./folder-picker";
+import { HandoffLine } from "./handoff-line";
+import { TaskSources } from "./task-sources";
 
 /** Pre-fill from elsewhere (work log "이 지시로 다시"); `nonce` makes a repeat of the same draft apply again. */
 export interface TaskDraft {
@@ -39,6 +41,11 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
   const [refining, setRefining] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
   const [verify, setVerify] = useState(false);
+  const [handoff, setHandoff] = useState(true);
+  const [worktree, setWorktree] = useState(false);
+  const [waitInQueue, setWaitInQueue] = useState(true);
+  const [maxMinutes, setMaxMinutes] = useState("");
+  const [budgetUsd, setBudgetUsd] = useState("");
 
   // Apply a draft handed over from the work log.
   const [appliedNonce, setAppliedNonce] = useState<number | null>(null);
@@ -91,6 +98,11 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       policy,
       tags: ["control"],
       crossReview: verify && canVerify ? "auto" : undefined,
+      handoff: handoff ? undefined : false,
+      worktree: worktree || undefined,
+      queue: waitInQueue || undefined,
+      maxMinutes: Number(maxMinutes) > 0 ? Number(maxMinutes) : undefined,
+      budgetUsd: preset.id === "claude-print" && Number(budgetUsd) > 0 ? Number(budgetUsd) : undefined,
     });
     setPrompt("");
     setGoal("");
@@ -133,6 +145,23 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
             </select>
             {preset && <span className="mt-1 block text-xs text-muted">{preset.description}</span>}
           </label>
+
+          {preset?.acceptsPrompt && (
+            <TaskSources
+              runner={runner}
+              cwd={cwd}
+              prompt={prompt}
+              goal={goal}
+              preset={preset.id}
+              onPick={(t) => {
+                setPrompt(t.prompt);
+                setGoal(t.goal ?? "");
+                if (t.name) setName(t.name);
+                if (t.preset && choices.some((c) => c.id === t.preset)) setPresetId(t.preset);
+                setRefined(null);
+              }}
+            />
+          )}
 
           {preset?.acceptsPrompt && (
             <div>
@@ -200,7 +229,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
 
           <div>
             <button type="button" className="text-xs text-muted underline-offset-2 hover:text-foreground hover:underline" onClick={() => setMore((v) => !v)}>
-              {more ? "세부 설정 닫기" : `세부 설정 · 정책 ${policyLabel[policy]}${goal ? " · 목표 있음" : ""}`}
+              {more ? "세부 설정 닫기" : `세부 설정 · 정책 ${policyLabel[policy]}${goal ? " · 목표 있음" : ""}${worktree ? " · 격리" : ""}${Number(maxMinutes) > 0 ? ` · ${maxMinutes}분 제한` : ""}`}
             </button>
             {more && (
               <div className="mt-2 grid gap-2 sm:grid-cols-[2fr_1fr_1fr]">
@@ -222,6 +251,32 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
                   <span className="label">이름</span>
                   <input className="input min-h-11" value={name} onChange={(e) => setName(e.target.value)} placeholder="예: runclue-fix" />
                 </label>
+                <label>
+                  <span className="label">시간 제한 (분, 비우면 없음)</span>
+                  <input className="input min-h-11" type="number" inputMode="numeric" min={1} max={1440} value={maxMinutes} onChange={(e) => setMaxMinutes(e.target.value)} placeholder="예: 60" />
+                </label>
+                {preset?.id === "claude-print" && (
+                  <label>
+                    <span className="label">비용 상한 (달러, API 과금일 때)</span>
+                    <input className="input min-h-11" type="number" inputMode="decimal" min={0.1} step={0.5} value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} placeholder="예: 2" />
+                  </label>
+                )}
+                <div className="grid content-start gap-2 pt-1 text-sm sm:col-span-full">
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-0.5 h-4 w-4 accent-accent" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
+                    <span>
+                      격리된 작업 공간에서
+                      <span className="block text-xs text-muted">git worktree에 새 브랜치로 따로 체크아웃해 일하고, 끝나면 원래 폴더에 적용하거나 버립니다. 같은 폴더를 여러 세션이 동시에 고칠 때 씁니다. 지금 폴더 상태(커밋하지 않은 변경 포함)에서 시작하고, 아직 git에 추가하지 않은 새 파일은 들어가지 않습니다.</span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-0.5 h-4 w-4 accent-accent" checked={waitInQueue} onChange={(e) => setWaitInQueue(e.target.checked)} />
+                    <span>
+                      자리가 없으면 대기열에서 기다리기
+                      <span className="block text-xs text-muted">동시 세션 수가 다 차 있으면 거절하는 대신, 앞 세션이 끝날 때 순서대로 시작합니다.</span>
+                    </span>
+                  </label>
+                </div>
               </div>
             )}
           </div>
@@ -235,6 +290,8 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
               </span>
             </label>
           )}
+
+          {preset?.acceptsPrompt && <HandoffLine runner={runner} cwd={cwd} enabled={handoff} onEnabled={setHandoff} />}
 
           <button className="btn btn-primary min-h-12 w-full justify-center text-base sm:w-auto sm:justify-self-start sm:px-8" disabled={!canStart} onClick={start}>
             시작

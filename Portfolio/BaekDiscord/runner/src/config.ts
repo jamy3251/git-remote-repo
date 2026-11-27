@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NOTIFY_EVENTS, type NotifyConfig, type NotifyEvent } from "./notify.js";
+import { parseBriefingAt } from "./teamwork.js";
 
 export interface RunnerConfig {
   host: string;
@@ -96,6 +97,7 @@ export function loadConfig(): RunnerConfig {
       digestMin: nonNegative(process.env.NOTIFY_DIGEST_MIN, 30),
       events: asEvents(process.env.NOTIFY_EVENTS),
       linkUrl: process.env.NOTIFY_LINK_URL?.trim() || null,
+      briefingAt: parseBriefingAt(process.env.NOTIFY_BRIEFING_AT),
     },
     supervisor: {
       enabled: process.env.SUPERVISOR_ENABLED !== "0",

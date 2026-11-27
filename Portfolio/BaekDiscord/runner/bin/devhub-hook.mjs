@@ -3,8 +3,9 @@
  * Claude Code hook → DevHub runner. Registered per session by the runner (`claude --settings`), for
  * the events in runner/src/hooks.ts. Reads the hook payload on stdin and posts it to the runner.
  *
- * It only reports. It prints nothing and always exits 0, so Claude Code behaves exactly as it would
- * without the hook, also when the runner is down or slow. Failures go to runner/.data/hook-errors.log
+ * It only reports and always exits 0, so Claude Code behaves exactly as it would without the hook,
+ * also when the runner is down or slow. It prints nothing, with one exception: on SessionStart, when
+ * the runner answers with context (the project's handoff records), it hands that to Claude Code. Failures go to runner/.data/hook-errors.log
  * (one line, no secret, no payload).
  */
 import fs from "node:fs";
@@ -81,9 +82,12 @@ async function main() {
       body,
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
+    const info = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const info = await res.json().catch(() => ({}));
       logError(`${payload.hook_event_name ?? "?"}: runner answered ${res.status} ${info.code ?? ""}`);
+    } else if (payload.hook_event_name === "SessionStart" && typeof info.context === "string" && info.context) {
+      // The one thing this script ever prints: context for a starting session (the project's handoff records).
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: info.context } }));
     }
   } catch (e) {
     logError(`${payload.hook_event_name ?? "?"}: ${e?.name === "TimeoutError" ? "runner did not answer in time" : `runner unreachable (${e?.cause?.code ?? e?.message ?? e})`}`);

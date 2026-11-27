@@ -75,6 +75,8 @@ describe("summaries", () => {
     expect(heuristicSummary(entry())).toBe("정상 종료 · 변경 +4 -1 · All 12 tests passed");
     expect(heuristicSummary(entry({ status: "killed", exitCode: null, git: null, tail: [] }))).toBe("중간에 종료됨");
     expect(heuristicSummary(entry({ exitCode: 2 }))).toMatch(/^실패 \(code 2\)/);
+    // Markdown from the agent's answer does not leak into the line.
+    expect(heuristicSummary(entry({ git: null, tail: ["- **커밋 안 함**: 변경은 `작업 트리`에만 있습니다."] }))).toBe("정상 종료 · 커밋 안 함: 변경은 작업 트리에만 있습니다.");
   });
 
   it("model summary is skipped without a model", async () => {

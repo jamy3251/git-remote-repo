@@ -5,7 +5,7 @@ import type { Terminal as XTerminal } from "@xterm/xterm";
 import type { FitAddon as XFitAddon } from "@xterm/addon-fit";
 import type { SessionInfo } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
-import { shortPath, stateMeta } from "./labels";
+import { shortPath, stateMeta, sessionTitle } from "./labels";
 
 /** Keys Claude Code (and most TUIs) need that a phone keyboard can't type. */
 const KEYS: Array<{ label: string; data: string; title: string }> = [
@@ -162,7 +162,7 @@ export function TerminalScreen({ session: s, runner, onClose }: Props) {
         </button>
         <span className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${meta.dot} ${s.state === "working" ? "animate-pulse" : ""}`} />
         <div className="min-w-0 flex-1 leading-tight">
-          <div className="truncate font-medium">{s.name}</div>
+          <div className="truncate font-medium">{sessionTitle(s)}</div>
           <div className="truncate text-[11px] text-muted">
             {meta.label} · <span className="font-mono">{shortPath(s.cwd)}</span>
             {mirrored && (

@@ -22,6 +22,9 @@
  *                                               폰 대시보드와 같은 화면을 공유. Ctrl+] = 분리(세션은 계속 실행)
  *   devhubctl attach <id>                        실행 중인 세션을 이 창에 붙임 (Ctrl+] 분리)
  *   devhubctl notify status|test|now             메신저 알림: 설정된 채널 보기 / 시험 메시지 / 지금 진행 상황 보내기
+ *   devhubctl handoff [list|init|compact] [폴더] 인계 기록: 보기 / 시작(.devhub/handoffs 생성) / 60일 지난 기록을 하나로 묶기(--days N)
+ *   devhubctl queue [cancel <id>]                세션 자리가 없어 기다리는 작업 보기 / 빼기
+ *   devhubctl notify briefing                    최근 24시간 인계 기록으로 팀 브리핑을 지금 보내기
  *   devhubctl kakao login [--port 7341]          카카오톡 "나에게 보내기" 로그인(브라우저에서 한 번 동의).
  *                                               NOTIFY_KAKAO_REST_KEY 필요, 토큰은 runner/.data/kakao.json 에 저장
  *   devhubctl help | --help | -h                 이 도움말
@@ -448,11 +451,45 @@ async function main() {
         console.log(st.digestMin > 0 ? `진행 상황 요약: ${st.digestMin}분마다(실행 중인 세션이 있을 때)` : "진행 상황 요약: 꺼짐");
         return;
       }
-      if (a1 !== "test" && a1 !== "now") throw new Error("usage: notify status|test|now");
-      const res = await api("POST", a1 === "test" ? "/notify/test" : "/notify/digest");
+      if (a1 !== "test" && a1 !== "now" && a1 !== "briefing") throw new Error("usage: notify status|test|now|briefing");
+      const res = await api("POST", a1 === "test" ? "/notify/test" : a1 === "briefing" ? "/notify/briefing" : "/notify/digest");
       if (a1 === "now" && res.sent === false) return console.log("실행 중인 세션이 없어 보내지 않았습니다.");
+      if (a1 === "briefing" && res.sent === false) return console.log("최근 24시간 인계 기록이 없어 보내지 않았습니다.");
       for (const r of res.results) console.log(`${r.channel}: ${r.ok ? "보냄" : `실패 (${r.error})`}`);
       if (res.results.some((r) => !r.ok)) process.exitCode = 1;
+      return;
+    }
+    case "handoff": {
+      const sub = a1 === "init" || a1 === "list" || a1 === "compact" ? a1 : "list";
+      const folder = path.resolve((a1 === sub ? a2 : a1) || process.cwd());
+      if (sub === "init") {
+        const { projects } = await api("POST", "/handoffs/init", { cwd: folder });
+        return console.log(`인계 기록을 시작했습니다: ${projects[0]?.root ?? folder}
+.devhub 폴더를 커밋하면 팀원의 세션도 같은 기록을 읽고 남깁니다.`);
+      }
+      if (sub === "compact") {
+        const r = await api("POST", "/handoffs/compact", { cwd: folder, ...(flags.days ? { days: Number(flags.days) } : {}) });
+        return console.log(r.folded ? `기록 ${r.folded}건을 하나로 묶었습니다.` : "묶을 만큼 오래된 기록이 없습니다(2건 이상 필요).");
+      }
+      const { projects } = await api("GET", `/handoffs?cwd=${encodeURIComponent(folder)}`);
+      if (flags.json) return asJson(projects);
+      if (!projects.length) return console.log("이 폴더에는 인계 기록이 없습니다. devhubctl handoff init 으로 시작하세요.");
+      for (const h of projects[0].entries.slice(0, Number(flags.limit) || 10)) {
+        console.log(`${new Date(h.at).toISOString().slice(0, 10)}  ${h.author}  ${h.title}${h.folder ? `  (${h.folder})` : ""}`);
+        for (const n of h.next) console.log(`    남은 일: ${n}`);
+      }
+      return;
+    }
+    case "queue": {
+      if (a1 === "cancel") {
+        if (!a2) throw new Error("usage: queue cancel <id>");
+        await api("POST", `/queue/${a2}/cancel`);
+        return console.log(`대기열에서 뺐습니다: ${a2}`);
+      }
+      const q = await api("GET", "/queue");
+      if (flags.json) return asJson(q);
+      console.log(`실행 중 ${q.running}/${q.max} · 대기 ${q.jobs.length}`);
+      for (const j of q.jobs) console.log(`${j.id}  ${j.req.name || j.req.goal || j.req.preset}  ${j.req.cwd ?? ""}${j.waiting ? `  (${j.waiting})` : ""}`);
       return;
     }
     case "kakao": {

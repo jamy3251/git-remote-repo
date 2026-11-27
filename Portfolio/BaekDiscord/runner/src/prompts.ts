@@ -112,7 +112,13 @@ export function heuristicSummary(e: Pick<WorkLogEntry, "status" | "exitCode" | "
     e.status === "killed" ? "중간에 종료됨" : e.status === "error" ? "실행 오류" : e.exitCode === 0 ? "정상 종료" : e.exitCode === null ? "종료" : `실패 (code ${e.exitCode})`;
   const delta = e.git && (e.git.insertions || e.git.deletions) ? ` · 변경 +${e.git.insertions} -${e.git.deletions}` : "";
   const last = [...e.tail].reverse().find((l) => l.trim().length > 3 && !NOISE.test(l.trim()));
-  return `${outcome}${delta}${last ? ` · ${last.trim().slice(0, 160)}` : ""}`;
+  // Agents answer in markdown; a bullet dash or bold marks read as noise in a one-line summary.
+  const plain = last
+    ?.trim()
+    .replace(/^(?:[-*•]|\d+[.)])\s+/, "")
+    .replace(/\*\*|__|`/g, "")
+    .trim();
+  return `${outcome}${delta}${plain ? ` · ${plain.slice(0, 160)}` : ""}`;
 }
 
 export async function summarizeWork(brain: Brain, e: WorkLogEntry): Promise<string | null> {

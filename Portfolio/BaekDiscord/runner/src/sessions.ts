@@ -20,6 +20,10 @@ interface Session {
   /** The prompt a one-shot preset was started with (for the work log). */
   prompt: string | null;
   crossReview: CreateSessionRequest["crossReview"] | null;
+  /** false when the request asked to leave no handoff record. */
+  handoff: boolean;
+  /** Minutes after which the runner stops it, or null. */
+  maxMinutes: number | null;
   /** Set when Claude Code hooks were attached: what the hook script must present, and its settings file. */
   hook: { secret: string; settingsFile: string } | null;
 }
@@ -40,6 +44,8 @@ export interface SessionManagerOptions {
   defaultPolicy: Policy;
   /** Called synchronously right before the process spawns (e.g. to snapshot the folder's git state). */
   beforeSpawn?: (info: SessionInfo) => void;
+  /** Text actually sent to a run-once session in place of its instruction. The stored instruction stays as written. */
+  wrapPrompt?: (info: SessionInfo, prompt: string, req: CreateSessionRequest) => string;
   /** Attach Claude Code hooks to interactive Claude sessions. Off when null or absent. */
   hooks?: SessionHookOptions | null;
 }
@@ -132,7 +138,11 @@ export class SessionManager extends EventEmitter {
     return target;
   }
 
-  create(req: CreateSessionRequest): SessionInfo {
+  /**
+   * `opts.cwd`: a folder the runner made itself (a worktree), used as is. Requests from clients never
+   * set it; their folder must be inside the root.
+   */
+  create(req: CreateSessionRequest, opts: { cwd?: string } = {}): SessionInfo {
     const running = [...this.sessions.values()].filter((s) => s.info.status === "running").length;
     if (running >= this.opts.maxSessions) {
       throw new RunnerError("session_limit", `session limit reached (${this.opts.maxSessions})`);
@@ -141,7 +151,7 @@ export class SessionManager extends EventEmitter {
     if (!preset) throw new RunnerError("preset_unknown", `unknown preset: ${req.preset}`);
     const command = (preset.command || req.command || "").trim();
     if (!command) throw new RunnerError("bad_request", "command is required for custom preset");
-    const cwd = this.resolveCwd(req.cwd);
+    const cwd = opts.cwd ?? this.resolveCwd(req.cwd);
     const prompt = (req.prompt ?? "").trim();
     if (preset.acceptsPrompt && !prompt) throw new RunnerError("bad_request", "prompt is required for this preset");
 
@@ -172,8 +182,9 @@ export class SessionManager extends EventEmitter {
       ...detectAgent(command, preset.mode),
       signal: "output",
       claudeSessionId: null,
+      promptLine: prompt ? prompt.split("\n")[0].trim().slice(0, 120) || null : null,
     };
-    const session: Session = { info, proc: null, history: [], historyBytes: 0, prompt: prompt || null, crossReview: req.crossReview ?? null, hook: null };
+    const session: Session = { info, proc: null, history: [], historyBytes: 0, prompt: prompt || null, crossReview: req.crossReview ?? null, handoff: req.handoff !== false, maxMinutes: typeof req.maxMinutes === "number" && req.maxMinutes > 0 ? Math.min(req.maxMinutes, 24 * 60) : null, hook: null };
     this.sessions.set(id, session);
 
     const env = sessionEnv(process.env, id);
@@ -199,6 +210,9 @@ export class SessionManager extends EventEmitter {
     } catch {
       /* a snapshot failure must not block the session */
     }
+    // A spending cap only a run-once Claude understands.
+    const budget = typeof req.budgetUsd === "number" && Number.isFinite(req.budgetUsd) && req.budgetUsd > 0 ? Math.min(req.budgetUsd, 1000) : null;
+    if (budget && info.agent === "claude" && !info.interactive && !/--max-budget-usd/.test(spawnCommand)) spawnCommand = `${spawnCommand} --max-budget-usd ${budget}`;
     const { file, args, ptyArgs } = shellWrap(spawnCommand);
 
     try {
@@ -239,7 +253,13 @@ export class SessionManager extends EventEmitter {
           const firstLine = prompt.split("\n")[0].slice(0, 120);
           const more = prompt.includes("\n") || prompt.length > 120 ? " …" : "";
           this.push(session, `[runner] > ${firstLine}${more}\r\n`);
-          c.stdin?.end(prompt);
+          let sent = prompt;
+          try {
+            sent = this.opts.wrapPrompt?.({ ...info }, prompt, req) ?? prompt;
+          } catch {
+            /* send the instruction as written */
+          }
+          c.stdin?.end(sent);
         } else {
           c.stdin?.end();
         }
@@ -325,6 +345,14 @@ export class SessionManager extends EventEmitter {
   /** Cross-verification requested at creation, if any. */
   crossReviewOf(id: string): CreateSessionRequest["crossReview"] | null {
     return this.sessions.get(id)?.crossReview ?? null;
+  }
+
+  maxMinutesOf(id: string): number | null {
+    return this.sessions.get(id)?.maxMinutes ?? null;
+  }
+
+  handoffOf(id: string): boolean {
+    return this.sessions.get(id)?.handoff ?? false;
   }
 
   promptOf(id: string): string | null {

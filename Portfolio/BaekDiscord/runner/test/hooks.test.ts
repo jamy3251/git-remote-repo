@@ -49,6 +49,8 @@ describe("which sessions get hooks", () => {
     expect(Object.keys(s.hooks)).not.toContain("PreToolUse");
     const h = (s.hooks.Stop[0] as { hooks: Array<{ command: string; async: boolean }> }).hooks[0];
     expect(h.async).toBe(true);
+    // SessionStart is the one hook Claude Code waits for: its output carries the handoff records.
+    expect((s.hooks.SessionStart[0] as { hooks: Array<{ async?: boolean }> }).hooks[0].async).toBeUndefined();
     expect(h.command).toBe('"C:/Program Files/nodejs/node.exe" "D:/한글 폴더/bin/devhub-hook.mjs"');
     expect(withHookSettings("claude --continue", "D:\\a b\\x.json")).toBe('claude --continue --settings "D:/a b/x.json"');
   });

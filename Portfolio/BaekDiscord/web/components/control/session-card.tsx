@@ -5,7 +5,7 @@ import type { Policy, SessionInfo, WorkspaceInfo } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { Sparkline } from "./sparkline";
 import { TerminalScreen } from "./terminal-screen";
-import { fmtDuration, policyLabel, policyOptions, shortPath, stateMeta } from "./labels";
+import { fmtDuration, policyLabel, policyOptions, shortPath, stateMeta, sessionTitle } from "./labels";
 
 interface Props {
   session: SessionInfo;
@@ -48,7 +48,7 @@ export function SessionCard({ session: s, workspace, runner }: Props) {
     <article id={`session-${s.id}`} className={`card overflow-hidden ${attention ? "border-warn/50" : ""}`}>
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pt-2.5">
         <span className={`inline-block h-2.5 w-2.5 rounded-full ${meta.dot} ${s.state === "working" ? "animate-pulse" : ""}`} />
-        <span className="font-medium">{s.name}</span>
+        <span className="font-medium">{sessionTitle(s)}</span>
         <span className="badge">{s.preset}</span>
         {s.tags.includes("pc") && (
           <span className="badge border-accent/50 text-accent" title="PC 콘솔(dclaude)에서 시작해 PC 창과 화면을 공유합니다">

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatTurn, CrossReview, SessionInfo, WorkLogEntry } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
-import { needsAttention, shortPath, stateMeta } from "./labels";
+import { needsAttention, shortPath, stateMeta, sessionTitle } from "./labels";
 
 interface Props {
   runner: RunnerApi;
@@ -83,7 +83,7 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Prop
           ) : it.kind === "started" ? (
             <Notice key={it.key} ts={it.ts}>
               <button className="text-left hover:text-foreground" onClick={() => onOpenTerminal(it.session.id)}>
-                <span className="text-foreground">{it.session.name}</span> 시작 · <span className="font-mono">{shortPath(it.session.cwd, 28)}</span>
+                <span className="text-foreground">{sessionTitle(it.session)}</span> 시작 · <span className="font-mono">{shortPath(it.session.cwd, 28)}</span>
               </button>
             </Notice>
           ) : it.kind === "finished" ? (
@@ -178,9 +178,9 @@ function Finished({ entry: e, onOpenLog }: { entry: WorkLogEntry; onOpenLog?: ()
     <div className="flex justify-start">
       <button className={`max-w-[92%] rounded-lg border px-3 py-2 text-left ${failed ? "border-danger/40" : ok ? "border-ok/30" : "border-border"} bg-surface-2`} onClick={onOpenLog}>
         <div className="flex items-center gap-2 text-[11px]">
-          <span className={failed ? "text-danger" : ok ? "text-ok" : "text-muted"}>{failed ? "실패" : ok ? "완료" : "종료"}</span>
-          <span className="font-medium text-foreground">{e.name}</span>
-          <span className="text-muted">{clock(e.endedAt)}</span>
+          <span className={`shrink-0 ${failed ? "text-danger" : ok ? "text-ok" : "text-muted"}`}>{failed ? "실패" : ok ? "완료" : "종료"}</span>
+          <span className="min-w-0 truncate font-medium text-foreground">{sessionTitle(e)}</span>
+          <span className="shrink-0 text-muted">{clock(e.endedAt)}</span>
         </div>
         <p className="mt-0.5 line-clamp-3 text-[13px] leading-snug text-foreground/90">{e.summary}</p>
       </button>
@@ -203,10 +203,10 @@ function Reviewed({ entry: e, review: r, onOpenLog }: { entry: WorkLogEntry; rev
     <div className="flex justify-start">
       <button className={`max-w-[92%] rounded-lg border ${v.border} bg-surface-2 px-3 py-2 text-left`} onClick={onOpenLog}>
         <div className="flex items-center gap-2 text-[11px]">
-          <span className="text-muted">{who} 교차검증</span>
-          <span className={v.cls}>{v.text}</span>
-          <span className="font-medium text-foreground">{e.name}</span>
-          <span className="text-muted">{clock(r.endedAt ?? r.startedAt)}</span>
+          <span className="shrink-0 text-muted">{who} 교차검증</span>
+          <span className={`shrink-0 ${v.cls}`}>{v.text}</span>
+          <span className="min-w-0 truncate font-medium text-foreground">{sessionTitle(e)}</span>
+          <span className="shrink-0 text-muted">{clock(r.endedAt ?? r.startedAt)}</span>
         </div>
         <p className="mt-0.5 line-clamp-3 text-[13px] leading-snug text-foreground/90">
           {r.summary}
@@ -260,7 +260,7 @@ function Attention({ session: s, runner, onOpenTerminal }: { session: SessionInf
     <div className="rounded-lg border border-warn/40 bg-surface px-3 py-2">
       <div className="flex items-center gap-2 text-xs">
         <span className={`inline-block h-2 w-2 rounded-full ${meta.dot}`} />
-        <span className="font-medium">{s.name}</span>
+        <span className="font-medium">{sessionTitle(s)}</span>
         <span className={meta.cls.split(" ")[0]}>{meta.label}</span>
         <button className="ml-auto text-muted hover:text-foreground" onClick={() => onOpenTerminal(s.id)}>
           화면 보기

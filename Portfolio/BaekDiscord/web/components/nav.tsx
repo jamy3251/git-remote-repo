@@ -4,14 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const links = [
-  { href: "/", label: "홈" },
+  { href: "/", label: "소개" },
   { href: "/control", label: "관제" },
   { href: "/products", label: "프로덕트" },
   { href: "/console", label: "CLI 콘솔" },
   { href: "/compile", label: "컴파일러" },
   // Kept until 2026-12-31 (design gate UC2); archived then unless M0 opens.
   { href: "/teams", label: "팀 다이제스트" },
-  { href: "/intro", label: "소개" },
 ];
 
 export function Nav() {

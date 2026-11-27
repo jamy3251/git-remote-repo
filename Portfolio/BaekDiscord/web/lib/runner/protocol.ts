@@ -60,6 +60,8 @@ export interface SessionInfo {
   interactive: boolean;
   /** Where `state` came from: a Claude Code hook (certain) or the output tail (an estimate). */
   signal: StateSignal;
+  /** First line of the instruction of a run-once session, for a title when it has no name or goal. */
+  promptLine?: string | null;
   /** Claude Code's own session id, learned from hooks. null until the first hook arrives. */
   claudeSessionId: string | null;
 }
@@ -108,6 +110,60 @@ export interface CreateSessionRequest {
   allowOverlap?: boolean;
   /** false: do not attach Claude Code hooks to this session (state is then estimated from output). */
   hooks?: boolean;
+  /** false: do not put the project's handoff records in front of the instruction or ask for a new one. */
+  handoff?: boolean;
+  /** Work in a separate git worktree (a branch of its own), then apply or discard the result. */
+  worktree?: boolean;
+  /** Stop the session after this many minutes. */
+  maxMinutes?: number;
+  /** Run-once Claude only: passed as `--max-budget-usd`. */
+  budgetUsd?: number;
+  /** When the session limit is reached, wait in the queue instead of failing. */
+  queue?: boolean;
+}
+
+/** A session request waiting for a free slot. */
+export interface QueuedJob {
+  id: string;
+  req: CreateSessionRequest;
+  queuedAt: number;
+  /** Why it is still waiting when it is not the slot limit (a busy folder). */
+  waiting: string | null;
+}
+
+/** A session that worked in its own git worktree. */
+export interface WorktreeInfo {
+  /** The repository the worktree belongs to. */
+  repoRoot: string;
+  /** The worktree folder and the session folder inside it. */
+  path: string;
+  cwd: string;
+  /** The folder the session was asked to work in. */
+  original: string;
+  branch: string;
+  /** Commit the worktree started from: the folder as it was, uncommitted changes included. */
+  base?: string;
+  state: "kept" | "applied" | "discarded";
+  /** Last apply or discard failure. */
+  error?: string | null;
+}
+
+/** A shared instruction in a project's `.devhub/templates/<id>.md`. */
+export interface TaskTemplate {
+  id: string;
+  title: string;
+  prompt: string;
+  goal: string | null;
+  preset: string | null;
+}
+
+/** An open GitHub issue of the folder's repository (read with the gh CLI). */
+export interface IssueItem {
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  labels: string[];
 }
 
 export interface SupervisorEvent {
@@ -406,6 +462,45 @@ export interface WorkLogEntry {
   summarySource: "brain" | "heuristic";
   /** Cross-verification runs by a different AI, oldest first. */
   reviews?: CrossReview[];
+  /** Set when the session ran in its own worktree. */
+  worktree?: WorktreeInfo;
+  /** Set when the runner stopped it (time limit). */
+  stopReason?: string | null;
+}
+
+/**
+ * What one finished session leaves for whoever works on the project next. Stored in the project
+ * itself (`.devhub/handoffs/<id>.md`) so it is shared through git.
+ */
+export interface Handoff {
+  /** File name without `.md`. */
+  id: string;
+  title: string;
+  author: string;
+  at: number;
+  /** Folder the session worked in, relative to the project that holds the records ("" = that folder). */
+  folder: string;
+  branch: string | null;
+  /** Preset that did the work. */
+  agent: string;
+  /** "agent": written by the working AI itself. "auto": only what the runner could see. */
+  source: "agent" | "auto";
+  files: string[];
+  done: string[];
+  decisions: string[];
+  failed: string[];
+  /** Still open: items a later record lists under `closed` are removed when records are read together. */
+  next: string[];
+  cautions: string[];
+  /** Open items of earlier records that this session finished, in their original wording. */
+  closed: string[];
+}
+
+/** Records of one project, or of every project the runner has worked in. */
+export interface HandoffProject {
+  /** Absolute folder that holds `.devhub/handoffs`. */
+  root: string;
+  entries: Handoff[];
 }
 
 export type ReviewerId = "codex" | "claude";
