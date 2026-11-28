@@ -22,10 +22,12 @@
   python -m painpointer radar-promote run [--first | --per-pool 2] [--min-potential 3] [--no-review]   # 아이템 가능성 높은 순 승격(승격 예산 일 $2), 통과 리포트는 좁은 기준으로 다시 봄
   python -m painpointer radar-promote due | revalidate | list        # 재검증 대상(D16, LLM 없음) · 실행 · 큐 현황
   python -m painpointer radar-promote review --ids 16 10 --verdict failed --note "..."   # 다시 본 결과 표시(미달은 재검증 제외)
+  python -m painpointer radar-promote split [--ids 10] [--dry-run]    # 원인·결과를 묶은 큐 항목을 둘로 나누기(레이더 예산)
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -348,11 +350,14 @@ def cmd_radar_promote(a):
             for pool, c in sorted(promotion.queue_counts(conn).items()):
                 _print(f"{pool}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
             _print(f"대기 중 아이템 가능성 순 (AI 판정, {a.min_potential}점 미만은 기본 실행에서 건너뜀):")
-            for r in conn.execute(f"SELECT * FROM promotion_queue WHERE status='queued'"
+            for r in conn.execute(f"SELECT * FROM promotion_queue WHERE status='queued' AND split_at IS NULL"
                                   f" ORDER BY {promotion._POT} DESC, priority DESC, id"):
                 sc = r["potential_score"] if r["potential_score"] is not None else "-"
                 skip = " (건너뜀)" if (r["potential_score"] or promotion.NEUTRAL_POTENTIAL) < a.min_potential else ""
                 up = f" (상위 #{r['parent_id']})" if r["parent_id"] is not None else ""
+                if r["split_of"] is not None:
+                    part = json.loads(r["context_json"] or "{}").get("split", {}).get("part")
+                    up += f" ({'원인' if part == 'cause' else '결과'} 쪽, #{r['split_of']}에서 나눔)"
                 _print(f"  {sc}점 {r['potential_route'] or '미판정'} #{r['id']}{up} [{r['pool']}] 후보 신호 {r['n_signals']}"
                        f"{skip} — {r['pain']}" + (f" · 쓸 사람: {r['potential_customer']}" if r["potential_customer"] else "")
                        + (f" · {r['potential_reason']}" if r["potential_reason"] else ""))
@@ -363,6 +368,7 @@ def cmd_radar_promote(a):
             for r in done:
                 rv = {"failed": " · 다시 본 결과 미달", "passed": " · 다시 본 결과 통과"}.get(r["review_verdict"] or "", "")
                 up = f" (상위 #{r['parent_id']})" if r["parent_id"] is not None else ""
+                up += " (원인·결과로 나눔)" if r["split_at"] else ""
                 _print(f"  #{r['id']}{up} {r['status']}{rv} — {r['pain']}" + (f" ({r['review_note']})" if r["review_note"] else ""))
             for r in conn.execute("SELECT * FROM promotion_runs ORDER BY id DESC LIMIT 10"):
                 _print(f"  {r['ran_at']} {r['kind']} #{r['queue_id']} {r['status']} {r['report_id'] or r['error'] or ''}")
@@ -370,6 +376,21 @@ def cmd_radar_promote(a):
             conn.close()
         return
     emb = Embedder()
+    if a.action == "split":
+        from .llm import LLM
+        config.require_models()
+        res = promotion.split_queue(llm=LLM(a.db), embedder=emb, ids=a.ids, dry_run=a.dry_run, progress=_print)
+        for s_ in res["split"]:
+            _print(f"#{s_['id']} {s_['pain']}")
+            _print(f"    원인: {s_['cause']}")
+            _print(f"    결과: {s_['effect']}")
+        for it in res["added"]:
+            _print(f"넣음 #{it['id']} ({'원인' if it['part'] == 'cause' else '결과'} 쪽, #{it['of']}에서) — {it['pain']}")
+        for it in res["same"]:
+            _print(f"같은 페인(유사도 {it['similarity']}) → #{it['same_as_id']} {it['same_as_pain']} — {it['pain']}")
+        _print(f"나눔 {len(res['split'])} · 그대로 {res['kept']}" + (" (미리 보기, 큐는 그대로)" if a.dry_run else
+               f" · 넣음 {len(res['added'])}"))
+        return
     if a.action == "enqueue":
         if not a.map:
             raise SystemExit("radar-promote enqueue --map <지도 id>")
@@ -382,6 +403,8 @@ def cmd_radar_promote(a):
             except config.ConfigError as e:
                 _print(f"아이템 가능성 판정 생략: {e}")
         res = promotion.enqueue_map(a.map, embedder=emb, db_path=a.db, target=a.target, llm=llm, progress=_print)
+        for it in res.split:
+            _print(f"원인·결과로 나눔(AI 판정): {it['pain']} → 원인 '{it['cause']}' / 결과 '{it['effect']}'")
         for it in res.added:
             _print(f"넣음 #{it['id']} [{it['pool']}·{it['basis']}] 후보 신호 {it['n_signals']} — {it['pain']}")
         for it in res.same:
@@ -540,8 +563,9 @@ def main(argv=None):
     rl.add_argument("--limit", type=int, default=10); rl.add_argument("--no-gap", action="store_true")
     rl.set_defaults(func=cmd_radar_link)
     rp = sub.add_parser("radar-promote", help="승격 큐: 지도 묶음 → 검증 리포트, 승격 페인 재검증(D16)")
-    rp.add_argument("action", choices=["enqueue", "screen", "run", "due", "revalidate", "list", "review"])
-    rp.add_argument("--ids", type=int, nargs="+", help="review: 큐 id들")
+    rp.add_argument("action", choices=["enqueue", "screen", "run", "due", "revalidate", "list", "review", "split"])
+    rp.add_argument("--ids", type=int, nargs="+", help="review·split: 큐 id들")
+    rp.add_argument("--dry-run", action="store_true", help="split: 나눌 문장만 보여 주고 큐는 그대로")
     rp.add_argument("--verdict", choices=["failed", "passed"], help="review: 더 엄격한 기준으로 다시 본 결과")
     rp.add_argument("--note", help="review: 기준·근거 한 줄"); rp.add_argument("--clear", action="store_true")
     rp.add_argument("--no-screen", action="store_true", help="넣을 때 아이템 가능성 판정 생략")

@@ -7,6 +7,8 @@
   0.55~0.75(config.PROMOTION_CANDIDATE_SIM) 쌍은 진짜 중복과 다른 페인이 섞여, 넣을 때 LLM이 한 번에 같음·상위·다름을
   판정한다(confirm_same_pains, 'AI 판정'). 같음 = 넣지 않음, 상위 = 넣되 좁은 쪽 parent_id에 넓은 쪽 id, 모르면 다름.
   llm이 없으면(--no-screen) 0.75 규칙만 쓴다.
+- 원인·결과 나누기(2026-11-28): "A라서 B"처럼 원인과 결과를 묶은 대표 문장은 넣기 전에 LLM이 원인·결과 두 문장으로
+  나눈다(split_compound_pains). 이미 큐에 있는 항목은 split_queue로 나누고 원 항목은 split_at을 찍어 승격·재검증에서 뺀다.
 - 아이템 가능성(2026-11-22 사용자 방향 "페인 전체가 아니라 아이템으로 이어질 가능성이 높은 쪽 중점"):
   넣을 때 묶음마다 LLM이 해결 경로(direct·workaround·policy_only·unclear)·쓸 사람·점수 1~5를 판정한다('AI 판정').
   policy_only는 2점, unclear는 3점을 넘지 못하게 파이썬이 자른다. 판정은 승격 '순서'에만 쓰고 근거 수치로 쓰지 않는다.
@@ -24,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -71,6 +74,7 @@ class EnqueueResult:
     parents: list[dict] = field(default_factory=list)     # {id, pain, parent_id, parent_pain, similarity, reason} 상위 페인 연결
     screen: dict | None = None                            # 아이템 가능성 판정 통계(llm을 준 경우)
     merge: dict | None = None                             # 같은 페인 판정 통계(llm을 주고 후보 쌍이 있을 때)
+    split: list[dict] = field(default_factory=list)       # {pain, cause, effect} 원인·결과로 나눈 묶음
 
 
 def _item_sources(item: dict) -> list[tuple[str, str]]:
@@ -89,9 +93,12 @@ def _pool_of(rconn, item: dict, vec, model: str) -> tuple[str, str]:
 
 def _context(item: dict) -> dict:
     """판정 입력: 비슷한 표현과 원문 인용(최대 3) + 지도 수치 중 등장 월. 원문은 판정 때 doc 틀 안에만 넣는다."""
-    return {"variants": list(item.get("variants") or [])[:4],
-            "quotes": [q["text"] for q in item.get("quotes") or [] if q.get("text")][:3],
-            "months_present": item.get("months_present")}
+    ctx = {"variants": list(item.get("variants") or [])[:4],
+           "quotes": [q["text"] for q in item.get("quotes") or [] if q.get("text")][:3],
+           "months_present": item.get("months_present")}
+    if item.get("split"):                              # 원인·결과로 나눈 묶음: {"part": cause|effect, "original": 원 문장}
+        ctx["split"] = item["split"]
+    return ctx
 
 
 def _insert(conn, it: dict, pain: str, v, *, tgt: str, map_id: str, model: str, parent_id=None,
@@ -115,7 +122,7 @@ def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, rad
     """llm을 주면 0.55~0.75 쌍을 한 번에 같은 페인 판정하고(confirm_same_pains), 넣은 뒤 아이템 가능성을 판정한다
     (screen_pending). 없으면 0.75 규칙만으로 넣고 판정하지 않는다.
 
-    순서: ① 묶음마다 기존 큐·앞서 남은 새 묶음과 cosine ≥ PROMOTION_SAME_SIM이면 같은 페인 → ② 남은 새 묶음과
+    순서: ⓪ 원인·결과를 묶은 문장은 원인·결과 두 묶음으로(split_compound_pains, llm이 있을 때) → ① 묶음마다 기존 큐·앞서 남은 새 묶음과 cosine ≥ PROMOTION_SAME_SIM이면 같은 페인 → ② 남은 새 묶음과
     (기존 항목·앞선 새 묶음) 사이 후보 쌍 [PROMOTION_CANDIDATE_SIM, PROMOTION_SAME_SIM)을 LLM 한 번에 묻기 →
     ③ 지도 순서대로 넣기(같음은 건너뜀, 상위는 parent_id).
     """
@@ -133,13 +140,15 @@ def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, rad
     res = EnqueueResult()
     if not items:
         return res
+    if llm is not None:                                # ⓪ 원인·결과를 묶은 문장은 두 묶음으로
+        items, res.split = _split_items(llm, items)
     model = embedder.model_name
     vecs = [_unit(v) for v in embedder.encode([it["pain"] for it in items])]
     conn = radar_db.open_write(radar_path)
     try:
         known = [(r["id"], r["pain"], _unit(np.frombuffer(r["pain_vec"], dtype=np.float32)))
                  for r in conn.execute("SELECT id, pain, pain_vec FROM promotion_queue WHERE pain_vec IS NOT NULL"
-                                       " AND vec_model=?", (model,))]
+                                       " AND vec_model=? AND split_at IS NULL", (model,))]   # 나눈 원 항목 대신 나눈 쪽과 비교
         # ① 0.75 규칙. 남은 새 묶음도 뒤 묶음과 비교하려고 다른 쪽 키 ('new', 순번)으로 cand에 넣는다
         pend: list[tuple[int, dict, str, np.ndarray]] = []
         cand: list[tuple[object, str, np.ndarray]] = list(known)
@@ -294,6 +303,153 @@ def confirm_same_pains(llm, pairs: list[tuple[str, str]]) -> list[dict]:
     return out
 
 
+# ---- 원인·결과 나누기 ----
+# 왜(2026-11-28 #10 실측): "심사 기준이 명확하지 않아 좋은 아이디어도 떨어진다"처럼 원인과 결과를 묶은 문장으로
+# 좁은 기준 판정을 하면, 결과만 말한 글("억울하게 떨어졌다")·다른 원인을 탓한 글("심사위원이 분야를 모른다")을
+# 실행마다 넣었다 뺐다 했다(같은 43건 두 번 판정에서 11건 갈림). 그래서 넣을 때 원인 쪽·결과 쪽 두 항목으로 나눈다.
+SPLIT_SCHEMA = {
+    "type": "object",
+    "properties": {"splits": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "split": {"type": "boolean"},
+            "cause": {"type": "string", "maxLength": 80},
+            "effect": {"type": "string", "maxLength": 80},
+            "inj": {"type": "boolean"},
+        },
+        "required": ["id", "split", "cause", "effect", "inj"],
+        "additionalProperties": False,
+    }}},
+    "required": ["splits"],
+    "additionalProperties": False,
+}
+SPLIT_MIN_OVERLAP = 0.6           # 나눈 문장의 글자쌍 중 원 문장에 있는 비율 하한(새 사실을 지어내지 않았는지)
+
+
+# 원인을 잇는 말(…아서·…라서·…니까·때문에·탓에, 줄인 꼴 "없어 "·"않아 "·"돼 "). 2026-11-28 실큐 미리 보기에서 Haiku가
+# "연락을 받지 않고 멘토링에 나타나지 않는다"처럼 '-고'로 나란히 늘어놓은 두 불만도 원인·결과로 나눠서, 이 말이 없으면 나누지 않는다.
+_CAUSAL = re.compile(r"(아서|어서|해서|라서|여서|니까|으니|때문에|탓에|[아어해워와돼])\s")
+
+
+def _bigrams(s: str) -> set[str]:
+    t = "".join(normalize(s).split())
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def _part_ok(part: str, original: str) -> bool:
+    """나눈 한쪽이 원 문장의 말로 쓴 더 짧은 불편 문장인지."""
+    bp, bo = _bigrams(part), _bigrams(original)
+    if len(bp) < 3 or normalize(part) == normalize(original):
+        return False
+    return len(bp & bo) / len(bp) >= SPLIT_MIN_OVERLAP
+
+
+def split_compound_pains(llm, pains: list[str]) -> list[tuple[str, str] | None]:
+    """문장마다 (원인, 결과) 또는 None(나누지 않음). 한 번의 호출(레이더 예산, stage radar_pain_split).
+    예산 초과·실패·빠진 id·인젝션 의심·원 문장에 없는 말로 쓴 쪽이 있으면 None — 모르면 나누지 않는다.
+    키 거부(LLMAuthError)는 그대로 던진다."""
+    from ..guard import doc_block, looks_injected, with_doc_rule
+    from ..llm import DailyLimitExceeded, LLMAuthError, LLMError, load_prompt
+    from ..textnorm import prompt_hash
+    out: list[tuple[str, str] | None] = [None] * len(pains)
+    if not pains:
+        return out
+    system = with_doc_rule(load_prompt("pain_split"))
+    docs = [doc_block(f"s{i}", p, max_chars=300) for i, p in enumerate(pains)]
+    try:
+        raw = llm.call("radar_pain_split", config.MODEL_RADAR or config.MODEL_CLASSIFY, system, "\n".join(docs),
+                       schema=SPLIT_SCHEMA, prompt_hash=prompt_hash(system), max_tokens=80 * len(pains) + 80,
+                       required=("splits",))
+    except LLMAuthError:
+        raise
+    except (DailyLimitExceeded, LLMError):
+        return out
+    got = {str(x.get("id")): x for x in raw.get("splits") or [] if isinstance(x, dict)}
+    for i, p in enumerate(pains):
+        x = got.get(f"s{i}")
+        if not x or not x.get("split") or x.get("inj") or looks_injected(docs[i]):
+            continue
+        cause, effect = str(x.get("cause") or "").strip(), str(x.get("effect") or "").strip()
+        if (cause and effect and normalize(cause) != normalize(effect) and _CAUSAL.search(p)
+                and _part_ok(cause, p) and _part_ok(effect, p)):
+            out[i] = (cause, effect)
+    return out
+
+
+def _split_items(llm, items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """지도 묶음 중 원인·결과를 묶은 것을 두 묶음으로 바꾼다(통계·인용은 원 묶음 그대로, context에 split 표시)."""
+    parts = split_compound_pains(llm, [it["pain"].strip() for it in items])
+    out, done = [], []
+    for it, sp in zip(items, parts):
+        if sp is None:
+            out.append(it)
+            continue
+        orig = it["pain"].strip()
+        for part, text in zip(("cause", "effect"), sp):
+            out.append({**it, "pain": text, "split": {"part": part, "original": orig}})
+        done.append({"pain": orig, "cause": sp[0], "effect": sp[1]})
+    return out, done
+
+
+def split_queue(*, llm, embedder, radar_path=None, ids: list[int] | None = None, dry_run: bool = False,
+                progress=None) -> dict:
+    """이미 큐에 있는 항목 중 원인·결과를 묶은 것을 나눈다. 원 항목은 그대로 두고 split_at을 찍어 승격·재검증에서
+    빼고, 원인·결과 두 항목을 queued로 새로 넣는다(split_of = 원 id, 풀·대상·후보 신호·인용은 원 항목 그대로).
+    나눈 쪽이 다른 큐 항목(원 항목 제외)과 cosine ≥ PROMOTION_SAME_SIM이면 그쪽은 넣지 않는다. 넣은 뒤 아이템 가능성을 판정한다.
+    대상: 나눈 적 없고 나눠서 생긴 것도 아닌 항목(running 제외). ids를 주면 그중에서만."""
+    conn = radar_db.open_write(radar_path)
+    res = {"split": [], "kept": 0, "same": [], "added": [], "screen": None}
+    try:
+        q = ("SELECT * FROM promotion_queue WHERE split_at IS NULL AND split_of IS NULL AND status <> 'running'")
+        rows = [dict(r) for r in conn.execute(q + " ORDER BY id")]
+        if ids:
+            rows = [r for r in rows if r["id"] in set(ids)]
+        parts = split_compound_pains(llm, [r["pain"] for r in rows])
+        res["kept"] = sum(p is None for p in parts)
+        model = embedder.model_name
+        known = [(r["id"], r["pain"], _unit(np.frombuffer(r["pain_vec"], dtype=np.float32)))
+                 for r in conn.execute("SELECT id, pain, pain_vec FROM promotion_queue WHERE pain_vec IS NOT NULL"
+                                       " AND vec_model=? AND split_at IS NULL", (model,))]
+        for r, sp in zip(rows, parts):
+            if sp is None:
+                continue
+            res["split"].append({"id": r["id"], "pain": r["pain"], "cause": sp[0], "effect": sp[1]})
+            if dry_run:
+                continue
+            ctx = json.loads(r["context_json"] or "{}")
+            new_ids = []
+            for part, text, v in zip(("cause", "effect"), sp, (_unit(x) for x in embedder.encode(list(sp)))):
+                best = max(((float(kv @ v), kid, kp) for kid, kp, kv in known if kid != r["id"]),
+                           default=None, key=lambda t: t[0])
+                if best and best[0] >= config.PROMOTION_SAME_SIM:
+                    res["same"].append({"pain": text, "of": r["id"], "same_as_id": best[1], "same_as_pain": best[2],
+                                        "similarity": round(best[0], 4)})
+                    continue
+                now = _now()
+                with conn:
+                    cur = conn.execute(
+                        "INSERT OR IGNORE INTO promotion_queue(cluster_key, pain, target, pool, priority, status,"
+                        " enqueued_at, updated_at, pain_vec, vec_model, field_basis, map_id, n_signals, context_json,"
+                        " split_of) VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)",
+                        (cluster_key(text), text, r["target"], r["pool"], r["priority"], now, now,
+                         v.astype(np.float32).tobytes(), model, r["field_basis"], r["map_id"], r["n_signals"],
+                         json.dumps({**ctx, "split": {"part": part, "original": r["pain"]}}, ensure_ascii=False),
+                         r["id"]))
+                if cur.rowcount:
+                    new_ids.append(cur.lastrowid)
+                    known.append((cur.lastrowid, text, v))
+                    res["added"].append({"id": cur.lastrowid, "of": r["id"], "part": part, "pain": text})
+            with conn:
+                conn.execute("UPDATE promotion_queue SET split_at=?, updated_at=? WHERE id=?", (_now(), _now(), r["id"]))
+    finally:
+        conn.close()
+    if res["added"]:
+        res["screen"] = screen_pending(llm=llm, radar_path=radar_path, ids=[a["id"] for a in res["added"]],
+                                       progress=progress)
+    return res
+
+
 # ---- 아이템 가능성 판정 ----
 SCREEN_SCHEMA = {
     "type": "object",
@@ -407,7 +563,7 @@ def select_batch(conn, per_pool: int, *, min_potential: int = MIN_POTENTIAL) -> 
     pools = [r[0] for r in conn.execute("SELECT DISTINCT pool FROM promotion_queue WHERE status='queued' ORDER BY pool")]
     for p in pools:
         out += [dict(r) for r in conn.execute(
-            f"SELECT * FROM promotion_queue WHERE status='queued' AND pool=? AND {_POT} >= ?"
+            f"SELECT * FROM promotion_queue WHERE status='queued' AND split_at IS NULL AND pool=? AND {_POT} >= ?"
             f" ORDER BY {_POT} DESC, priority DESC, id LIMIT ?", (p, min_potential, per_pool))]
     return out
 
@@ -594,7 +750,7 @@ def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path:
         rows = [dict(r) for r in rconn.execute(
             f"SELECT id, pain, status, report_id, {_POT} AS potential FROM promotion_queue"
             f" WHERE status IN ('passed', 'failed_gate') AND report_id IS NOT NULL AND {_POT} >= ?"
-            f" AND COALESCE(review_verdict, '') <> 'failed' ORDER BY id",
+            f" AND COALESCE(review_verdict, '') <> 'failed' AND split_at IS NULL ORDER BY id",
             (min_potential,))]
         month0 = today.replace(day=1).isoformat()
         used = rconn.execute("SELECT COUNT(*) FROM promotion_runs WHERE kind='revalidate' AND ran_at >= ?",

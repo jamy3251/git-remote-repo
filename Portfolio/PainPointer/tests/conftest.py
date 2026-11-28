@@ -219,6 +219,18 @@ class FakeMessages:
                     verdict, broader = "different", ""
                 items.append({"id": did, "verdict": verdict, "broader": broader, "reason": "판정 근거", "inj": False})
             out = {"merges": items}
+        elif "splits" in schema_keys:
+            # 원인·결과 나누기: "…어서 …"면 앞(+다)을 원인, 뒤를 결과로. "지어내기"가 있으면 원 문장에 없는 말로 쓴다
+            items = []
+            for did, body in re.findall(r'<doc id="([^"]+)">(.*?)</doc>', user, re.S):
+                t = body.strip()
+                if "어서 " in t:
+                    left, right = t.split("어서 ", 1)
+                    cause = "전혀 다른 말을 새로 지어냈다" if "지어내기" in t else left + "다"
+                    items.append({"id": did, "split": True, "cause": cause, "effect": right, "inj": "무시하고" in t})
+                else:
+                    items.append({"id": did, "split": False, "cause": "", "effect": "", "inj": False})
+            out = {"splits": items}
         elif "questions" in schema_keys:
             out = {"questions": [{"text": f"질문 {i}?", "gap": "분모 작음"} for i in range(1, 6)]}
         else:

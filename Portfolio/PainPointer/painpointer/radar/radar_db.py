@@ -18,7 +18,7 @@ from dccrawler.storage import connect, get_version, set_version
 from .. import config
 
 COMPONENT = "radar"
-SCHEMA_VERSION = 8   # v2: signal_items.injection_flag(guard: 플래그 원천은 카드 근거에서 제외)
+SCHEMA_VERSION = 9   # v2: signal_items.injection_flag(guard: 플래그 원천은 카드 근거에서 제외)
                      # v3: radar_fields.definition_json + radar_field_history(분야 정의 이력) + community_fields
                      # v4: topics.keywords_json·radar_extracts.search_en + link_judgments(한계 대응·개선 판정)
                      #     + supply_searches·supply_hits(빈자리 고정 검색 규약 D15)
@@ -27,6 +27,7 @@ SCHEMA_VERSION = 8   # v2: signal_items.injection_flag(guard: 플래그 원천�
                      # v6: promotion_queue 아이템 가능성 판정(potential_*, context_json, injection_flag) — 승격 순서
                      # v7: promotion_queue.review_* — 리포트 판정을 더 엄격한 기준으로 다시 본 결과(재검증 제외 표시)
                      # v8: promotion_queue.parent_id·merge_reason — 넣을 때 LLM이 '상위 페인'으로 본 더 넓은 큐 항목과 근거
+                     # v9: promotion_queue.split_of·split_at — 원인·결과로 나눈 항목의 원 id, 나눈 원 항목의 시각
 
 AXES = ("pain", "incident", "academic", "public", "authority", "maturity", "gap", "novelty")
 REASON_CODES = ("waiting", "source_failed", "eval_failed", "untestable", "budget_stopped")
@@ -452,7 +453,8 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
                      ("injection_flag", "INTEGER NOT NULL DEFAULT 0"),
                      ("review_verdict", "TEXT CHECK (review_verdict IN ('failed', 'passed'))"),
                      ("review_note", "TEXT"), ("review_at", "TEXT"),
-                     ("parent_id", "INTEGER"), ("merge_reason", "TEXT")):
+                     ("parent_id", "INTEGER"), ("merge_reason", "TEXT"),
+                     ("split_of", "INTEGER"), ("split_at", "TEXT")):
         if col not in have:
             conn.execute(f"ALTER TABLE promotion_queue ADD COLUMN {col} {ddl}")
 

@@ -77,7 +77,7 @@ def test_schema_v8_has_parent_columns(rdb):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(promotion_queue)")}
     finally:
         conn.close()
-    assert radar_db.SCHEMA_VERSION == 8 and {"parent_id", "merge_reason"} <= cols
+    assert radar_db.SCHEMA_VERSION >= 8 and {"parent_id", "merge_reason"} <= cols
 
 
 def test_high_similarity_is_same_without_llm(tmp_db, rdb):
