@@ -181,17 +181,16 @@ def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, rad
 
         for idx, it, pain, v in pend:
             mine = [(p, vd) for p, vd in judged if p[1] == idx and resolve(p[2]) is not None]
+            # AI가 '같음'이라 해도 0.55~0.75 구간에서는 지우지 않고 잇기만 한다(2026-11-28 실큐 15쌍 실측: Haiku는
+            # "심사 결과 발표가 늦다"/"프라이머 모집이 느리다"를 같음으로, Sonnet은 같은 쌍을 실행마다 다르게 판정).
+            # 지우는 것은 0.75 이상 규칙뿐이다. 이은 항목은 list에 "(상위 #N)"으로 보인다.
             same = [(p, vd) for p, vd in mine if vd["verdict"] == "same"]
-            if same:                                   # 유사도 높은 순으로 정렬돼 있어 첫 쌍이 가장 가깝다
-                p, vd = same[0]
-                new_id[idx] = resolve(p[2])
-                res.same.append({"pain": pain, "same_as_id": new_id[idx], "same_as_pain": p[4],
-                                 "similarity": round(p[0], 4), "llm_confirmed": True, "reason": vd["reason"]})
-                continue
             up = next(((p, vd) for p, vd in mine if vd["verdict"] == "parent" and vd["broader"] == "b"), None)
+            if up is None and same:                    # 유사도 높은 순으로 정렬돼 있어 첫 쌍이 가장 가깝다
+                up = (same[0][0], {**same[0][1], "reason": "같은 불편(AI): " + (same[0][1]["reason"] or "")})
             parent_id = resolve(up[0][2]) if up else None
             nid, pool, basis = _insert(conn, it, pain, v, tgt=tgt, map_id=map_id, model=model,
-                                       parent_id=parent_id, merge_reason=up[1]["reason"] if up else None)
+                                       parent_id=parent_id, merge_reason=(up[1]["reason"] or "")[:200] if up else None)
             if nid is None:                            # 정규화 문장이 완전히 같은 기존 항목(다른 임베딩 모델로 넣은 것)
                 ex = conn.execute("SELECT id, pain FROM promotion_queue WHERE cluster_key=?", (cluster_key(pain),)).fetchone()
                 new_id[idx] = ex["id"]
@@ -258,7 +257,7 @@ def confirm_same_pains(llm, pairs: list[tuple[str, str]]) -> list[dict]:
     예산 초과·실패·빠진 id·인젝션 의심·넓은 쪽 없는 parent는 different(합치지 않음) — 잘못 합치면 한쪽 페인이
     조사되지 않고 사라지므로 모를 때는 따로 둔다."""
     from ..guard import looks_injected, with_doc_rule
-    from ..llm import DailyLimitExceeded, LLMError, load_prompt
+    from ..llm import DailyLimitExceeded, LLMAuthError, LLMError, load_prompt
     from ..textnorm import prompt_hash
     out = [{"verdict": "different", "broader": None, "reason": "", "judged": False} for _ in pairs]
     if not pairs:
@@ -273,6 +272,8 @@ def confirm_same_pains(llm, pairs: list[tuple[str, str]]) -> list[dict]:
         for o in out:
             o["stopped"] = str(e)
         return out
+    except LLMAuthError:
+        raise                                          # 키 거부는 삼키지 않는다(넣기 전체를 멈춤)
     except LLMError:
         return out
     got = {str(x.get("id")): x for x in raw.get("merges") or [] if isinstance(x, dict)}

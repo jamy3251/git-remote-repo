@@ -91,15 +91,18 @@ def test_high_similarity_is_same_without_llm(tmp_db, rdb):
     assert len(_rows(rdb)) == 1
 
 
-def test_mid_band_same_is_not_added_and_one_llm_call(tmp_db, rdb, merge_llm, fake_client):
+def test_mid_band_same_is_linked_not_dropped_and_one_llm_call(tmp_db, rdb, merge_llm, fake_client):
+    """0.55~0.75 구간의 AI '같음'은 지우지 않고 상위로 잇는다(실측: AI 같음 판정이 틀리거나 실행마다 바뀜)."""
     emb = DictEmbedder({"결과 발표가 늦다": _vec((0, 1)), "결과 발표 날짜가 정해지지 않았다": _mix(0.7, 1)})
     _seed(tmp_db, emb, ["결과 발표가 늦다"])
     _put_map(tmp_db, "m", ["결과 발표 날짜가 정해지지 않았다"])
     res = promotion.enqueue_map("m", embedder=emb, db_path=tmp_db, llm=merge_llm)
-    assert not res.added and len(_rows(rdb)) == 1
-    s = res.same[0]
-    assert s["llm_confirmed"] is True and s["same_as_id"] == _rows(rdb)["결과 발표가 늦다"]["id"]
-    assert s["similarity"] == pytest.approx(0.7, abs=1e-3) and s["reason"]
+    rows = _rows(rdb)
+    assert len(res.added) == 1 and len(rows) == 2 and not res.same
+    child = rows["결과 발표 날짜가 정해지지 않았다"]
+    assert child["parent_id"] == rows["결과 발표가 늦다"]["id"] and child["merge_reason"].startswith("같은 불편(AI)")
+    par = res.parents[0]
+    assert par["similarity"] == pytest.approx(0.7, abs=1e-3) and par["reason"]
     assert fake_client.n_stage("merges") == 1 and res.merge["n_same"] == 1
     conn = db.open_read(tmp_db)
     try:
@@ -143,7 +146,7 @@ def test_pairs_among_new_items_in_one_call(tmp_db, rdb, merge_llm, fake_client):
     res = promotion.enqueue_map("m", embedder=emb, db_path=tmp_db, llm=merge_llm)
     rows = _rows(rdb)
     assert fake_client.n_stage("merges") == 1 and res.merge["n_asked"] == 2       # 새–새 1쌍 + 새–기존 1쌍
-    assert b not in rows and res.same[0]["same_as_id"] == rows[a]["id"]           # 같은 지도 안 중복
+    assert rows[b]["parent_id"] == rows[a]["id"] and not res.same                  # 같은 지도 안 중복은 잇기만
     assert rows[c]["parent_id"] == rows["심사 기준을 알 수 없다"]["id"]            # 짧은 새 묶음이 넓은 쪽
     assert fake_client.n_stage("screens") == 1
 

@@ -179,3 +179,15 @@ def test_review_step_auth_error_stops_batch_without_mark(golden_db, rdb):
         assert all(r["review_verdict"] is None for r in conn.execute("SELECT review_verdict FROM promotion_queue"))
     finally:
         conn.close()
+
+
+def test_pain_merge_auth_error_is_raised(tmp_db):
+    """같은 페인 판정 도중 키 거부는 '다름'으로 삼키지 않는다."""
+    import pytest
+    from conftest import FakeClient
+    from painpointer.llm import LLM, LLMAuthError
+    from painpointer.radar import promotion
+    fc = FakeClient(auth_fail_predicate=lambda req, n: True)
+    llm = LLM(tmp_db, client=fc, sleep=lambda *_: None, scope="radar")
+    with pytest.raises(LLMAuthError):
+        promotion.confirm_same_pains(llm, [("배달이 늦다", "배달 도착이 늦다")])
