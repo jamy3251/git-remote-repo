@@ -39,9 +39,15 @@ DAILY_BUDGET_USD = float(os.getenv("PP_DAILY_BUDGET_USD", "3"))
 # 레이더 일 $3 중 대화는 $1·30회까지, 대조 실행은 주 $3. 상위 범위 상한도 함께 지킨다.
 BUDGET_PROMOTION_USD = float(os.getenv("PP_BUDGET_PROMOTION", "2"))
 PROMOTION_EST_USD = float(os.getenv("PP_PROMOTION_EST_USD", "0.4"))     # 승격 리포트 1건 사전 견적(2026-09-29 실측 평균)
-# 승격 동일성: 대표 문장 cosine ≥ 이 값이면 같은 페인. 0.9는 BGE-M3 기준(설계). ko-sroberta에서는 같은 뜻 문장이
-# 0.67~0.80으로 나와(2026-11-22 실측) 같은 문장만 걸린다. BGE-M3 전환 또는 손라벨(T13)로 다시 정한다.
-PROMOTION_SAME_SIM = float(os.getenv("PP_PROMOTION_SAME_SIM", "0.9"))
+# 승격 동일성: 대표 문장 cosine ≥ 이 값이면 같은 페인. 처음 0.9(BGE-M3 기준 설계)는 ko-sroberta에서 한 번도 걸리지 않았다
+# (2026-11-28 실측: 실제 큐 30건 쌍 cosine 중앙값 0.226·최대 0.798). ≥ 0.75는 2쌍이고 둘 다 진짜 중복
+# ("심사 결과 발표가 다른 기관보다 늦다"–"결과 발표가 늦다" 0.798, "결과 발표 날짜가 정해지지 않았다"–"결과 발표가 늦다" 0.753).
+# 큐 항목 하나가 리포트 1건(약 $0.4)이고 리포트끼리 관련 글이 크게 겹쳐(관련 판정 798건 중 고유 글 397건) 중복은 돈이 샌다.
+PROMOTION_SAME_SIM = float(os.getenv("PP_PROMOTION_SAME_SIM", "0.75"))
+# 0.55~0.75는 진짜 중복("멘토 연락 두절"–"멘토링 답변 없음" 0.739)과 다른 페인("서류 심사가 오래 진행되지 않는다"–
+# "합격 통보 후 서류 기한이 짧다")이 섞인다 → cosine만으로 합치지 않고 넣을 때 LLM이 한 번에 같음·상위·다름을 판정한다('AI 판정').
+PROMOTION_CANDIDATE_SIM = float(os.getenv("PP_PROMOTION_CANDIDATE_SIM", "0.55"))
+PROMOTION_MERGE_MAX_PAIRS = int(os.getenv("PP_PROMOTION_MERGE_MAX_PAIRS", "40"))   # 한 호출에 묻는 쌍 상한(유사도 높은 순)
 RADAR_BUDGET_USD = float(os.getenv("PP_RADAR_BUDGET_USD", "3"))
 BUDGET_CHAT_USD = float(os.getenv("PP_BUDGET_CHAT", "1"))
 CHAT_CALL_LIMIT = int(os.getenv("PP_CHAT_CALL_LIMIT", "30"))
@@ -50,6 +56,9 @@ RESERVATION_TTL_S = int(os.getenv("PP_RESERVATION_TTL_S", "600"))   # 끝나지 
 
 # 레이더 분야(T8). 임계는 초기값 — 첫 실행 손라벨로 재보정(설계: 분야 배정 정밀도 0.8)
 FIELD_ASSIGN_MIN = float(os.getenv("PP_FIELD_ASSIGN_MIN", "0.35"))      # 중심 벡터 cosine 미만이면 '분야 미정'
+# 1위·2위 분야 cosine 차가 이 값 미만이면 '분야 미정'. 2026-11-28 실측: 중심 벡터로 배정된 페인 전부가 차 0.002~0.026
+# (예: "요구하는 과제가 많다" telecom 0.526 vs security 0.500) — 사실상 동점인데 1위를 골라 풀이 갈렸다.
+FIELD_ASSIGN_MARGIN = float(os.getenv("PP_FIELD_ASSIGN_MARGIN", "0.05"))
 EMERGING_TOP_PCT = float(os.getenv("PP_EMERGING_TOP_PCT", "0.10"))      # IT 신기술 = L2 점유율 증가율 상위 10%
 EMERGING_MIN_WORKS = int(os.getenv("PP_EMERGING_MIN_WORKS", "200"))     # 최근 12개월 논문 이 수 미만 토픽은 증가율 후보 제외
 EMERGING_MATCH_MIN = float(os.getenv("PP_EMERGING_MATCH_MIN", "0.5"))   # L4 신기술 목록 항목 ↔ 토픽 이름 cosine

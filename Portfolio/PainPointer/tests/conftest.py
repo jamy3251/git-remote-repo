@@ -200,6 +200,19 @@ class FakeMessages:
                  "reason": "판정 근거", "inj": False}
                 for did, body in re.findall(r'<doc id="([^"]+)">(.*?)</doc>', user, re.S)
                 for pain in [body.split(" | ")[0]]]}
+        elif "merges" in schema_keys:
+            # 같은 페인 판정: 둘 다 "발표" → same, 한쪽 첫 낱말(핵심 명사)이 다른 쪽에 있으면 parent(짧은 쪽이 넓음), 아니면 different
+            items = []
+            for did, body in re.findall(r'<doc id="([^"]+)">(.*?)</doc>', user, re.S):
+                a, b = (x.split(": ", 1)[1].strip() for x in body.split(" | ", 1))
+                if "발표" in a and "발표" in b:
+                    verdict, broader = "same", ""
+                elif a.split()[0] in b or b.split()[0] in a:
+                    verdict, broader = "parent", ("A" if len(a) <= len(b) else "B")
+                else:
+                    verdict, broader = "different", ""
+                items.append({"id": did, "verdict": verdict, "broader": broader, "reason": "판정 근거", "inj": False})
+            out = {"merges": items}
         elif "questions" in schema_keys:
             out = {"questions": [{"text": f"질문 {i}?", "gap": "분모 작음"} for i in range(1, 6)]}
         else:

@@ -2,8 +2,11 @@
 
 - 넣기: 페인 지도(pain_maps)의 묶음 대표 문장을 큐에 넣는다. 우선순위 = 후보 신호 수(지도 n_posts).
   풀 = 레이더 분야(D6: 분야 커뮤니티 과반, 아니면 중심 벡터 최근접) 또는 'unassigned'(분야 미정도 버리지 않음).
-- 동일성: 대표 문장 임베딩 cosine ≥ 0.9(config.PROMOTION_SAME_SIM)인 기존 큐 항목이 있으면 같은 페인으로 보고 넣지 않는다
-  (지도 재군집으로 묶음 id·문장이 조금 바뀌어도 대응).
+- 동일성: 대표 문장 임베딩 cosine ≥ 0.75(config.PROMOTION_SAME_SIM)인 기존 큐 항목이 있으면 같은 페인으로 보고 넣지 않는다
+  (지도 재군집으로 묶음 id·문장이 조금 바뀌어도 대응. 0.9는 ko-sroberta에서 한 번도 걸리지 않아 2026-11-28 실측으로 낮춤).
+  0.55~0.75(config.PROMOTION_CANDIDATE_SIM) 쌍은 진짜 중복과 다른 페인이 섞여, 넣을 때 LLM이 한 번에 같음·상위·다름을
+  판정한다(confirm_same_pains, 'AI 판정'). 같음 = 넣지 않음, 상위 = 넣되 좁은 쪽 parent_id에 넓은 쪽 id, 모르면 다름.
+  llm이 없으면(--no-screen) 0.75 규칙만 쓴다.
 - 아이템 가능성(2026-11-22 사용자 방향 "페인 전체가 아니라 아이템으로 이어질 가능성이 높은 쪽 중점"):
   넣을 때 묶음마다 LLM이 해결 경로(direct·workaround·policy_only·unclear)·쓸 사람·점수 1~5를 판정한다('AI 판정').
   policy_only는 2점, unclear는 3점을 넘지 못하게 파이썬이 자른다. 판정은 승격 '순서'에만 쓰고 근거 수치로 쓰지 않는다.
@@ -64,8 +67,10 @@ def _unit(v) -> np.ndarray:
 @dataclass
 class EnqueueResult:
     added: list[dict] = field(default_factory=list)       # {id, pain, pool, basis, n_signals}
-    same: list[dict] = field(default_factory=list)        # {pain, same_as_id, same_as_pain, similarity}
+    same: list[dict] = field(default_factory=list)        # {pain, same_as_id, same_as_pain, similarity, llm_confirmed[, reason]}
+    parents: list[dict] = field(default_factory=list)     # {id, pain, parent_id, parent_pain, similarity, reason} 상위 페인 연결
     screen: dict | None = None                            # 아이템 가능성 판정 통계(llm을 준 경우)
+    merge: dict | None = None                             # 같은 페인 판정 통계(llm을 주고 후보 쌍이 있을 때)
 
 
 def _item_sources(item: dict) -> list[tuple[str, str]]:
@@ -89,9 +94,31 @@ def _context(item: dict) -> dict:
             "months_present": item.get("months_present")}
 
 
+def _insert(conn, it: dict, pain: str, v, *, tgt: str, map_id: str, model: str, parent_id=None,
+            merge_reason=None) -> tuple[int | None, str, str]:
+    """큐에 한 행 넣기. 반환 (새 id 또는 None = 정규화 문장이 같은 기존 항목, pool, basis)."""
+    pool, basis = _pool_of(conn, it, v, model)
+    now = _now()
+    with conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO promotion_queue(cluster_key, pain, target, pool, priority, status, enqueued_at,"
+            " updated_at, pain_vec, vec_model, field_basis, map_id, n_signals, context_json, parent_id, merge_reason)"
+            " VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?)",
+            (cluster_key(pain), pain, tgt, pool, float(it.get("n_posts") or 0), now, now,
+             v.astype(np.float32).tobytes(), model, basis, map_id, int(it.get("n_posts") or 0),
+             json.dumps(_context(it), ensure_ascii=False), parent_id, merge_reason))
+    return (cur.lastrowid if cur.rowcount else None), pool, basis
+
+
 def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, radar_path: str | Path | None = None,
                 target: str | None = None, llm=None, progress=None) -> EnqueueResult:
-    """llm을 주면 넣은 뒤 아이템 가능성을 판정한다(screen_pending). 없으면 판정 없이 넣는다."""
+    """llm을 주면 0.55~0.75 쌍을 한 번에 같은 페인 판정하고(confirm_same_pains), 넣은 뒤 아이템 가능성을 판정한다
+    (screen_pending). 없으면 0.75 규칙만으로 넣고 판정하지 않는다.
+
+    순서: ① 묶음마다 기존 큐·앞서 남은 새 묶음과 cosine ≥ PROMOTION_SAME_SIM이면 같은 페인 → ② 남은 새 묶음과
+    (기존 항목·앞선 새 묶음) 사이 후보 쌍 [PROMOTION_CANDIDATE_SIM, PROMOTION_SAME_SIM)을 LLM 한 번에 묻기 →
+    ③ 지도 순서대로 넣기(같음은 건너뜀, 상위는 parent_id).
+    """
     db_path = Path(db_path or config.DB_PATH)
     pp = pp_db.open_read(db_path)
     try:
@@ -113,36 +140,157 @@ def enqueue_map(map_id: str, *, embedder, db_path: str | Path | None = None, rad
         known = [(r["id"], r["pain"], _unit(np.frombuffer(r["pain_vec"], dtype=np.float32)))
                  for r in conn.execute("SELECT id, pain, pain_vec FROM promotion_queue WHERE pain_vec IS NOT NULL"
                                        " AND vec_model=?", (model,))]
-        for it, v in zip(items, vecs):
+        # ① 0.75 규칙. 남은 새 묶음도 뒤 묶음과 비교하려고 다른 쪽 키 ('new', 순번)으로 cand에 넣는다
+        pend: list[tuple[int, dict, str, np.ndarray]] = []
+        cand: list[tuple[object, str, np.ndarray]] = list(known)
+        for idx, (it, v) in enumerate(zip(items, vecs)):
             pain = it["pain"].strip()
-            best = max(((float(kv @ v), kid, kp) for kid, kp, kv in known), default=None, key=lambda t: t[0])
+            best = max(((float(kv @ v), kid, kp) for kid, kp, kv in cand), default=None, key=lambda t: t[0])
             if best and best[0] >= config.PROMOTION_SAME_SIM:
                 res.same.append({"pain": pain, "same_as_id": best[1], "same_as_pain": best[2],
-                                 "similarity": round(best[0], 4)})
+                                 "similarity": round(best[0], 4), "llm_confirmed": False})
                 continue
-            pool, basis = _pool_of(conn, it, v, model)
-            now = _now()
-            with conn:
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO promotion_queue(cluster_key, pain, target, pool, priority, status, enqueued_at,"
-                    " updated_at, pain_vec, vec_model, field_basis, map_id, n_signals, context_json)"
-                    " VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
-                    (cluster_key(pain), pain, tgt, pool, float(it.get("n_posts") or 0), now, now,
-                     v.astype(np.float32).tobytes(), model, basis, map_id, int(it.get("n_posts") or 0),
-                     json.dumps(_context(it), ensure_ascii=False)))
-            if not cur.rowcount:                       # 정규화 문장이 완전히 같은 기존 항목(다른 임베딩 모델로 넣은 것)
+            pend.append((idx, it, pain, v))
+            cand.append((("new", idx), pain, v))
+        # ② 후보 쌍: A = 새 묶음, B = 기존 항목 또는 앞선 새 묶음. LLM 한 번(유사도 높은 순 상한까지)
+        judged: list[tuple[tuple, dict]] = []      # ((sim, 새 순번, B 키, A 문장, B 문장), 판정)
+        if llm is not None:
+            pairs = []
+            for idx, _it, pain, v in pend:
+                for kid, kp, kv in cand:
+                    if kid == ("new", idx):
+                        break                          # 뒤 순번 새 묶음과의 쌍은 그쪽 차례에 A로 본다
+                    sim = float(kv @ v)
+                    if config.PROMOTION_CANDIDATE_SIM <= sim < config.PROMOTION_SAME_SIM:
+                        pairs.append((sim, idx, kid, pain, kp))
+            pairs.sort(key=lambda t: -t[0])
+            asked = pairs[:config.PROMOTION_MERGE_MAX_PAIRS]
+            if asked:
+                verdicts = confirm_same_pains(llm, [(p[3], p[4]) for p in asked])
+                judged = list(zip(asked, verdicts))
+                res.merge = {"n_pairs": len(pairs), "n_asked": len(asked),
+                             "n_same": sum(x["verdict"] == "same" for x in verdicts),
+                             "n_parent": sum(x["verdict"] == "parent" for x in verdicts),
+                             "n_failed": sum(not x["judged"] for x in verdicts),
+                             "stopped": next((x["stopped"] for x in verdicts if x.get("stopped")), None)}
+        # ③ 넣기. 새 순번 → 실제 큐 id(같은 페인으로 빠지면 합쳐진 쪽 id)
+        new_id: dict[int, int] = {}
+
+        def resolve(key):
+            return new_id.get(key[1]) if isinstance(key, tuple) else key
+
+        for idx, it, pain, v in pend:
+            mine = [(p, vd) for p, vd in judged if p[1] == idx and resolve(p[2]) is not None]
+            same = [(p, vd) for p, vd in mine if vd["verdict"] == "same"]
+            if same:                                   # 유사도 높은 순으로 정렬돼 있어 첫 쌍이 가장 가깝다
+                p, vd = same[0]
+                new_id[idx] = resolve(p[2])
+                res.same.append({"pain": pain, "same_as_id": new_id[idx], "same_as_pain": p[4],
+                                 "similarity": round(p[0], 4), "llm_confirmed": True, "reason": vd["reason"]})
+                continue
+            up = next(((p, vd) for p, vd in mine if vd["verdict"] == "parent" and vd["broader"] == "b"), None)
+            parent_id = resolve(up[0][2]) if up else None
+            nid, pool, basis = _insert(conn, it, pain, v, tgt=tgt, map_id=map_id, model=model,
+                                       parent_id=parent_id, merge_reason=up[1]["reason"] if up else None)
+            if nid is None:                            # 정규화 문장이 완전히 같은 기존 항목(다른 임베딩 모델로 넣은 것)
                 ex = conn.execute("SELECT id, pain FROM promotion_queue WHERE cluster_key=?", (cluster_key(pain),)).fetchone()
-                res.same.append({"pain": pain, "same_as_id": ex["id"], "same_as_pain": ex["pain"], "similarity": 1.0})
+                new_id[idx] = ex["id"]
+                res.same.append({"pain": pain, "same_as_id": ex["id"], "same_as_pain": ex["pain"], "similarity": 1.0,
+                                 "llm_confirmed": False})
                 continue
-            known.append((cur.lastrowid, pain, v))
-            res.added.append({"id": cur.lastrowid, "pain": pain, "pool": pool, "basis": basis,
-                              "n_signals": int(it.get("n_posts") or 0)})
+            new_id[idx] = nid
+            res.added.append({"id": nid, "pain": pain, "pool": pool, "basis": basis,
+                              "n_signals": int(it.get("n_posts") or 0), "parent_id": parent_id})
+            if up:
+                res.parents.append({"id": nid, "pain": pain, "parent_id": parent_id, "parent_pain": up[0][4],
+                                    "similarity": round(up[0][0], 4), "reason": up[1]["reason"]})
+            # 새 묶음이 더 넓은 쪽(A): 좁은 B의 parent_id를 새 id로(B에 상위가 아직 없을 때만)
+            for p, vd in mine:
+                if vd["verdict"] != "parent" or vd["broader"] != "a":
+                    continue
+                oid = resolve(p[2])
+                with conn:
+                    cur = conn.execute("UPDATE promotion_queue SET parent_id=?, merge_reason=?, updated_at=?"
+                                       " WHERE id=? AND id<>? AND parent_id IS NULL", (nid, vd["reason"], _now(), oid, nid))
+                if cur.rowcount:
+                    res.parents.append({"id": oid, "pain": p[4], "parent_id": nid, "parent_pain": pain,
+                                        "similarity": round(p[0], 4), "reason": vd["reason"]})
+        for s_ in res.same:                            # ①에서 앞선 새 묶음과 같았던 것 → 실제 큐 id
+            if isinstance(s_["same_as_id"], tuple):
+                s_["same_as_id"] = new_id.get(s_["same_as_id"][1])
     finally:
         conn.close()
     if llm is not None and res.added:
         res.screen = screen_pending(llm=llm, radar_path=radar_path, ids=[a["id"] for a in res.added],
                                     progress=progress)
     return res
+
+
+# ---- 같은 페인 판정(0.55~0.75 후보 쌍) ----
+MERGE_VERDICTS = ("same", "parent", "different")
+MERGE_SCHEMA = {
+    "type": "object",
+    "properties": {"merges": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "verdict": {"type": "string", "enum": list(MERGE_VERDICTS)},
+            "broader": {"type": "string", "enum": ["A", "B", ""]},
+            "reason": {"type": "string", "maxLength": 40},
+            "inj": {"type": "boolean"},
+        },
+        "required": ["id", "verdict", "broader", "reason", "inj"],
+        "additionalProperties": False,
+    }}},
+    "required": ["merges"],
+    "additionalProperties": False,
+}
+
+
+def _merge_doc(i: int, a: str, b: str) -> str:
+    from ..guard import doc_block
+    return doc_block(f"p{i}", f"A: {a} | B: {b}", max_chars=400)
+
+
+def confirm_same_pains(llm, pairs: list[tuple[str, str]]) -> list[dict]:
+    """(A, B) 문장 쌍들을 한 번의 호출로 판정한다(레이더 예산, stage radar_pain_merge).
+    반환: pairs와 같은 순서의 {verdict: same|parent|different, broader: 'a'|'b'|None, reason, judged[, stopped]}.
+    예산 초과·실패·빠진 id·인젝션 의심·넓은 쪽 없는 parent는 different(합치지 않음) — 잘못 합치면 한쪽 페인이
+    조사되지 않고 사라지므로 모를 때는 따로 둔다."""
+    from ..guard import looks_injected, with_doc_rule
+    from ..llm import DailyLimitExceeded, LLMError, load_prompt
+    from ..textnorm import prompt_hash
+    out = [{"verdict": "different", "broader": None, "reason": "", "judged": False} for _ in pairs]
+    if not pairs:
+        return out
+    system = with_doc_rule(load_prompt("pain_merge"))
+    docs = [_merge_doc(i, a, b) for i, (a, b) in enumerate(pairs)]
+    try:
+        raw = llm.call("radar_pain_merge", config.MODEL_RADAR or config.MODEL_CLASSIFY, system, "\n".join(docs),
+                       schema=MERGE_SCHEMA, prompt_hash=prompt_hash(system), max_tokens=60 * len(pairs) + 80,
+                       required=("merges",))
+    except DailyLimitExceeded as e:
+        for o in out:
+            o["stopped"] = str(e)
+        return out
+    except LLMError:
+        return out
+    got = {str(x.get("id")): x for x in raw.get("merges") or [] if isinstance(x, dict)}
+    for i, o in enumerate(out):
+        x = got.get(f"p{i}")
+        if x is None:
+            continue
+        o["judged"] = True
+        if bool(x.get("inj")) or looks_injected(docs[i]):
+            o["reason"] = "인젝션 의심 — 합치지 않음"
+            continue
+        verdict = x.get("verdict") if x.get("verdict") in MERGE_VERDICTS else "different"
+        broader = str(x.get("broader") or "").strip().lower() or None
+        if verdict == "parent" and broader not in ("a", "b"):
+            verdict = "different"                      # 어느 쪽이 넓은지 모르면 합치지 않는다
+        o.update(verdict=verdict, broader=broader if verdict == "parent" else None,
+                 reason=str(x.get("reason") or "")[:40])
+    return out
 
 
 # ---- 아이템 가능성 판정 ----
