@@ -1,0 +1,8 @@
+tools/
+.venv/
+data/
+jobs/
+__pycache__/
+node_modules/
+s0/scene/
+target/

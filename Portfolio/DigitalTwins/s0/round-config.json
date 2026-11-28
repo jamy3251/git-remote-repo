@@ -1,0 +1,24 @@
+{
+  "seed": 20261118,
+  "duration": 180,
+  "stages": [
+    { "name": "quiet", "label": "조용함", "until": 12 },
+    { "name": "presence", "label": "기척", "until": 55 },
+    { "name": "approach", "label": "가까워지는 소리", "until": 165 },
+    { "name": "end", "label": "끝", "until": 180 }
+  ],
+  "presence": {
+    "intervalMin": 3,
+    "intervalMax": 7,
+    "minDistance": 1.2,
+    "kinds": ["knock", "creak", "steps"]
+  },
+  "approach": {
+    "relocateEvery": 7,
+    "closerFactor": 0.7,
+    "minDistance": 0.3,
+    "failRadius": 1.0,
+    "failHoldSeconds": 4,
+    "recoverRate": 1.5
+  }
+}

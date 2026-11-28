@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S0 손전등 시험</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #b9b9b4; font: 14px/1.6 "Malgun Gothic", sans-serif; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: fixed; left: 12px; top: 10px; white-space: pre; font-family: Consolas, monospace; font-size: 12px; color: #8d8d86; pointer-events: none; }
+  .overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; text-align: center; }
+  #start { background: rgba(0,0,0,.82); cursor: pointer; }
+  #end { background: #000; }
+  h1 { font-size: 22px; font-weight: 600; color: #d8d6cf; margin: 0; letter-spacing: .02em; }
+  p { margin: 0; color: #8d8d86; }
+  .block { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 10px; }
+  .row { display: flex; gap: 10px; }
+  button { font: inherit; color: #d8d6cf; background: #1b1b1a; border: 1px solid #3a3a37; padding: 8px 20px; cursor: pointer; }
+  button:hover { background: #262624; }
+  button:focus-visible, input:focus-visible { outline: 2px solid #8f8a78; outline-offset: 2px; }
+  input { font: inherit; color: #d8d6cf; background: #111; border: 1px solid #3a3a37; padding: 7px 10px; width: 180px; text-align: center; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+
+<div id="start" class="overlay">
+  <h1>3분만 버티세요</h1>
+  <p id="status">장면을 불러오는 중</p>
+  <p>소리가 가까워지면 그 자리에서 벗어나야 합니다. 이어폰을 권합니다.</p>
+  <p>이동 WASD · 시점 마우스 · 손전등 F · 일시정지 Esc</p>
+</div>
+
+<div id="end" class="overlay hidden">
+  <h1 id="endTitle"></h1>
+  <p id="endDetail"></p>
+  <div id="question" class="block">
+    <p></p>
+    <input id="player" type="text" placeholder="플레이한 사람(선택)" autocomplete="off" aria-label="플레이한 사람">
+    <div class="row">
+      <button id="yes" type="button">예</button>
+      <button id="no" type="button">아니오</button>
+    </div>
+  </div>
+  <div id="after" class="block hidden">
+    <div class="row">
+      <button id="again" type="button">다시 시작</button>
+      <button id="download" type="button">기록 내려받기</button>
+    </div>
+  </div>
+  <p id="tally"></p>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

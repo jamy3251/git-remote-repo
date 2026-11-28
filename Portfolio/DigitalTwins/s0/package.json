@@ -1,0 +1,16 @@
+{
+  "name": "s0",
+  "version": "1.0.0",
+  "description": "S0 손전등·소리·한 판 규칙 시제품",
+  "scripts": {
+    "test": "node --test round.test.mjs",
+    "serve": "python serve.py"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "playcanvas": "2.24.2"
+  },
+  "private": true
+}
