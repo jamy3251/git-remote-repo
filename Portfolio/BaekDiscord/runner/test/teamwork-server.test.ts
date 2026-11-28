@@ -42,6 +42,7 @@ const config: RunnerConfig = {
   webProxy: null,
   dashboardPath: "/control",
   hooks: false,
+  dataDir: path.join(scratch, ".data"),
   notify: { webhook: null, telegramToken: null, telegramChatId: null, kakaoRestKey: null, kakaoClientSecret: null, kakaoTokenFile: path.join(scratch, "kakao.json"), digestMin: 0, events: [], linkUrl: null },
   supervisor: { enabled: false, defaultPolicy: "assist", intervalMs: 100_000, brain: "heuristic", brainModel: null, apiKey: null, cliTimeoutMs: 1000, notifyWebhook: null },
 };
@@ -118,5 +119,69 @@ describe("queue, time limit and worktree on a running runner", () => {
     expect(fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8")).toBe("from worktree\n");
     expect((await post(`/worktrees/${session.id}/apply`)).status).toBe(400);
     expect((await post("/worktrees/nope/discard")).status).toBe(404);
+  });
+
+  it("stops a conversation whose estimated cost passes its cap", async () => {
+    const isWin = process.platform === "win32";
+    const bin = path.join(scratch, "fakebin");
+    fs.mkdirSync(bin, { recursive: true });
+    // A stand-in `claude` that just waits (the runner appends --session-id to it).
+    if (isWin) fs.writeFileSync(path.join(bin, "claude.cmd"), "@echo off\r\necho fake-claude\r\nset /p x=\r\n");
+    else fs.writeFileSync(path.join(bin, "claude"), '#!/bin/sh\necho fake-claude\nread x\n', { mode: 0o755 });
+    const home = path.join(scratch, "claude-home");
+    const old = { path: process.env.PATH, home: process.env.CLAUDE_CONFIG_DIR, check: process.env.RUNNER_BUDGET_CHECK_MS };
+    process.env.PATH = `${bin}${path.delimiter}${old.path}`;
+    process.env.CLAUDE_CONFIG_DIR = home;
+    process.env.RUNNER_BUDGET_CHECK_MS = "150";
+    const capped = createRunnerServer({ ...config, dataDir: path.join(scratch, "budget-data"), maxSessions: 2 });
+    const url = `http://127.0.0.1:${await capped.listen()}/runner`;
+    try {
+      const r = await fetch(`${url}/sessions`, { method: "POST", headers: auth, body: JSON.stringify({ preset: "claude", cwd: scratch, allowOverlap: true, budgetUsd: 0.5, handoff: false }) });
+      expect(r.status).toBe(201);
+      const { session } = (await r.json()) as { session: SessionInfo };
+      expect(session.claudeSessionId).toMatch(/^[0-9a-f-]{36}$/);
+      // Under the cap: keeps running.
+      const file = path.join(home, "projects", "proj", `${session.claudeSessionId}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const msg = (id: string, input: number) => JSON.stringify({ type: "assistant", message: { id, model: "claude-opus-5-5", usage: { input_tokens: input, output_tokens: 0 } } });
+      fs.writeFileSync(file, `${msg("a", 50_000)}\n`); // $0.20
+      await new Promise((res) => setTimeout(res, 600));
+      const live = (await (await fetch(`${url}/sessions`, { headers: auth })).json()) as { sessions: SessionInfo[] };
+      expect(live.sessions.find((s) => s.id === session.id)?.status).toBe("running");
+      fs.appendFileSync(file, `${msg("b", 100_000)}\n`); // +$0.40
+      const entry = await until(async () => {
+        const res = (await (await fetch(`${url}/worklog`, { headers: auth })).json()) as { entries: WorkLogEntry[] };
+        return res.entries.find((e) => e.id === session.id);
+      });
+      expect(entry.status).toBe("killed");
+      expect(entry.stopReason).toBe("비용 상한 $0.5 초과로 중단 (추정 $0.60)");
+      expect(entry.usage?.costUsd).toBeCloseTo(0.6, 4);
+    } finally {
+      process.env.PATH = old.path;
+      if (old.home === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = old.home;
+      if (old.check === undefined) delete process.env.RUNNER_BUDGET_CHECK_MS;
+      else process.env.RUNNER_BUDGET_CHECK_MS = old.check;
+      await capped.close();
+    }
+  });
+
+  it("jobs waiting when the runner stopped start after it comes back", async () => {
+    const dataDir = path.join(scratch, "restart-data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const job: QueuedJob = { id: "left1", req: { preset: "custom", command: "echo back", cwd: scratch, allowOverlap: true, name: "남은 일" }, queuedAt: 1, waiting: null };
+    fs.writeFileSync(path.join(dataDir, "queue.json"), JSON.stringify([job]));
+    const again = createRunnerServer({ ...config, dataDir, maxSessions: 2 });
+    const url = `http://127.0.0.1:${await again.listen()}/runner`;
+    try {
+      const started = await until(async () => {
+        const res = (await (await fetch(`${url}/sessions`, { headers: auth })).json()) as { sessions: SessionInfo[] };
+        return res.sessions.find((s) => s.name === "남은 일");
+      });
+      expect(started.cwd).toBe(scratch);
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, "queue.json"), "utf8"))).toEqual([]);
+    } finally {
+      await again.close();
+    }
   });
 });

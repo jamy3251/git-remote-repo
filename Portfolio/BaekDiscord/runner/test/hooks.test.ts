@@ -123,6 +123,39 @@ describe("folder trust screen", () => {
   });
 });
 
+describe("Codex start-up questions", () => {
+  const judge = (tail: string[]) => judgeHeuristically({ tail, lastOutputAt: 0, createdAt: 0, now: 60_000, status: "running", exitCode: null, mode: "pty", preset: "codex" });
+
+  it("an update prompt (default: global npm install) is never answered with Enter", () => {
+    // As seen on a real Codex 0.154 screen.
+    const j = judge([
+      "  ✨  Update available! 0.154.0 -> 0.172.0",
+      "  Release notes: https://github.com/openai/codex/releases/latest",
+      "› 1. Update now (runs `npm install -g @openai/codex`)",
+      "  2. Skip",
+      "  3. Skip until next version",
+      "  Press enter to continue",
+    ]);
+    expect(j).toMatchObject({ state: "waiting_input", reason: "CLI 업데이트 확인 필요", danger: true });
+    const s = heuristicSuggestion(j);
+    expect(s).toMatchObject({ kind: "escalate", label: "CLI 업데이트 확인 필요" });
+    expect(s?.rationale).toContain("2를 고르세요");
+  });
+
+  it("Codex's folder trust is the person's call too", () => {
+    const j = judge([
+      "> You are in D:\\x",
+      "  Do you trust the contents of this directory? Working with untrusted contents comes with higher",
+      "  risk of prompt injection.",
+      "› 1. Yes, continue",
+      "  2. No, quit",
+      "  Press enter to continue",
+    ]);
+    expect(j).toMatchObject({ reason: "폴더 신뢰 확인 필요", danger: true });
+    expect(heuristicSuggestion(j)?.rationale).toContain("Codex가 처음 여는 폴더");
+  });
+});
+
 describe("same-folder warning", () => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "devhub-overlap-")));
   const mk = (...p: string[]) => {

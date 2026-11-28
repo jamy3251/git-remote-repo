@@ -5,6 +5,7 @@ import type { CrossReview, PlaybookInput, ReviewMode, ReviewerId, WorkLogEntry }
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { fmtDuration, shortPath, sessionTitle } from "./labels";
 import { WorktreeLine } from "./worktree-line";
+import { fmtTokens, fmtUsd, usageText, usageTotals } from "@/lib/runner/usage";
 
 /** A new task to pre-fill (past instruction, or a fix for review findings). */
 export interface DraftRequest {
@@ -58,6 +59,9 @@ export function WorkLogView({ runner, onDraft, onPlaybook, className = "" }: Pro
     return out;
   }, [worklog, folder]);
 
+  const [now] = useState(() => Date.now());
+  const usage = useMemo(() => usageTotals(folder === "all" ? worklog : worklog.filter((e) => e.cwd === folder), now), [worklog, folder, now]);
+
   return (
     <section className={`card ${className}`}>
       <header className="flex items-center gap-2 border-b border-border px-3 py-2.5">
@@ -74,6 +78,25 @@ export function WorkLogView({ runner, onDraft, onPlaybook, className = "" }: Pro
           </select>
         )}
       </header>
+      {usage && (
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-border px-3 py-2 text-xs">
+          <span className="text-muted">
+            오늘 <span className="font-medium text-foreground tabular-nums">{fmtUsd(usage.today.costUsd)}</span> · {fmtTokens(usage.today.tokens)} 토큰
+          </span>
+          <span className="text-muted">
+            7일 <span className="font-medium text-foreground tabular-nums">{fmtUsd(usage.week.costUsd)}</span> · 세션 {usage.week.sessions}개
+          </span>
+          {usage.byAuthor.length > 1 && (
+            <span className="text-muted">
+              {usage.byAuthor
+                .slice(0, 4)
+                .map((a) => `${a.author} ${fmtUsd(a.costUsd)}`)
+                .join(" · ")}
+            </span>
+          )}
+          <span className="basis-full text-[11px] text-muted">Claude 세션의 토큰을 API 정가로 계산한 추정치입니다. 구독 요금제에서는 실제 청구액이 아닙니다.</span>
+        </div>
+      )}
       {groups.length === 0 ? (
         <p className="px-3 py-8 text-center text-sm text-muted">끝난 세션이 여기에 쌓입니다. 무엇을 했고 결과가 어땠는지 나중에 폰에서 확인하세요.</p>
       ) : (
@@ -158,6 +181,7 @@ function Item({ entry: e, runner, onDraft, onPlaybook }: { entry: WorkLogEntry; 
               <span className="text-ok">+{e.git.insertions}</span> <span className="text-danger">-{e.git.deletions}</span>
             </span>
           )}
+          {e.usage && <span className="shrink-0 tabular-nums">{usageText(e.usage)}</span>}
         </div>
         <p className={`mt-1 text-[13px] leading-snug ${e.summarySource === "brain" ? "text-foreground" : "text-foreground/80"} ${open ? "" : "line-clamp-2"}`}>{e.summary}</p>
         {last && !open && <ReviewLine review={last} />}

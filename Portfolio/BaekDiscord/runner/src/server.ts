@@ -18,7 +18,7 @@ import { ControlChat } from "./supervisor/chat.js";
 import { TunnelManager } from "./tunnel.js";
 import { listFolder, type FolderContext } from "./fsbrowse.js";
 import { claudeActivity } from "./cliactivity.js";
-import { WorkLog, gitDelta } from "./worklog.js";
+import { MAX_ENTRIES, WorkLog, gitDelta, pruneDiffs } from "./worklog.js";
 import { buildReviewPrompt, collectDiff, fixPrompt, parseReview, pickReviewer } from "./crossreview.js";
 import { binaryAvailable } from "./presets.js";
 import { ProductStore } from "./products.js";
@@ -32,7 +32,8 @@ import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } 
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
-import { applyWorktree, createWorktree, discardWorktree } from "./worktree.js";
+import { sessionUsage } from "./usage.js";
+import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
 import { HANDOFF_DIR, authorOf, compactHandoffs, buildHandoff, conversationContext, extractHandoff, findHandoffRoot, initHandoffs, listHandoffs, ownRecord, recordName, relFolder, relevantHandoffs, resolveOpen, stripHandoffBlock, wrapPrompt, writeHandoff } from "./handoff.js";
@@ -117,16 +118,18 @@ function isPolicy(v: unknown): v is Policy {
 
 export function createRunnerServer(cfg: RunnerConfig) {
   const allowedOrigins = new Set(cfg.allowedOrigins);
-  const originAllowed = (origin: string | undefined): boolean => !origin || allowedOrigins.has(origin);
+  // The dashboard served through the runner's own proxy is same-origin, whatever port the runner took.
+  const originAllowed = (origin: string | undefined): boolean =>
+    !origin || allowedOrigins.has(origin) || (boundPort > 0 && (origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`));
 
   /** Uncommitted changes in each session's folder right before it spawned, so the log shows only its own. */
   const gitBaseline = new Map<string, GitFileChange[] | null>();
   let boundPort = 0;
-  const dataDir = path.join(process.cwd(), ".data");
+  const dataDir = cfg.dataDir ?? path.join(process.cwd(), ".data");
   // Settings files of sessions a previous run did not get to clean up (crash, forced stop).
   if (cfg.hooks) {
     try {
-      for (const f of fs.readdirSync(path.join(dataDir, "hooks"))) if (f.endsWith(".json")) fs.rmSync(path.join(dataDir, "hooks", f), { force: true });
+      for (const f of fs.readdirSync(path.join(dataDir, "hooks"))) if (/\.(json|cmd|sh)$/.test(f)) fs.rmSync(path.join(dataDir, "hooks", f), { force: true });
     } catch {
       /* no folder yet */
     }
@@ -195,6 +198,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     decisions,
     runnerVersion: RUNNER_VERSION,
     hooksEnabled: cfg.hooks,
+    cwdRoot: cfg.cwdRoot,
   });
   const chat = new ControlChat(brain, sessions, supervisor, {
     cwdRoot: cfg.cwdRoot,
@@ -239,11 +243,16 @@ export function createRunnerServer(cfg: RunnerConfig) {
       .map((s) => s.cwd),
     claude: claudeActivity(),
   });
-  const worklog = new WorkLog(path.join(process.cwd(), ".data", "worklog.jsonl"));
-  const queue = new JobQueue();
+  const worklog = new WorkLog(path.join(dataDir, "worklog.jsonl"));
+  const queue = new JobQueue(path.join(dataDir, "queue.json"));
+  // Diff copies of entries that have dropped out of the work log are never read again.
+  pruneDiffs(path.join(dataDir, "diffs"), new Set(worklog.list(MAX_ENTRIES).map((e) => e.id)));
   /** Sessions working in their own worktree, until their work-log entry carries it. */
   const worktrees = new Map<string, WorktreeInfo>();
   const limitTimers = new Map<string, NodeJS.Timeout>();
+  /** Interactive Claude sessions with a cost cap: their transcript is checked on this timer. */
+  const budgetTimers = new Map<string, NodeJS.Timeout>();
+  const budgetCheckMs = Number(process.env.RUNNER_BUDGET_CHECK_MS) > 0 ? Number(process.env.RUNNER_BUDGET_CHECK_MS) : 30_000;
   const stopReasons = new Map<string, string>();
   const runningCount = () => sessions.list().filter((s) => s.status === "running").length;
 
@@ -265,7 +274,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     try {
       const session = sessions.create(req, wt ? { cwd: wt.cwd } : {});
       if (wt) worktrees.set(session.id, wt);
-      supervisor.log("action", session.id, actor, `세션 생성(${via}): ${session.name} (${session.preset}) @ ${session.cwd}${wt ? ` · 작업 공간 ${wt.branch}` : ""}`);
+      supervisor.log("action", session.id, actor, `세션 생성(${via}): ${session.name} (${session.preset}) @ ${session.cwd}${wt ? ` · 작업 공간 ${wt.branch}${wt.note ? ` (${wt.note})` : ""}` : ""}`);
       return { session };
     } catch (e) {
       if (wt) discardWorktree(wt);
@@ -290,20 +299,34 @@ export function createRunnerServer(cfg: RunnerConfig) {
     });
   }
 
-  /** Apply or discard the worktree of a finished session; the work-log entry keeps the outcome. */
-  function settleWorktree(entryId: string, action: "apply" | "discard"): WorkLogEntry {
+  /** Pull request text from a work-log entry: what was asked, what came out, which files. */
+  function prBody(e: WorkLogEntry): string {
+    const parts = [e.goal ? `목표: ${e.goal}` : "", e.prompt ? `지시:\n${e.prompt.slice(0, 1500)}` : "", e.summary ? `결과: ${e.summary}` : "", e.git?.files.length ? `바뀐 파일:\n${e.git.files.slice(0, 40).map((f) => `- ${f}`).join("\n")}` : ""];
+    return redactSecrets([...parts.filter(Boolean), "DevHub 격리 작업 공간에서 만든 변경입니다."].join("\n\n"));
+  }
+
+  /** Apply, keep as a branch, or discard the worktree of a finished session; the work-log entry keeps the outcome. */
+  function settleWorktree(entryId: string, action: "apply" | "discard" | "branch" | "pr"): WorkLogEntry {
     const entry = worklog.get(entryId);
     if (!entry?.worktree) throw new RunnerError("not_found", `작업 공간이 있는 작업 내역 ${entryId} 없음`);
     if (sessions.get(entryId)?.status === "running") throw new RunnerError("busy", "세션이 아직 실행 중입니다");
-    const next = action === "apply" ? applyWorktree(entry.worktree) : discardWorktree(entry.worktree);
+    const next =
+      action === "apply"
+        ? applyWorktree(entry.worktree)
+        : action === "branch"
+          ? branchWorktree(entry.worktree, entry.name || entry.summary || entry.goal || "")
+          : action === "pr"
+            ? pushWorktreeBranch(entry.worktree, entry.name || entry.goal || entry.summary || "", prBody(entry))
+            : discardWorktree(entry.worktree);
     const updated = worklog.update(entryId, { worktree: next })!;
     broadcast({ type: "worklog_entry", entry: updated });
-    supervisor.log(next.error ? "warn" : "action", entryId, "human", next.error ? `작업 공간 ${action === "apply" ? "적용" : "버리기"} 실패: ${next.error}` : `작업 공간 ${action === "apply" ? "적용" : "버림"}: ${next.branch}`);
+    const verb = action === "apply" ? "적용" : action === "branch" ? "브랜치로 남기기" : action === "pr" ? "푸시·PR" : "버리기";
+    supervisor.log(next.error ? "warn" : "action", entryId, "human", next.error ? `작업 공간 ${verb} 실패: ${next.error}` : `작업 공간 ${verb}: ${next.branch}${next.commit ? ` @ ${next.commit.slice(0, 7)}` : ""}${next.prUrl ? ` · ${next.prUrl}` : ""}`);
     return updated;
   }
   const summarizing = new Set<string>();
   const playbook = new PlaybookStore(process.env.RUNNER_PLAYBOOK_DIR ?? path.resolve(process.cwd(), "..", "docs", "playbook"), brain);
-  const products = new ProductStore(cfg.cwdRoot, path.join(process.cwd(), ".data", "products.json"), { worklog: () => worklog.list(500), brain });
+  const products = new ProductStore(cfg.cwdRoot, path.join(dataDir, "products.json"), { worklog: () => worklog.list(500), brain });
 
   /** Have a different AI review a finished session, read-only. Returns the updated log entry. */
   async function startReview(entryId: string, requested?: ReviewerId | "auto", mode: ReviewMode = "review", actor: "human" | "chat" | "system" = "human"): Promise<WorkLogEntry> {
@@ -391,6 +414,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
       summarySource: "heuristic",
     };
     entry.summary = heuristicSummary(entry);
+    entry.author = authorOf(worktrees.get(id)?.original ?? s.cwd);
+    // Claude writes its transcript as it goes; the last lines may land just after the process exits.
+    entry.usage = sessionUsage(s.claudeSessionId);
     const wt = worktrees.get(id);
     if (wt) {
       entry.worktree = wt;
@@ -491,6 +517,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     broadcast({ type: "exit", id, exitCode, status });
     clearTimeout(limitTimers.get(id));
     limitTimers.delete(id);
+    clearInterval(budgetTimers.get(id));
+    budgetTimers.delete(id);
     // Record the finished session once its last output and the git state have settled.
     setTimeout(() => void recordWork(id), 1500);
     // A slot is free: start what waits.
@@ -507,6 +535,21 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }, limit * 60_000);
       t.unref?.();
       limitTimers.set(session.id, t);
+    }
+    // The CLI's own cap (--max-budget-usd) is for run-once sessions; a conversation is watched here.
+    const budget = sessions.budgetOf(session.id);
+    if (budget && session.agent === "claude" && session.interactive) {
+      const t = setInterval(() => {
+        const s = sessions.get(session.id);
+        if (s?.status !== "running") return;
+        const used = sessionUsage(s.claudeSessionId);
+        if (!used || used.costUsd < budget) return;
+        stopReasons.set(session.id, `비용 상한 $${budget} 초과로 중단 (추정 $${used.costUsd.toFixed(2)})`);
+        supervisor.log("warn", session.id, "system", `추정 비용 $${used.costUsd.toFixed(2)}가 상한 $${budget}를 넘어 세션을 멈췄습니다`);
+        sessions.kill(session.id);
+      }, budgetCheckMs);
+      t.unref?.();
+      budgetTimers.set(session.id, t);
     }
     // Reviewer sessions report through their verdict, not as work of their own.
     if (!session.tags.includes("review")) void notifier.emit("start", formatStarted(session));
@@ -777,8 +820,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         supervisor.log("action", null, "human", `대기열에서 뺌: ${queueRoute[1]}`);
         return json(200, { jobs: queue.list() });
       }
-      const wtRoute = route.match(/^\/worktrees\/([A-Za-z0-9_-]{1,64})\/(apply|discard)$/);
-      if (wtRoute && req.method === "POST") return json(200, { entry: settleWorktree(wtRoute[1], wtRoute[2] as "apply" | "discard") });
+      const wtRoute = route.match(/^\/worktrees\/([A-Za-z0-9_-]{1,64})\/(apply|discard|branch|pr)$/);
+      if (wtRoute && req.method === "POST") return json(200, { entry: settleWorktree(wtRoute[1], wtRoute[2] as "apply" | "discard" | "branch" | "pr") });
       if (route === "/templates" && req.method === "GET") {
         const cwd = sessions.resolveCwd(url.searchParams.get("cwd") ?? undefined);
         const root = findTemplateRoot(cwd, cfg.cwdRoot);
@@ -1005,7 +1048,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
           if (isSafeId(msg.id) && isPolicy(msg.policy)) supervisor.setPolicy(msg.id, msg.policy, "human");
           return;
         case "suggestion":
-          if (isSafeId(msg.id) && isSafeId(msg.suggestionId) && (msg.decision === "approve" || msg.decision === "dismiss")) {
+          if (isSafeId(msg.id) && isSafeId(msg.suggestionId) && (msg.decision === "approve" || msg.decision === "dismiss" || msg.decision === "allow")) {
             supervisor.decide(msg.id, msg.suggestionId, msg.decision, "human");
           }
           return;
@@ -1157,6 +1200,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
         });
       });
       boundPort = port;
+      // Jobs that were waiting when the runner last stopped.
+      if (queue.size) {
+        supervisor.log("action", null, "system", `지난 실행에서 기다리던 작업 ${queue.size}개를 이어서 시작합니다`);
+        setTimeout(drainQueue, 500);
+      }
       // The tunnel listener is loopback-only: only the local tunnel process connects to it.
       const bindTunnel = (p: number) =>
         new Promise<number>((resolve, reject) => {
@@ -1185,6 +1233,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (digestTimer) clearInterval(digestTimer);
         if (briefingTimer) clearTimeout(briefingTimer);
         for (const t of limitTimers.values()) clearTimeout(t);
+        for (const t of budgetTimers.values()) clearInterval(t);
         supervisor.stop();
         tunnel.stop();
         sessions.killAll();

@@ -89,10 +89,20 @@ export function SessionCard({ session: s, workspace, runner }: Props) {
           </div>
           <div className="mt-1 text-foreground">{s.suggestion.label}</div>
           <div className="text-muted">{s.suggestion.rationale}</div>
-          <div className="mt-2 flex gap-2">
+          {s.suggestion.allow && (
+            <div className="mt-1.5 text-muted">
+              허용 목록에 넣으면 다음부터 자율 정책에서 스스로 승인합니다: <span className="break-all font-mono text-foreground">{s.suggestion.allow.rule}</span>
+            </div>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
             {s.suggestion.kind === "respond" && (
               <button className="btn btn-primary min-h-10" onClick={() => runner.decideSuggestion(s.id, s.suggestion!.id, "approve")}>
                 승인
+              </button>
+            )}
+            {s.suggestion.allow && (
+              <button className="btn min-h-10" title={s.suggestion.allow.file} onClick={() => runner.decideSuggestion(s.id, s.suggestion!.id, "allow")}>
+                승인하고 허용 목록에 추가
               </button>
             )}
             <button className="btn min-h-10" onClick={() => runner.decideSuggestion(s.id, s.suggestion!.id, "dismiss")}>

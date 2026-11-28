@@ -6,7 +6,8 @@ export type PromptKind = "yes_no" | "enter" | "menu" | "question" | "shell_promp
 export interface Judgment {
   state: AgentState;
   reason: string;
-  prompt: { kind: PromptKind; options?: string[] } | null;
+  /** `setup`: what a CLI asks before it starts (folder trust, an update), which a person decides. */
+  prompt: { kind: PromptKind; options?: string[]; setup?: SetupPrompt } | null;
   /** The recent output mentions something destructive; never auto-approve. */
   danger: boolean;
   dangerReason: string | null;
@@ -43,6 +44,34 @@ const CLAUDE_IDLE_BOX = /^[╭│╰].*$/;
 const CLAUDE_TRUST = /project you created or one you trust|do you trust the files in this folder|yes,? i trust this folder/i;
 export const TRUST_REASON = "폴더 신뢰 확인 필요";
 
+export interface SetupPrompt {
+  label: string;
+  rationale: string;
+}
+
+/**
+ * Start-up questions of the CLIs whose answer is the person's: trusting a folder, installing an update.
+ * The highlighted default is often the risky one (Claude's trust check defaults to "exit", Codex's
+ * update prompt to "Update now", which runs a global npm install), so Enter is never sent for them.
+ */
+const SETUP_PROMPTS: Array<{ re: RegExp } & SetupPrompt> = [
+  {
+    re: CLAUDE_TRUST,
+    label: TRUST_REASON,
+    rationale: "Claude Code가 처음 여는 폴더입니다. 기본 선택이 '종료'라 자동으로 Enter를 보내지 않습니다. 터미널을 열어 직접 고르세요.",
+  },
+  {
+    re: /do you trust the contents of this directory/i,
+    label: TRUST_REASON,
+    rationale: "Codex가 처음 여는 폴더입니다. 신뢰하면 그 폴더의 설정과 hook이 실행됩니다. 터미널을 열어 직접 고르세요.",
+  },
+  {
+    re: /update now \(runs [`'"]?npm install -g|update available!.*\n?.*update now/i,
+    label: "CLI 업데이트 확인 필요",
+    rationale: "Codex가 업데이트를 묻고 있습니다. 기본 선택이 '지금 업데이트'(전역 npm 설치)라 자동으로 Enter를 보내지 않습니다. 건너뛰려면 2를 고르세요.",
+  },
+];
+
 function detectDanger(tail: string[]): { danger: boolean; reason: string | null } {
   return detectDangerText(tail.slice(-25).join("\n"));
 }
@@ -52,7 +81,9 @@ export function detectPrompt(tail: string[]): Judgment["prompt"] {
   const last = lines[lines.length - 1] ?? "";
   const recent = lines.slice(-12).join("\n");
 
-  if (CLAUDE_TRUST.test(lines.slice(-20).join("\n"))) return { kind: "trust" };
+  const head = lines.slice(-20).join("\n");
+  const setup = SETUP_PROMPTS.find((p) => p.re.test(head));
+  if (setup) return { kind: "trust", setup: { label: setup.label, rationale: setup.rationale } };
   if (YES_NO.test(last) || YES_NO.test(recent.split("\n").slice(-2).join(" "))) return { kind: "yes_no" };
   if (ENTER.test(recent)) return { kind: "enter" };
 
@@ -92,7 +123,8 @@ export function judgeHeuristically(input: HeuristicInput): Judgment {
   const recentlyActive = sinceOutput < WORKING_WITHIN_MS;
 
   if (prompt?.kind === "trust" && !recentlyActive) {
-    return { state: "waiting_input", reason: TRUST_REASON, prompt, danger: true, dangerReason: "폴더 신뢰 확인" };
+    const label = prompt.setup?.label ?? TRUST_REASON;
+    return { state: "waiting_input", reason: label, prompt, danger: true, dangerReason: label.replace(/ 필요$/, "") };
   }
   if (prompt && prompt.kind !== "shell_prompt" && !recentlyActive) {
     const label =
@@ -124,8 +156,8 @@ export function heuristicSuggestion(j: Judgment): Omit<Suggestion, "id" | "creat
   if (j.prompt.kind === "trust") {
     return {
       kind: "escalate",
-      label: TRUST_REASON,
-      rationale: "Claude Code가 처음 여는 폴더입니다. 기본 선택이 '종료'라 자동으로 Enter를 보내지 않습니다. 터미널을 열어 직접 고르세요.",
+      label: j.prompt.setup?.label ?? TRUST_REASON,
+      rationale: j.prompt.setup?.rationale ?? SETUP_PROMPTS[0].rationale,
       confidence: 0.95,
       source: "heuristic",
     };

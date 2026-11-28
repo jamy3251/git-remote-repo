@@ -26,6 +26,9 @@ interface Props {
   collapsible?: boolean;
 }
 
+
+/** Claude presets whose cost the runner can cap: the CLI flag for run-once, the transcript for a conversation. */
+const BUDGET_PRESETS = new Set(["claude-print", "claude"]);
 export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Props) {
   const { presets, status } = runner;
   const [open, setOpen] = useState(true);
@@ -102,7 +105,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       worktree: worktree || undefined,
       queue: waitInQueue || undefined,
       maxMinutes: Number(maxMinutes) > 0 ? Number(maxMinutes) : undefined,
-      budgetUsd: preset.id === "claude-print" && Number(budgetUsd) > 0 ? Number(budgetUsd) : undefined,
+      budgetUsd: BUDGET_PRESETS.has(preset.id) && Number(budgetUsd) > 0 ? Number(budgetUsd) : undefined,
     });
     setPrompt("");
     setGoal("");
@@ -255,9 +258,9 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
                   <span className="label">시간 제한 (분, 비우면 없음)</span>
                   <input className="input min-h-11" type="number" inputMode="numeric" min={1} max={1440} value={maxMinutes} onChange={(e) => setMaxMinutes(e.target.value)} placeholder="예: 60" />
                 </label>
-                {preset?.id === "claude-print" && (
+                {preset && BUDGET_PRESETS.has(preset.id) && (
                   <label>
-                    <span className="label">비용 상한 (달러, API 과금일 때)</span>
+                    <span className="label">{preset.id === "claude-print" ? "비용 상한 (달러, API 과금일 때)" : "추정 비용 상한 (달러, 넘으면 멈춤)"}</span>
                     <input className="input min-h-11" type="number" inputMode="decimal" min={0.1} step={0.5} value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} placeholder="예: 2" />
                   </label>
                 )}

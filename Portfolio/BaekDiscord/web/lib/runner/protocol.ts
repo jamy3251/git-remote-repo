@@ -25,6 +25,8 @@ export interface Suggestion {
   rationale: string;
   confidence: number;
   source: "heuristic" | "brain";
+  /** A Claude permission the allowlist did not cover: the rule that would, and the shared settings file it goes into. */
+  allow?: { rule: string; file: string } | null;
 }
 
 export interface SessionInfo {
@@ -143,9 +145,17 @@ export interface WorktreeInfo {
   branch: string;
   /** Commit the worktree started from: the folder as it was, uncommitted changes included. */
   base?: string;
-  state: "kept" | "applied" | "discarded";
+  /** kept: still there; applied: changes put into the original folder; branched: committed on its branch, worktree removed. */
+  state: "kept" | "applied" | "discarded" | "branched";
   /** Last apply or discard failure. */
   error?: string | null;
+  /** Something about how it was made (new files that were too many to copy). */
+  note?: string | null;
+  /** The commit on the branch when it was kept as a branch. */
+  commit?: string | null;
+  /** The branch was pushed to origin; the pull request opened for it. */
+  pushed?: boolean;
+  prUrl?: string | null;
 }
 
 /** A shared instruction in a project's `.devhub/templates/<id>.md`. */
@@ -289,7 +299,7 @@ export type ClientMessage =
   | { type: "presets" }
   | { type: "set_goal"; id: string; goal: string | null }
   | { type: "set_policy"; id: string; policy: Policy }
-  | { type: "suggestion"; id: string; suggestionId: string; decision: "approve" | "dismiss" }
+  | { type: "suggestion"; id: string; suggestionId: string; decision: "approve" | "dismiss" | "allow" }
   | { type: "events"; limit?: number }
   | { type: "supervisor"; enabled?: boolean; defaultPolicy?: Policy }
   | { type: "chat"; text: string; confirm?: boolean }
@@ -466,6 +476,22 @@ export interface WorkLogEntry {
   worktree?: WorktreeInfo;
   /** Set when the runner stopped it (time limit). */
   stopReason?: string | null;
+  /** Claude sessions: tokens and estimated cost from the session's transcript. */
+  usage?: SessionUsage | null;
+  /** Who ran it (git user.name of the folder, else the OS user). */
+  author?: string | null;
+}
+
+/** Tokens a Claude session used, with the cost at API list prices (an estimate on subscription plans). */
+export interface SessionUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
+  models: string[];
+  /** false when a model had no known price (its tokens are counted, not its cost). */
+  priced: boolean;
 }
 
 /**

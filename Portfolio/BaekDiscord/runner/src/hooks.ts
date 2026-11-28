@@ -146,12 +146,14 @@ export interface HookPhase {
   danger: boolean;
   dangerReason: string | null;
   tool: string | null;
+  /** What the permission is for: the command, file path or URL (for the auto-approval allowlist). */
+  target: string | null;
   inputHash: string | null;
   promptId: string | null;
   ts: number;
 }
 
-const base = (sig: HookSignal) => ({ danger: false, dangerReason: null, tool: null, inputHash: null, promptId: sig.promptId, ts: sig.ts });
+const base = (sig: HookSignal) => ({ danger: false, dangerReason: null, tool: null, target: null, inputHash: null, promptId: sig.promptId, ts: sig.ts });
 
 /**
  * Next phase after one signal, or null when the signal changes nothing. A signal older than the
@@ -179,6 +181,7 @@ export function nextHookPhase(prev: HookPhase | null, sig: HookSignal): HookPhas
         danger: d.danger,
         dangerReason: d.reason,
         tool: sig.tool,
+        target: summary.slice(0, 4000),
         inputHash: toolInputHash(sig.toolInput),
       };
     }
@@ -197,4 +200,63 @@ export function nextHookPhase(prev: HookPhase | null, sig: HookSignal): HookPhas
 /** True when what a person (or the supervisor) typed answers a permission prompt. */
 export function answersPermission(data: string): boolean {
   return /[\r\n\u001b\u0003]/.test(data) || /^[1-9yn]$/i.test(data);
+}
+
+/**
+ * Codex CLI hooks (0.15x): the same events and nearly the same payload as Claude Code, supplied for one
+ * run with `-c hooks.<Event>=[...]`. Codex runs a hook only after a person trusted it in `/hooks`; a
+ * hook made for one session cannot be trusted ahead of time, so the run gets
+ * `--dangerously-bypass-hook-trust`. That flag would also let a repository's own unreviewed hooks run,
+ * so hooks are attached only in folders whose project brings no Codex hooks of its own.
+ */
+export const CODEX_HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop"] as const;
+
+/** A `.codex/hooks.json`, or a `.codex/config.toml` with a hooks table, from `cwd` up to the repository root. */
+export function projectHasCodexHooks(cwd: string, stopAt: string | null = null): boolean {
+  let dir = path.resolve(cwd);
+  const stop = stopAt ? path.resolve(stopAt) : null;
+  for (let i = 0; i < 30; i++) {
+    if (fs.existsSync(path.join(dir, ".codex", "hooks.json"))) return true;
+    try {
+      if (/^\s*\[+\s*hooks\b|^\s*hooks\s*[.=]/m.test(fs.readFileSync(path.join(dir, ".codex", "config.toml"), "utf8"))) return true;
+    } catch {
+      /* no config here */
+    }
+    if (fs.existsSync(path.join(dir, ".git")) || dir === stop) break;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return false;
+}
+
+export function canInjectCodexHooks(command: string, mode: SessionMode, cwd: string, stopAt: string | null = null): boolean {
+  const { agent, interactive } = detectAgent(command, mode);
+  if (agent !== "codex" || !interactive) return false;
+  if (/(^|\s)(--dangerously-bypass-hook-trust|-c\s+["']?hooks\.)/.test(command)) return false;
+  if (/[&|;<>`\n]|\$\(/.test(command)) return false;
+  return !projectHasCodexHooks(cwd, stopAt);
+}
+
+/**
+ * A one-line launcher for the hook script, so the `-c` value holds a single path with no spaces or
+ * quotes (`C:\Program Files\nodejs\node.exe` would need quoting inside TOML inside a shell line).
+ */
+export function writeCodexHookLauncher(dir: string, sessionId: string, nodePath: string, scriptPath: string, platform = process.platform): string {
+  fs.mkdirSync(dir, { recursive: true });
+  const win = platform === "win32";
+  const file = path.join(dir, `${sessionId}${win ? ".cmd" : ".sh"}`);
+  if (/[\s'"]/.test(slash(file))) throw new Error("hook launcher path has spaces or quotes");
+  fs.writeFileSync(file, win ? `@"${nodePath}" "${scriptPath}"\r\n` : `#!/bin/sh\nexec "${nodePath}" "${scriptPath}"\n`, { mode: 0o755 });
+  return file;
+}
+
+export function withCodexHooks(command: string, launcher: string): string {
+  const cmd = slash(launcher);
+  const args = CODEX_HOOK_EVENTS.map((e) => {
+    // SessionStart waits (its output, the handoff records, becomes context); the rest only report.
+    const handler = e === "SessionStart" ? `{type='command',command='${cmd}',timeout=10}` : `{type='command',command='${cmd}',async=true,timeout=10}`;
+    return `-c "hooks.${e}=[{hooks=[${handler}]}]"`;
+  });
+  return `${command.trim()} --dangerously-bypass-hook-trust ${args.join(" ")}`;
 }

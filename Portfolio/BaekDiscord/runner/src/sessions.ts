@@ -9,7 +9,7 @@ import { findPreset } from "./presets.js";
 import { isWindows } from "./config.js";
 import { tailLines } from "./supervisor/ansi.js";
 import { RunnerError } from "./errors.js";
-import { canInjectHooks, detectAgent, withHookSettings, writeHookSettings } from "./hooks.js";
+import { canInjectCodexHooks, canInjectHooks, detectAgent, withCodexHooks, withHookSettings, writeCodexHookLauncher, writeHookSettings } from "./hooks.js";
 import { registerExactSecret, unregisterExactSecret } from "./security.js";
 
 interface Session {
@@ -24,6 +24,8 @@ interface Session {
   handoff: boolean;
   /** Minutes after which the runner stops it, or null. */
   maxMinutes: number | null;
+  /** Cost cap in USD (run-once Claude: passed to the CLI; interactive Claude: watched by the runner). */
+  budgetUsd: number | null;
   /** Set when Claude Code hooks were attached: what the hook script must present, and its settings file. */
   hook: { secret: string; settingsFile: string } | null;
 }
@@ -184,7 +186,7 @@ export class SessionManager extends EventEmitter {
       claudeSessionId: null,
       promptLine: prompt ? prompt.split("\n")[0].trim().slice(0, 120) || null : null,
     };
-    const session: Session = { info, proc: null, history: [], historyBytes: 0, prompt: prompt || null, crossReview: req.crossReview ?? null, handoff: req.handoff !== false, maxMinutes: typeof req.maxMinutes === "number" && req.maxMinutes > 0 ? Math.min(req.maxMinutes, 24 * 60) : null, hook: null };
+    const session: Session = { info, proc: null, history: [], historyBytes: 0, prompt: prompt || null, crossReview: req.crossReview ?? null, handoff: req.handoff !== false, maxMinutes: typeof req.maxMinutes === "number" && req.maxMinutes > 0 ? Math.min(req.maxMinutes, 24 * 60) : null, budgetUsd: null, hook: null };
     this.sessions.set(id, session);
 
     const env = sessionEnv(process.env, id);
@@ -204,6 +206,18 @@ export class SessionManager extends EventEmitter {
         /* no hooks for this session: its state is estimated from output instead */
         session.hook = null;
       }
+    } else if (hooks && req.hooks !== false && canInjectCodexHooks(command, preset.mode, cwd, this.opts.cwdRoot)) {
+      try {
+        const secret = randomBytes(24).toString("base64url");
+        const launcher = writeCodexHookLauncher(hooks.dir, id, process.execPath, hooks.script);
+        session.hook = { secret, settingsFile: launcher };
+        registerExactSecret(secret);
+        env.DEVHUB_HOOK_SECRET = secret;
+        env.DEVHUB_HOOK_URL = hooks.url();
+        spawnCommand = withCodexHooks(command, launcher);
+      } catch {
+        session.hook = null;
+      }
     }
     try {
       this.opts.beforeSpawn?.({ ...info });
@@ -212,7 +226,14 @@ export class SessionManager extends EventEmitter {
     }
     // A spending cap only a run-once Claude understands.
     const budget = typeof req.budgetUsd === "number" && Number.isFinite(req.budgetUsd) && req.budgetUsd > 0 ? Math.min(req.budgetUsd, 1000) : null;
+    session.budgetUsd = budget;
     if (budget && info.agent === "claude" && !info.interactive && !/--max-budget-usd/.test(spawnCommand)) spawnCommand = `${spawnCommand} --max-budget-usd ${budget}`;
+    // A session id of our own, so its transcript (tokens, cost) can be found when it ends.
+    const ownId = withClaudeSessionId(spawnCommand, info.agent);
+    if (ownId) {
+      spawnCommand = ownId.command;
+      info.claudeSessionId = ownId.id;
+    }
     const { file, args, ptyArgs } = shellWrap(spawnCommand);
 
     try {
@@ -278,8 +299,18 @@ export class SessionManager extends EventEmitter {
   write(id: string, data: string): void {
     const s = this.sessions.get(id);
     if (!s || s.info.status !== "running" || !s.proc) return;
-    if (isPty(s.proc)) s.proc.write(data);
-    else s.proc.stdin?.write(data);
+    const proc = s.proc;
+    if (isPty(proc)) {
+      // Codex reads text and Enter arriving in one burst as a paste and leaves the line unsent:
+      // send the text, then Enter a moment later.
+      const split = s.info.agent === "codex" && s.info.interactive ? splitTrailingEnter(data) : null;
+      if (split) {
+        proc.write(split.text);
+        setTimeout(() => {
+          if (s.info.status === "running") proc.write("\r");
+        }, CODEX_ENTER_DELAY_MS);
+      } else proc.write(data);
+    } else proc.stdin?.write(data);
     this.emit("input", id, data);
   }
 
@@ -347,6 +378,10 @@ export class SessionManager extends EventEmitter {
     return this.sessions.get(id)?.crossReview ?? null;
   }
 
+  budgetOf(id: string): number | null {
+    return this.sessions.get(id)?.budgetUsd ?? null;
+  }
+
   maxMinutesOf(id: string): number | null {
     return this.sessions.get(id)?.maxMinutes ?? null;
   }
@@ -398,4 +433,25 @@ export class SessionManager extends EventEmitter {
     this.emit("exit", s.info.id, exitCode, s.info.status);
     this.emit("updated", { ...s.info });
   }
+}
+
+/**
+ * Append `--session-id <uuid>` to a plain Claude command that does not pick its own session
+ * (resume, continue, an id already given) and is not a shell pipeline.
+ */
+export function withClaudeSessionId(command: string, agent: string | null | undefined): { command: string; id: string } | null {
+  if (agent !== "claude") return null;
+  if (/(^|\s)(-c|-r|--continue|--resume|--session-id|--fork-session)(\s|=|$)/.test(command)) return null;
+  if (/[&|;<>`\n]|\$\(/.test(command)) return null;
+  const id = randomUUID();
+  return { command: `${command} --session-id ${id}`, id };
+}
+
+export const CODEX_ENTER_DELAY_MS = 150;
+
+/** "text\r" → { text }; a lone key, or input without a final Enter, is sent as it is. */
+export function splitTrailingEnter(data: string): { text: string } | null {
+  const m = data.match(/^([\s\S]*[^\r\n])\r\n?$/);
+  if (!m || m[1].length < 2) return null;
+  return { text: m[1] };
 }

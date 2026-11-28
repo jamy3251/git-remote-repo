@@ -9,6 +9,8 @@ import { redactSecrets } from "../security.js";
 import { displayName } from "../notify.js";
 import { JUDGE_PROMPT_HASH } from "./brain.js";
 import type { DecisionLog } from "./decisions.js";
+import { addAllowRule, autoAllowed, loadPermissionRules, proposeRule, sharedSettingsFile, type AllowVerdict } from "./allowlist.js";
+import path from "node:path";
 
 export interface SupervisorOptions {
   enabled: boolean;
@@ -24,6 +26,8 @@ export interface SupervisorOptions {
   runnerVersion?: string;
   /** Whether sessions get Claude Code hooks at all (RUNNER_HOOKS). Shown in the config. */
   hooksEnabled?: boolean;
+  /** Where the search for a project's `.claude/settings.json` stops going up. */
+  cwdRoot?: string | null;
 }
 
 /** A hook says "working" but the screen has shown a prompt and stayed silent this long: trust the screen. */
@@ -208,10 +212,25 @@ export class Supervisor extends EventEmitter {
   }
 
   /** Human/chat verdict on a pending suggestion. */
-  decide(id: string, suggestionId: string, decision: "approve" | "dismiss", actor: SupervisorEvent["actor"]): SessionInfo | undefined {
+  decide(id: string, suggestionId: string, decision: "approve" | "dismiss" | "allow", actor: SupervisorEvent["actor"]): SessionInfo | undefined {
     const s = this.sessions.get(id);
     if (!s || !s.suggestion || s.suggestion.id !== suggestionId) return s;
     const sug = s.suggestion;
+    if (decision === "allow") {
+      if (!sug.allow) return s;
+      try {
+        const { added } = addAllowRule(sug.allow.file, sug.allow.rule);
+        this.log("action", id, actor, `허용 목록에 ${added ? "추가" : "이미 있음"}: ${sug.allow.rule} (${sug.allow.file})`);
+      } catch (e) {
+        this.log("error", id, actor, `허용 목록에 추가하지 못했습니다: ${(e as Error).message}`);
+        return s;
+      }
+      this.opts.decisions?.verdict(id, "approved");
+      // Approve this one request too ("1" = yes, once).
+      this.sessions.write(id, "1");
+      this.invalidate(id);
+      return this.sessions.patch(id, { suggestion: null });
+    }
     this.opts.decisions?.verdict(id, decision === "approve" ? "approved" : "dismissed");
     if (decision === "approve" && sug.kind === "respond" && sug.input !== undefined) {
       this.sessions.write(id, sug.input);
@@ -345,20 +364,41 @@ export class Supervisor extends EventEmitter {
       const current = this.sessions.get(s.id);
       if (!current || current.state !== "waiting_input" || current.suggestion) return;
 
-      const suggestion = decision ? fromDecision(decision, j) : heuristicSuggestion(j);
+      let suggestion = decision ? fromDecision(decision, j) : heuristicSuggestion(j);
       const engine = decision ? { kind: this.brain.kind, model: this.brain.model } : { kind: "heuristic", model: null };
+      // A permission Claude Code asked for through its hook: what the allowlist covers is approved once
+      // ("1", not "don't ask again"); anything else waits for a person, whatever the engine proposed.
+      const hookPermission = t.signal === "hook" && t.hook?.kind === "permission";
+      let allow: AllowVerdict | null = null;
+      // Only Claude: its prompt takes "1" for yes and its rules live in .claude/settings.json. A Codex request waits for a person.
+      if (hookPermission && !j.danger && current.agent !== "codex") {
+        const rules = loadPermissionRules(current.cwd, this.opts.cwdRoot ?? null);
+        const root = rules.files.length ? path.dirname(path.dirname(rules.files[rules.files.length - 1])) : current.cwd;
+        allow = autoAllowed({ tool: t.hook?.tool ?? null, target: t.hook?.target ?? "", cwd: current.cwd, rules, root });
+        if (allow.ok) suggestion = { kind: "respond", input: "1", label: "허용 목록에 있는 요청 승인", rationale: allow.reason, confidence: 0.9, source: "heuristic" };
+      }
       if (!suggestion) {
         this.recordDecision(current, j, tail, t, now, null, false, false, engine);
         return;
       }
       const full: Suggestion = { ...suggestion, id: randomUUID().slice(0, 8), createdAt: Date.now() };
 
-      const wouldAuto =
+      let wouldAuto =
         full.kind === "respond" &&
         full.input !== undefined &&
         !j.danger &&
         full.confidence >= 0.7 &&
         (full.source === "brain" || isSafeAutoInput(full.input));
+      if (hookPermission && !allow?.ok) {
+        wouldAuto = false;
+        if (allow) full.rationale = `${full.rationale} · 자율 승인 안 함: ${allow.reason}`;
+        // A request outside the list (not one the project denies): offer the narrowest rule that covers it.
+        if (allow && !allow.reason.startsWith("프로젝트 금지 목록")) {
+          const file = sharedSettingsFile(current.cwd, this.opts.cwdRoot ?? null);
+          const rule = proposeRule(t.hook?.tool ?? null, t.hook?.target ?? "", path.dirname(path.dirname(file)));
+          if (rule) full.allow = { rule, file };
+        }
+      }
       const autoOk = current.policy === "auto" && wouldAuto;
       this.recordDecision(current, j, tail, t, now, suggestion, wouldAuto, autoOk, engine);
       if (autoOk) {

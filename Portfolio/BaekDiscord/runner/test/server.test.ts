@@ -93,6 +93,12 @@ describe("http", () => {
   it("rejects disallowed browser origins", async () => {
     const r = await fetch(`${base()}/runner/health`, { headers: { origin: "https://evil.example" } });
     expect(r.status).toBe(403);
+    // Another local port is still a different origin.
+    expect((await fetch(`${base()}/runner/health`, { headers: { origin: `http://127.0.0.1:${port + 1}` } })).status).toBe(403);
+  });
+
+  it("accepts the dashboard served from the runner itself, on whatever port it took", async () => {
+    for (const origin of [base(), `http://localhost:${port}`]) expect((await fetch(`${base()}/runner/health`, { headers: { origin } })).status).toBe(200);
   });
 
   it("lists languages and presets with a bearer token", async () => {

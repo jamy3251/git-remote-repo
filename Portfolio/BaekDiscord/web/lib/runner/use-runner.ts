@@ -73,7 +73,7 @@ export interface RunnerApi {
   remove: (ids: string[]) => void;
   setGoal: (id: string, goal: string | null) => void;
   setPolicy: (id: string, policy: Policy) => void;
-  decideSuggestion: (id: string, suggestionId: string, decision: "approve" | "dismiss") => void;
+  decideSuggestion: (id: string, suggestionId: string, decision: "approve" | "dismiss" | "allow") => void;
   setSupervisor: (patch: { enabled?: boolean; defaultPolicy?: Policy }) => void;
   sendChat: (text: string, confirm?: boolean) => void;
   resetChat: () => void;

@@ -5,9 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import type { Handoff, HandoffProject } from "../src/protocol.js";
 import { JobQueue, QUEUE_MAX } from "../src/queue.js";
+import { pruneDiffs } from "../src/worklog.js";
 import { briefingText, findTemplateRoot, issuePrompt, listTemplates, nextBriefingAt, parseBriefingAt, parseIssues, parseTemplate, saveTemplate } from "../src/teamwork.js";
 import { compactHandoffs, initHandoffs, listHandoffs, writeHandoff } from "../src/handoff.js";
-import { applyWorktree, createWorktree, discardWorktree } from "../src/worktree.js";
+import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "../src/worktree.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-team-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -42,6 +43,25 @@ describe("job queue", () => {
     expect(q.remove("nope")).toBe(false);
     expect(q.drain(() => ({ result: "failed" }))).toEqual([]);
     expect(q.size).toBe(0);
+  });
+
+  it("survives a restart through its file, and a broken file is an empty queue", () => {
+    const file = path.join(scratch, "q", "queue.json");
+    const q = new JobQueue(file);
+    const a = q.add({ preset: "x", name: "a" });
+    q.add({ preset: "x", name: "b" });
+    q.drain((j) => (j.id === a.id ? { result: "busy", reason: "폴더 사용 중" } : { result: "full" }));
+    const again = new JobQueue(file);
+    expect(again.list().map((j) => [j.req.name, j.waiting])).toEqual([
+      ["a", "폴더 사용 중"],
+      ["b", null],
+    ]);
+    again.remove(a.id);
+    expect(new JobQueue(file).list().map((j) => j.req.name)).toEqual(["b"]);
+    fs.writeFileSync(file, "{not json");
+    expect(new JobQueue(file).size).toBe(0);
+    fs.writeFileSync(file, JSON.stringify([{ id: "x" }, { id: "y", req: { preset: "p" }, queuedAt: 1, waiting: null }]));
+    expect(new JobQueue(file).list().map((j) => j.id)).toEqual(["y"]);
   });
 
   it("is bounded", () => {
@@ -201,9 +221,91 @@ describe("worktrees", () => {
     sh(repo, "checkout", "--", ".");
   });
 
+  it("carries new files git does not know yet (not ignored ones), and they do not come back as changes", () => {
+    fs.writeFileSync(path.join(repo, ".gitignore"), "*.log\n");
+    sh(repo, "add", ".gitignore");
+    sh(repo, "commit", "-qm", "ignore");
+    fs.writeFileSync(path.join(repo, "app", "draft.txt"), "not added yet\n");
+    fs.writeFileSync(path.join(repo, "app", "debug.log"), "ignored\n");
+    fs.writeFileSync(path.join(repo, "other", "elsewhere.txt"), "outside the session folder\n");
+    const wt = createWorktree(path.join(repo, "app"), "s5");
+    expect(fs.readFileSync(path.join(wt.cwd, "draft.txt"), "utf8")).toBe("not added yet\n");
+    expect(fs.existsSync(path.join(wt.cwd, "debug.log"))).toBe(false);
+    expect(fs.existsSync(path.join(wt.path, "other", "elsewhere.txt"))).toBe(false);
+    fs.appendFileSync(path.join(wt.cwd, "draft.txt"), "edited in worktree\n");
+    expect(applyWorktree(wt)).toMatchObject({ state: "applied", error: null });
+    expect(fs.readFileSync(path.join(repo, "app", "draft.txt"), "utf8")).toBe("not added yet\nedited in worktree\n");
+    // Still an untracked file in the original: applying did not stage or commit anything.
+    expect(sh(repo, "status", "--porcelain", "--", "app").trim()).toBe("?? app/draft.txt");
+    for (const f of ["app/draft.txt", "app/debug.log", "other/elsewhere.txt"]) fs.rmSync(path.join(repo, f));
+  });
+
+  it("pushes a kept branch and opens a pull request, or says what is left", () => {
+    const remote = path.join(scratch, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    sh(repo, "remote", "add", "origin", remote);
+    try {
+      const wt = createWorktree(path.join(repo, "app"), "s8");
+      fs.writeFileSync(path.join(wt.cwd, "a.txt"), "for review\n");
+      const kept = branchWorktree(wt, "검토용 변경");
+      expect(() => pushWorktreeBranch(wt, "t", "b")).toThrow(/브랜치로 남겨야/);
+      const calls: string[][] = [];
+      const run = (cmd: string, args: string[], cwd: string) => {
+        calls.push([cmd, ...args]);
+        if (cmd === "gh") return "Creating pull request...\nhttps://github.com/o/r/pull/12\n";
+        return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      };
+      const done = pushWorktreeBranch(kept, "검토용  변경", "본문", run);
+      expect(done).toMatchObject({ pushed: true, prUrl: "https://github.com/o/r/pull/12", error: null });
+      expect(execFileSync("git", ["--git-dir", remote, "show", "devhub/s8:app/a.txt"], { encoding: "utf8" })).toBe("for review\n");
+      expect(calls[1]).toEqual(["gh", "pr", "create", "--head", "devhub/s8", "--title", "검토용 변경", "--body", "본문"]);
+      // Already has a PR: nothing runs again.
+      expect(pushWorktreeBranch(done, "x", "y", () => { throw new Error("should not run"); })).toBe(done);
+      // No gh: the push stays, the error says the PR is left.
+      const noGh = pushWorktreeBranch(kept, "t", "b", (cmd, args, cwd) => {
+        if (cmd === "gh") throw Object.assign(new Error("not found"), { stderr: "gh: command not found" });
+        return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      });
+      expect(noGh.pushed).toBe(true);
+      expect(noGh.prUrl ?? null).toBeNull();
+      expect(noGh.error).toMatch(/PR을 만들지 못했습니다/);
+      sh(repo, "branch", "-D", "devhub/s8");
+    } finally {
+      sh(repo, "remote", "remove", "origin");
+    }
+  });
+
+  it("keeps the work as a commit on its branch when asked, and removes the folder", () => {
+    const wt = createWorktree(path.join(repo, "app"), "s6");
+    fs.writeFileSync(path.join(wt.cwd, "a.txt"), "on a branch\n");
+    const kept = branchWorktree(wt, "로그인 버그 수정\n두 줄");
+    expect(kept).toMatchObject({ state: "branched", error: null });
+    expect(fs.existsSync(wt.path)).toBe(false);
+    expect(sh(repo, "log", "-1", "--format=%s", "devhub/s6").trim()).toBe("로그인 버그 수정 두 줄");
+    expect(sh(repo, "rev-parse", "devhub/s6").trim()).toBe(kept.commit);
+    expect(sh(repo, "show", "devhub/s6:app/a.txt")).toBe("on a branch\n");
+    expect(fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8")).toBe("one\n");
+    expect(() => branchWorktree(kept, "x")).toThrow();
+    const empty = createWorktree(path.join(repo, "app"), "s7");
+    expect(branchWorktree(empty, "x").error).toMatch(/바뀐 것이 없어/);
+    discardWorktree(empty);
+    sh(repo, "branch", "-D", "devhub/s6");
+  });
+
   it("refuses a folder outside git", () => {
     const plain = path.join(scratch, "plain");
     fs.mkdirSync(plain);
     expect(() => createWorktree(plain, "s3")).toThrow(/git 저장소/);
+  });
+});
+
+describe("diff copies", () => {
+  it("of entries gone from the work log are deleted", () => {
+    const dir = path.join(scratch, "diffs");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of ["keep.diff", "old.diff", "notes.txt"]) fs.writeFileSync(path.join(dir, n), "x");
+    expect(pruneDiffs(dir, new Set(["keep"]))).toBe(1);
+    expect(fs.readdirSync(dir).sort()).toEqual(["keep.diff", "notes.txt"]);
+    expect(pruneDiffs(path.join(scratch, "missing"), new Set())).toBe(0);
   });
 });

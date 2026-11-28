@@ -6,6 +6,8 @@ import { NOTIFY_EVENTS, type NotifyConfig, type NotifyEvent } from "./notify.js"
 import { parseBriefingAt } from "./teamwork.js";
 
 export interface RunnerConfig {
+  /** Where the runner keeps its state (work log, queue, diffs). Default: `.data` under the working directory. */
+  dataDir?: string;
   host: string;
   port: number;
   /**

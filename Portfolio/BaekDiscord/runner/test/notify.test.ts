@@ -92,6 +92,13 @@ describe("message text", () => {
     expect(formatFinished(entry())).toBe("[DevHub] 완료: 결제 수정\n12분 · 파일 3개 (+40 −5)\n결제 검증 로직을 고쳤습니다.");
   });
 
+  it("adds the estimated cost of a Claude session when it is known", () => {
+    const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.4231, models: ["claude-opus-5-5"], priced: true };
+    expect(formatFinished(entry({ usage })).split("\n")[1]).toBe("12분 · 파일 3개 (+40 −5) · 추정 $0.42");
+    expect(formatFinished(entry({ usage: { ...usage, costUsd: 0.002 } })).split("\n")[1]).toMatch(/추정 \$0\.01 미만$/);
+    expect(formatFinished(entry({ usage: { ...usage, priced: false } })).split("\n")[1]).toBe("12분 · 파일 3개 (+40 −5)");
+  });
+
   it("names a failure with its exit code and a kill as a stop", () => {
     expect(formatFinished(entry({ exitCode: 1, git: null, summary: "" }))).toBe("[DevHub] 실패 (코드 1): 결제 수정\n12분 · 파일 변경 없음");
     expect(formatFinished(entry({ status: "killed", exitCode: null }))).toMatch(/^\[DevHub\] 중단: 결제 수정/);

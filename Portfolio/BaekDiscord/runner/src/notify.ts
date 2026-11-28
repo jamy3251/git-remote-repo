@@ -244,7 +244,8 @@ export function formatFinished(e: WorkLogEntry, result: string | null = null): s
   const head = e.status === "exited" && (e.exitCode ?? 0) === 0 ? "완료" : e.status === "killed" ? "중단" : `실패${e.exitCode !== null ? ` (코드 ${e.exitCode})` : ""}`;
   const git = e.git && e.git.files.length ? `파일 ${e.git.files.length}개 (+${e.git.insertions} −${e.git.deletions})` : "파일 변경 없음";
   const body = result ?? (e.summary ? clip(e.summary, 400) : "");
-  return [`[DevHub] ${head}: ${displayName(e)}`, `${duration(e.endedAt - e.startedAt)} · ${git}`, ...(body ? [body] : [])].join("\n");
+  const cost = e.usage && e.usage.priced && e.usage.costUsd > 0 ? ` · 추정 ${e.usage.costUsd < 0.01 ? "$0.01 미만" : `$${e.usage.costUsd.toFixed(2)}`}` : "";
+  return [`[DevHub] ${head}: ${displayName(e)}`, `${duration(e.endedAt - e.startedAt)} · ${git}${cost}`, ...(body ? [body] : [])].join("\n");
 }
 
 export function formatReview(name: string, verdict: string, summary: string): string {

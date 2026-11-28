@@ -185,6 +185,11 @@ export function TerminalScreen({ session: s, runner, onClose }: Props) {
               승인
             </button>
           )}
+          {s.suggestion.allow && (
+            <button className="btn min-h-9 px-2" title={`${s.suggestion.allow.rule} → ${s.suggestion.allow.file}`} onClick={() => runner.decideSuggestion(s.id, s.suggestion!.id, "allow")}>
+              항상 허용
+            </button>
+          )}
           <button className="btn min-h-9 px-2" onClick={() => runner.decideSuggestion(s.id, s.suggestion!.id, "dismiss")}>
             {s.suggestion.kind === "respond" ? "무시" : "확인"}
           </button>

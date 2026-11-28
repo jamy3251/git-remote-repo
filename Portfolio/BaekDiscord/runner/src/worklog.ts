@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { GitFileChange, GitSummary, WorkLogEntry } from "./protocol.js";
 
-const MAX_ENTRIES = 500;
+export const MAX_ENTRIES = 500;
 
 /**
  * Finished sessions, newest last, persisted as JSON lines so the log survives runner restarts.
@@ -82,4 +82,25 @@ export function gitDelta(before: GitFileChange[] | null, after: GitSummary): Non
     files.push(f.path);
   }
   return { branch: after.branch, insertions, deletions, files: files.slice(0, 30) };
+}
+
+/** Delete diff copies (`<id>.diff`) of entries no longer in the work log. Returns how many went. */
+export function pruneDiffs(dir: string, keep: Set<string>): number {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!name.endsWith(".diff") || keep.has(name.slice(0, -5))) continue;
+    try {
+      fs.rmSync(path.join(dir, name), { force: true });
+      removed += 1;
+    } catch {
+      /* in use: next start */
+    }
+  }
+  return removed;
 }
