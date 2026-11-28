@@ -9,12 +9,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dccrawler.storage import Store
 from painpointer import config, db
-from painpointer.classify import build_user
 from painpointer.embed import Embedder
 from painpointer.llm import LLM, load_prompt
 from painpointer.radar import radar_db
+from painpointer.radar.review import judge_batch
 from painpointer.search import load_posts_by_keys, semantic_search
-from painpointer.textnorm import prompt_hash, verify_quote
+from painpointer.textnorm import prompt_hash
 D = config.ROOT / "data" / "rejudge"
 rng = random.Random(1124)
 seen_titles = sys.argv[1:]                       # 개발 중 눈으로 본 출력 파일들(제목 대조)
@@ -44,11 +44,6 @@ for qid in (4, 18):                              # 이번 개발에 쓰지 않�
 rng.shuffle(pool)
 posts = {p.key: p for p in load_posts_by_keys(store, sorted({x[2] for x in pool}))}
 system = load_prompt("classify_narrow"); ph = prompt_hash(system)
-SCHEMA = {"type": "object", "properties": {"judgments": {"type": "array", "items": {"type": "object", "properties": {
-    "id": {"type": "string"}, "evidence": {"type": "string"},
-    "label": {"type": "string", "enum": ["same", "other", "none", "unclear"]}},
-    "required": ["id", "evidence", "label"], "additionalProperties": False}}},
-    "required": ["judgments"], "additionalProperties": False}
 llm = LLM(config.DB_PATH, scope="report")
 target = "예비창업자"
 pred = {i: {"n": i, "qid": x[0], "pain": x[1], "post_key": x[2], "stratum": x[3], "size": x[4], "ph": ph}
@@ -58,12 +53,11 @@ for model in ("claude-haiku-4-5", "claude-sonnet-5-5"):
         ids = [i for i, x in enumerate(pool, 1) if x[0] == qid]
         for b in range(0, len(ids), 5):
             ch = ids[b:b + 5]; ps = [posts[pool[i - 1][2]] for i in ch]
-            raw = llm.call("classify", model, system, build_user(pool[ch[0] - 1][1], target, ps), schema=SCHEMA,
-                           prompt_hash=ph, max_tokens=2000, required=("judgments",))
-            got = {str(x["id"]): x for x in raw["judgments"]}
-            for j, (i, p) in enumerate(zip(ch, ps), 1):
-                x = got.get(str(j)) or {"label": "missing", "evidence": ""}
-                pred[i][model] = {**x, "same": x["label"] == "same" and verify_quote(x["evidence"], p.index_text())}
+            out = judge_batch(llm, model, system, ph, pool[ch[0] - 1][1], target, ps, max_tokens=2000)
+            for j, (i, x) in enumerate(zip(ch, out), 1):
+                x = x or {"label": "missing", "evidence": "", "evidence_ok": False}
+                pred[i][model] = {"id": str(j), "label": x["label"], "evidence": x["evidence"],
+                                  "same": x["label"] == "same" and x["evidence_ok"]}
 # 기존 haiku 판정(새 불편 2개에는 없음)
 for r in pred.values():
     r["old"] = None if r["stratum"] == "new" else r["stratum"] == "rel"

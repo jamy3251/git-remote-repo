@@ -151,6 +151,10 @@ class FakeMessages:
                 body = lines[-1] if lines else ""
                 sent = body.split(" (글")[0]
                 same = "늦" in body
+                with self.p.lock:                      # 같은 글을 몇 번째로 판정하나(투표 순서 = 1표, 2표, 3표)
+                    self.p.narrow_seen[body] = k = self.p.narrow_seen.get(body, 0) + 1
+                if self.p.narrow_flip and self.p.narrow_flip(body, k):
+                    same = not same and bool(sent)
                 items.append({"id": pid, "label": "same" if same else ("other" if "지연" in body else "none"),
                               "evidence": sent if same else ""})
             out = {"judgments": items}
@@ -211,8 +215,11 @@ class FakeMessages:
 
 class FakeClient:
     def __init__(self, *, fail_predicate=None, fabricate=False, garbage=False, bad_cluster_ids=False,
-                 judgment_override=None, expand_terms=None, drop_ids=None):
+                 judgment_override=None, expand_terms=None, drop_ids=None, narrow_flip=None):
         self.drop_ids = set(drop_ids or [])
+        # 좁은 기준 판정 뒤집기: narrow_flip(본문, 그 글을 판정한 횟수 k) → True면 same/아님을 뒤집는다(표 갈림 시험)
+        self.narrow_flip = narrow_flip
+        self.narrow_seen: dict[str, int] = {}
         self.calls: list[dict] = []
         self.lock = threading.Lock()
         self.fail_predicate = fail_predicate

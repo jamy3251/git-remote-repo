@@ -291,6 +291,9 @@ def _review_passed(report_id: str, row: dict, *, llm, db_path, radar_path, today
         return {"review": "skipped", "review_error": f"예산: {e}"[:200]}
     except Exception as e:                           # noqa: BLE001 — 다시 보기 실패가 승격 기록을 막지 않게
         return {"review": "skipped", "review_error": f"{type(e).__name__}: {e}"[:200]}
+    if r.n_failed:                                   # 표가 모자란 글이 있으면 통과·미달을 말할 수 없다 → 표시 없이 남긴다
+        say(f"  다시 보기 #{row['id']} 건너뜀 — 판정 실패 {r.n_failed}건")
+        return {"review": "skipped", "review_error": f"판정 실패 {r.n_failed}건"}
     verdict = "passed" if r.passed else "failed"
     mark_review([row["id"]], verdict, r.note(today), radar_path=radar_path)
     say(f"  다시 보기 #{row['id']} {verdict} — {r.note(today)}")
