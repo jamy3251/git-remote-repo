@@ -34,6 +34,14 @@ python -m painpointer status
 - 한이음 유사 시도: `python -m painpointer precompute-attempts` (HanCrawler `data/public_projects.json`, `award_projects.json`).
 - 임베딩 모델 교체: `PP_HF_ONLINE=1 python -m painpointer reembed --model BAAI/bge-m3` → 글·한이음 벡터를 새 모델로 다 채운 뒤에만 옛 모델 행을 지운다(교체 중에도 리포트는 옛 모델로 동작). 끝나면 `.env`에 `PP_EMBED_MODEL=BAAI/bge-m3`. 빠진 행이 있으면 옛 행을 남기고 경고하므로 다시 실행.
 
+### 셀러오션 (운영자 허락 뒤에만, 2026-11-29 수집기 준비)
+약관에 사전 승낙 없는 복제·이용 금지 조항이 있어 허락 전에는 수집하지 않는다. 어댑터(`dccrawler/sources/sellerocean.py`)는
+`DCC_SELLEROCEAN_CONSENT`가 비어 있으면 요청을 하나도 보내지 않고 멈춘다. 허락 회신을 받으면:
+1. 목록·글 페이지를 브라우저로 하나씩 저장 → 시험 픽스처로 셀렉터 고정(지금은 실제 HTML 없이 범용 셀렉터).
+2. `.env`에 `DCC_SELLEROCEAN_CONSENT=<허락받은 날>`, 회신 메일은 따로 보관.
+3. `python -m painpointer watch add sellerocean board_qna --label 셀러 질문` (자유 `board_generation_story`, 배송 질문 `qnadelivery`).
+   허락 전에 워치에 넣으면 매일 수집이 이 소스에서 실패로 남는다.
+
 ### Windows 작업 스케줄러
 매일 05:40 (FConline-AutoUpdate 05:30 이후):
 ```

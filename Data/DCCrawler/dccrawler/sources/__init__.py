@@ -9,6 +9,7 @@ from .fourchan import FourchanSource
 from .googleplay import GooglePlaySource
 from .natepann import NatepannSource
 from .reddit import RedditSource
+from .sellerocean import SelleroceanSource
 from .todayhumor import TodayhumorSource
 from .youtube import YoutubeSource
 
@@ -16,7 +17,7 @@ _REGISTRY: dict[str, type[BaseSource]] = {
     cls.name: cls
     for cls in (
         DcinsideSource, TodayhumorSource, FmkoreaSource, NatepannSource,
-        GooglePlaySource, AppStoreSource, RedditSource, FourchanSource, YoutubeSource,
+        GooglePlaySource, AppStoreSource, RedditSource, FourchanSource, YoutubeSource, SelleroceanSource,
     )
 }
 
@@ -24,8 +25,10 @@ _REGISTRY: dict[str, type[BaseSource]] = {
 WORKING = {"dcinside", "todayhumor", "fmkorea", "natepann", "fourchan", "googleplay", "appstore"}
 # 키/자격증명 필요(있으면 동작)
 NEEDS_AUTH = {"reddit", "youtube"}
+# 운영자 허락을 받아야 도는 소스(허락 전에는 crawl이 요청 없이 ConsentRequiredError)
+NEEDS_CONSENT = {"sellerocean"}
 
-__all__ = ["BaseSource", "EmptyResponseError", "ParserDriftError", "get_source", "list_sources", "WORKING", "NEEDS_AUTH"]
+__all__ = ["BaseSource", "EmptyResponseError", "ParserDriftError", "get_source", "list_sources", "WORKING", "NEEDS_AUTH", "NEEDS_CONSENT"]
 
 
 def get_source(name: str) -> BaseSource:
