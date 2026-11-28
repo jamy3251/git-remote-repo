@@ -178,6 +178,42 @@ describe("ControlChat", () => {
     const chat = new ControlChat(brain, sessions, sup, { cwdRoot: os.tmpdir() });
     brain.completions = [JSON.stringify({ tool: "list_dirs", args: { path: isWin ? "C:\\Windows" : "/" } }), JSON.stringify({ final: "ok" })];
     const turn = await chat.send("시스템 폴더 보여줘");
-    expect(turn.text).toMatch(/오류|루트/);
+    // The refusal goes back to the model as the tool result; the conversation goes on.
+    expect(turn.actions?.[0].result).toMatch(/오류|루트/);
+    expect(turn.text).toBe("ok");
+  });
+
+  it("talks to the PM: reads its state and starts its proposal when asked", async () => {
+    const sessions = manager();
+    const brain = new FakeBrain(null);
+    const sup = new Supervisor(sessions, brain, { enabled: false, defaultPolicy: "assist", intervalMs: 100_000 });
+    const calls: string[] = [];
+    const chat = new ControlChat(brain, sessions, sup, {
+      cwdRoot: os.tmpdir(),
+      pm: {
+        status: () => "[shop] /p/shop\n제안 ab12: 테스트 실행",
+        review: (root) => (calls.push(`review ${root}`), "검토 시작"),
+        start: (root, id) => {
+          if (id !== "ab12") throw new Error("제안 없음");
+          calls.push(`start ${root} ${id}`);
+          return "시작함: 테스트 실행 (세션 s1)";
+        },
+        decide: () => "기록",
+        ask: () => "물음",
+      },
+    });
+    brain.completions = [
+      JSON.stringify({ tool: "pm_status", args: {} }),
+      JSON.stringify({ tool: "pm_start", args: { root: "/p/shop", proposal: "zz99" } }),
+      JSON.stringify({ tool: "pm_start", args: { root: "/p/shop", proposal: "ab12" } }),
+      JSON.stringify({ final: "PM 제안 '테스트 실행'을 시작했습니다 (세션 s1)." }),
+    ];
+    const turn = await chat.send("PM이 제안한 거 시작해");
+    const results = turn.actions?.map((a) => a.result) ?? [];
+    expect(results[0]).toContain("제안 ab12");
+    expect(results[1]).toBe("오류: 제안 없음");
+    expect(results[2]).toBe("시작함: 테스트 실행 (세션 s1)");
+    expect(calls).toEqual(["start /p/shop ab12"]);
+    expect(turn.text).toContain("세션 s1");
   });
 });

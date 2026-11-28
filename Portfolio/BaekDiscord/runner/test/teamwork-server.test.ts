@@ -166,6 +166,26 @@ describe("queue, time limit and worktree on a running runner", () => {
     }
   });
 
+  it("lets a run-once Claude session run only the commands a person allowed", async () => {
+    const isWin = process.platform === "win32";
+    const bin = path.join(scratch, "argsbin");
+    fs.mkdirSync(bin, { recursive: true });
+    if (isWin) fs.writeFileSync(path.join(bin, "claude.cmd"), "@echo off\r\necho ARGS %*\r\n");
+    else fs.writeFileSync(path.join(bin, "claude"), '#!/bin/sh\necho "ARGS $@"\n', { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
+    try {
+      const r = await post("/sessions", { preset: "claude-print", cwd: scratch, allowOverlap: true, prompt: "테스트 돌려줘", handoff: false, allowCommands: ["npm test", "npm test && npm publish"] });
+      const { session } = (await r.json()) as { session: SessionInfo };
+      const entry = await entryOf(session.id);
+      const line = entry.tail.find((l) => l.startsWith("ARGS")) ?? "";
+      expect(line).toContain('--allowedTools "Bash(npm test)"');
+      expect(line).not.toContain("publish");
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+
   it("jobs waiting when the runner stopped start after it comes back", async () => {
     const dataDir = path.join(scratch, "restart-data");
     fs.mkdirSync(dataDir, { recursive: true });

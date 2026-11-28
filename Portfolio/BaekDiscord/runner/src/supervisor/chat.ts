@@ -28,6 +28,17 @@ export interface ChatOptions {
   crossReview?: (id: string, reviewer: ReviewerId | "auto", mode: ReviewMode) => Promise<WorkLogEntry>;
   /** Running sessions that would share a folder with a new one started in `cwd`. */
   overlaps?: (cwd: string) => FolderOverlap[];
+  /** The project manager AIs: read their state and act on their proposals and decisions. */
+  pm?: ChatPm;
+}
+
+/** What the control chat can do with the PMs. Each returns a short text for the model. */
+export interface ChatPm {
+  status: () => string;
+  review: (root: string) => string;
+  start: (root: string, proposalId: string) => string;
+  decide: (root: string, decisionId: string, chosen: string) => string;
+  ask: (root: string, question: string) => string;
 }
 
 /** Same table the supervisor and the hook judgment use (runner/src/danger.ts). */
@@ -53,6 +64,11 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - list_worklog {"limit":10} — 끝난 작업 내역(이름, 폴더, 결과 요약, 변경량, 교차검증 결과). "뭐 했지", "결과 어때"에 답할 때.
 - list_products {"filter":"all|attention|active|dormant"} — 사용자가 만든 프로덕트(프로젝트 폴더) 목록: 단계, 상태(활발·정체·방치), 마지막 활동, 손볼 것(미커밋·미푸시·배포 다운·실패), 배포 주소, 메모. "뭐 방치됐어", "손볼 거", "어디까지 했지"에.
 - search_playbook {"query":"..."} — 난제 해결 사전(이전에 해결한 문제의 증상·원인·해결책)을 검색. 에러나 막힌 상황을 만나면 해결을 시도하기 전에 먼저 찾아보세요. 맞는 항목이 있으면 그 해결책을 지시서에 넣으세요.
+- pm_status {} — 프로젝트별 PM: 상황 한 줄, 계획(진행·할 일), 시작을 기다리는 제안(id), 정할 것(id, 선택지, PM 추천). "PM", "다음에 뭐 해", "계획", "정할 거"에.
+- pm_start {"root":"...","proposal":"<제안 id>"} — PM이 제안한 다음 작업을 시작. 사용자가 시작하라고 했을 때만.
+- pm_decide {"root":"...","decision":"<결정 id>","chosen":"고른 선택지 또는 사용자가 말한 결정"} — 사용자가 정한 것을 기록. 사용자가 고르지 않았으면 쓰지 마세요.
+- pm_ask {"root":"...","question":"..."} — 큰 결정을 Claude와 Codex에게 각각 물어 PM이 정리(몇 분 걸림, 토큰 듦). 사용자가 원할 때.
+- pm_review {"root":"..."} — PM에게 지금 계획을 다시 보게 함.
 - cross_review {"id":"<작업 내역 id>","reviewer":"auto|codex|claude","mode":"review|challenge"} — 끝난 작업을 다른 AI가 읽기 전용으로 검토. auto는 작업한 AI와 다른 쪽. "검증해줘", "다른 AI로 확인"에 쓰세요. 결과는 몇 분 뒤 작업 내역에 붙습니다.
 
 create_session의 prompt 쓰는 법 (사용자의 짧은 지시를 그대로 넘기지 말고 지시서로 바꾸세요):
@@ -99,7 +115,8 @@ export class ControlChat {
         const parsed = parseStep(raw);
         if (parsed.kind === "final") return this.push(parsed.text, actions);
         if (parsed.kind === "text") return this.push(parsed.text, actions);
-        const result = await this.runTool(parsed.tool, parsed.args, confirm || /확인/.test(text));
+        // A failed tool (wrong folder, unknown id) goes back to the model as the result, so it can correct itself.
+        const result = await this.runTool(parsed.tool, parsed.args, confirm || /확인/.test(text)).catch((e: Error) => `오류: ${e.message.slice(0, 300)}`);
         actions.push({ tool: parsed.tool, args: parsed.args, result: result.slice(0, 1500) });
         messages.push({ role: "assistant", content: JSON.stringify({ tool: parsed.tool, args: parsed.args }) });
         messages.push({ role: "user", content: `[도구 결과 ${parsed.tool}]\n${result.slice(0, 1500)}` });
@@ -258,6 +275,21 @@ export class ControlChat {
         const hits = this.opts.playbook(typeof args.query === "string" ? args.query.slice(0, 200) : "");
         if (!hits.length) return "맞는 항목 없음";
         return hits.map((e) => `[${e.id}] ${e.title}\n  증상: ${e.symptom.slice(0, 200)}\n  원인: ${e.cause.slice(0, 200)}\n  해결: ${e.fix.slice(0, 400)}`).join("\n");
+      }
+      case "pm_status":
+        return this.opts.pm ? this.opts.pm.status() : "PM을 쓸 수 없습니다";
+      case "pm_review":
+      case "pm_start":
+      case "pm_decide":
+      case "pm_ask": {
+        const pm = this.opts.pm;
+        if (!pm) return "PM을 쓸 수 없습니다";
+        const root = typeof args.root === "string" ? args.root : "";
+        if (!root) return "root(프로젝트 폴더)가 필요합니다. pm_status로 확인하세요";
+        if (tool === "pm_review") return pm.review(root);
+        if (tool === "pm_start") return pm.start(root, typeof args.proposal === "string" ? args.proposal : "");
+        if (tool === "pm_decide") return pm.decide(root, typeof args.decision === "string" ? args.decision : "", typeof args.chosen === "string" ? args.chosen.slice(0, 500) : "");
+        return pm.ask(root, typeof args.question === "string" ? args.question.slice(0, 300) : "");
       }
       case "cross_review": {
         if (!this.opts.crossReview) return "교차검증을 쓸 수 없습니다";

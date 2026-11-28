@@ -1,4 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import nodePath from "node:path";
 import { promisify } from "node:util";
 import type { GitFileChange, GitSummary } from "./protocol.js";
 
@@ -10,6 +12,37 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 const cache = new Map<string, { at: number; value: GitSummary | null }>();
+
+const NEW_FILE_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Lines of a file git does not track yet. `git diff --numstat HEAD` leaves new files out, so without
+ * this a session that only added files would show "+0" (and a reader, person or PM, would think
+ * nothing was written). Binary and very large files count as 0.
+ */
+export function newFileLines(repoRoot: string, rel: string): number {
+  try {
+    const file = nodePath.join(repoRoot, rel);
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size === 0 || st.size > NEW_FILE_MAX_BYTES) return 0;
+    const buf = fs.readFileSync(file);
+    if (buf.includes(0)) return 0;
+    const text = buf.toString("utf8");
+    return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  } catch {
+    return 0;
+  }
+}
+
+function countNewFiles(repoRoot: string, changed: Map<string, GitFileChange>): number {
+  let total = 0;
+  for (const f of changed.values()) {
+    if (f.status !== "??") continue;
+    f.insertions = newFileLines(repoRoot, f.path);
+    total += f.insertions;
+  }
+  return total;
+}
 
 /**
  * Snapshot of what changed in a session's working folder: branch, changed files with +/- counts,
@@ -62,6 +95,7 @@ export async function gitSummary(cwd: string, maxAgeMs = 15_000): Promise<GitSum
       f.deletions = d;
       changed.set(path, f);
     }
+    insertions += countNewFiles(repoRoot, changed);
     const log = await git(cwd, ["log", "-5", "--format=%h%x1f%s%x1f%cr", "--", "."]).catch(() => "");
     const recentCommits = log
       .split("\n")
@@ -120,6 +154,11 @@ export function gitChangesSync(cwd: string): GitFileChange[] | null {
       f.insertions = ins === "-" ? 0 : Number(ins) || 0;
       f.deletions = del === "-" ? 0 : Number(del) || 0;
       changed.set(p, f);
+    }
+    try {
+      countNewFiles(execFileSync("git", ["rev-parse", "--show-toplevel"], opts).trim(), changed);
+    } catch {
+      /* counts stay 0 */
     }
     return [...changed.values()];
   } catch {

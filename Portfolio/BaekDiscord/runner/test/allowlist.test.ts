@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { addAllowRule, autoAllowed, loadPermissionRules, parseRule, proposeRule, sharedSettingsFile, type PermissionRules } from "../src/supervisor/allowlist.js";
+import { addAllowRule, autoAllowed, cleanAllowCommand, cleanAllowCommands, loadPermissionRules, parseRule, proposeRule, sharedSettingsFile, type PermissionRules } from "../src/supervisor/allowlist.js";
 import { Supervisor } from "../src/supervisor/supervisor.js";
 import { SessionManager } from "../src/sessions.js";
 import type { Brain } from "../src/supervisor/brain.js";
@@ -105,6 +105,16 @@ describe("adding a rule from an approval", () => {
     fs.writeFileSync(file, "{ broken");
     expect(() => addAllowRule(file, "Bash(x)")).toThrow();
     expect(fs.readFileSync(file, "utf8")).toBe("{ broken");
+  });
+});
+
+describe("commands allowed for one session", () => {
+  it("keep exact, harmless commands only", () => {
+    expect(cleanAllowCommand("  npm   test ")).toBe("npm test");
+    expect(cleanAllowCommand("node --test api/refund.test.js")).toBe("node --test api/refund.test.js");
+    for (const bad of ["npm test && npm publish", "echo $(whoami)", 'node -e "x"', "type a > b", "git push --force", "rm -rf build", "echo %PATH%", "a".repeat(201), "", 3]) expect(cleanAllowCommand(bad)).toBeNull();
+    expect(cleanAllowCommands(["npm test", "npm test", "x | y", "a", "b", "c", "d", "e"])).toEqual(["npm test", "a", "b", "c", "d"]);
+    expect(cleanAllowCommands("npm test")).toEqual([]);
   });
 });
 

@@ -28,6 +28,8 @@ export interface SupervisorOptions {
   hooksEnabled?: boolean;
   /** Where the search for a project's `.claude/settings.json` stops going up. */
   cwdRoot?: string | null;
+  /** The PM brief of the project a folder belongs to, or null (no PM there). */
+  briefFor?: (cwd: string) => string | null;
 }
 
 /** A hook says "working" but the screen has shown a prompt and stayed silent this long: trust the screen. */
@@ -355,6 +357,7 @@ export class Supervisor extends EventEmitter {
             goal: s.goal,
             tail: compactTail(tail),
             heuristic: j,
+            brief: this.opts.briefFor?.(s.cwd) ?? null,
           });
         } catch (e) {
           this.usage.brainErrors += 1;

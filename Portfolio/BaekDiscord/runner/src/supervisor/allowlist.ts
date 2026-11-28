@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { detectDangerText } from "../danger.js";
 
 /**
  * What the supervisor may approve on its own under the `auto` policy when Claude Code asks for a
@@ -211,4 +212,24 @@ export function addAllowRule(file: string, rule: string): { added: boolean } {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
   return { added: true };
+}
+
+export const ALLOW_COMMANDS_MAX = 5;
+
+/**
+ * A command a person lets one session run (`--allowedTools "Bash(<cmd>)"`): exact text only, no
+ * chaining, quoting or substitution, nothing the danger table flags. Null when it does not qualify.
+ */
+export function cleanAllowCommand(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cmd = raw.trim().replace(/\s+/g, " ");
+  if (!cmd || cmd.length > 200) return null;
+  if (SHELL_OPERATORS.test(cmd) || /["'()\\%^]/.test(cmd)) return null;
+  if (detectDangerText(cmd).danger) return null;
+  return cmd;
+}
+
+export function cleanAllowCommands(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map(cleanAllowCommand).filter((c): c is string => !!c))].slice(0, ALLOW_COMMANDS_MAX);
 }

@@ -48,6 +48,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
   const [worktree, setWorktree] = useState(false);
   const [waitInQueue, setWaitInQueue] = useState(true);
   const [maxMinutes, setMaxMinutes] = useState("");
+  const [allowText, setAllowText] = useState("");
   const [budgetUsd, setBudgetUsd] = useState("");
 
   // Apply a draft handed over from the work log.
@@ -106,6 +107,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       queue: waitInQueue || undefined,
       maxMinutes: Number(maxMinutes) > 0 ? Number(maxMinutes) : undefined,
       budgetUsd: BUDGET_PRESETS.has(preset.id) && Number(budgetUsd) > 0 ? Number(budgetUsd) : undefined,
+      allowCommands: BUDGET_PRESETS.has(preset.id) ? allowText.split("\n").map((l) => l.trim()).filter(Boolean) : undefined,
     });
     setPrompt("");
     setGoal("");
@@ -258,6 +260,13 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
                   <span className="label">시간 제한 (분, 비우면 없음)</span>
                   <input className="input min-h-11" type="number" inputMode="numeric" min={1} max={1440} value={maxMinutes} onChange={(e) => setMaxMinutes(e.target.value)} placeholder="예: 60" />
                 </label>
+                {preset && BUDGET_PRESETS.has(preset.id) && (
+                  <label className="sm:col-span-full">
+                    <span className="label">실행을 허용할 명령 (한 줄에 하나, 이 세션에서만)</span>
+                    <textarea className="input min-h-16 font-mono text-xs" value={allowText} onChange={(e) => setAllowText(e.target.value)} placeholder={"예: npm test\nnode --test api/refund.test.js"} />
+                    <span className="mt-1 block text-[11px] text-muted">적은 명령만 묻지 않고 실행합니다. 연결 기호(&&, |)·따옴표가 든 명령과 삭제·배포 같은 위험한 명령은 빠집니다.</span>
+                  </label>
+                )}
                 {preset && BUDGET_PRESETS.has(preset.id) && (
                   <label>
                     <span className="label">{preset.id === "claude-print" ? "비용 상한 (달러, API 과금일 때)" : "추정 비용 상한 (달러, 넘으면 멈춤)"}</span>

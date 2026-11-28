@@ -9,6 +9,7 @@ import { NotifyBar } from "@/components/control/notify-bar";
 import { MessengerBar } from "@/components/control/messenger-bar";
 import { HandoffView } from "@/components/control/handoff-view";
 import { QueueBar } from "@/components/control/queue-bar";
+import { PmView } from "@/components/control/pm-view";
 import { RunnerSettingsBar } from "@/components/runner-settings-bar";
 import { Overview } from "@/components/control/overview";
 import { RemotePanel } from "@/components/control/remote-panel";
@@ -86,6 +87,7 @@ export function ControlView() {
           {tab === "chat" && <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => setTab("log")} className="h-full" />}
           {tab === "sessions" && (
             <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
+              <PmView runner={runner} />
               <QueueBar runner={runner} />
               <SessionsSection runner={runner} />
               <AppPanel />
@@ -153,6 +155,7 @@ export function ControlView() {
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="space-y-3">
+          <PmView runner={runner} />
           <NewTaskForm runner={runner} draft={draft} />
           <RemotePanel tunnel={runner.tunnel} runner={runner} />
           <QueueBar runner={runner} />

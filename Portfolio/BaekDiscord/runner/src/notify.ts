@@ -15,8 +15,8 @@ import path from "node:path";
 import { redactSecrets, registerExactSecret } from "./security.js";
 import type { SessionInfo, WorkLogEntry } from "./protocol.js";
 
-export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing";
-export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing"];
+export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing" | "pm";
+export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing", "pm"];
 
 export interface NotifyConfig {
   webhook: string | null;

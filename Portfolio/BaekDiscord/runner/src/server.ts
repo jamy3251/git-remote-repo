@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RunnerConfig } from "./config.js";
-import type { ClientMessage, CompileRequest, CreateSessionRequest, CrossReview, FolderOverlap, GitFileChange, Policy, HandoffProject, QueuedJob, ReviewMode, WorktreeInfo, ReviewerId, ServerMessage, SessionInfo, SupervisorEvent, WorkLogEntry } from "./protocol.js";
+import type { ClientMessage, CompileRequest, CreateSessionRequest, CrossReview, FolderOverlap, GitFileChange, Policy, HandoffProject, PmProject, QueuedJob, ReviewMode, WorktreeInfo, ReviewerId, ServerMessage, SessionInfo, SupervisorEvent, WorkLogEntry } from "./protocol.js";
 import { SessionManager } from "./sessions.js";
 import { presetInfos } from "./presets.js";
 import { languageInfos } from "./compiler/languages.js";
@@ -32,11 +32,13 @@ import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } 
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
+import { PmManager } from "./pmmanager.js";
+import { findPmRoot, initBrief, readBrief } from "./pm.js";
 import { sessionUsage } from "./usage.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
-import { HANDOFF_DIR, authorOf, compactHandoffs, buildHandoff, conversationContext, extractHandoff, findHandoffRoot, initHandoffs, listHandoffs, ownRecord, recordName, relFolder, relevantHandoffs, resolveOpen, stripHandoffBlock, wrapPrompt, writeHandoff } from "./handoff.js";
+import { HANDOFF_DIR, authorOf, compactHandoffs, buildHandoff, contextBlock, conversationContext, extractHandoff, findHandoffRoot, initHandoffs, listHandoffs, ownRecord, recordName, relFolder, relevantHandoffs, resolveOpen, stripHandoffBlock, wrapPrompt, writeHandoff } from "./handoff.js";
 
 export const RUNNER_VERSION = "0.2.0";
 const API_PREFIX = "/runner";
@@ -199,9 +201,37 @@ export function createRunnerServer(cfg: RunnerConfig) {
     runnerVersion: RUNNER_VERSION,
     hooksEnabled: cfg.hooks,
     cwdRoot: cfg.cwdRoot,
+    // A project with a PM: the supervisor answers its sessions within the direction a person wrote.
+    briefFor: (cwd) => {
+      const root = findPmRoot(cwd, cfg.cwdRoot);
+      return root ? readBrief(root) : null;
+    },
   });
   const chat = new ControlChat(brain, sessions, supervisor, {
     cwdRoot: cfg.cwdRoot,
+    pm: {
+      status: () => {
+        const projects = pmProjects(null);
+        if (!projects.length) return "PM을 둔 프로젝트가 없습니다(관제 화면 PM 카드에서 \"PM 두기\")";
+        return projects.map(pmStatusText).join("\n\n");
+      },
+      review: (root) => {
+        const r = pmRoot(root);
+        void pm.review(r, null);
+        return `PM 검토 시작: ${path.basename(r)} (1분쯤 걸림, 끝나면 PM 카드와 알림)`;
+      },
+      start: (root, proposalId) => startPmProposal(pmRoot(root), proposalId, "chat"),
+      decide: (root, decisionId, chosen) => {
+        const r = pmRoot(root);
+        const d = pm.decide(r, decisionId, chosen, authorOf(r));
+        return `결정 기록: ${d.question} → ${d.chosen} (${d.file}). PM이 반영해 다시 계획합니다`;
+      },
+      ask: (root, question) => {
+        const r = pmRoot(root);
+        const d = pm.ask(r, { question });
+        return `두 AI에게 물음(${d.opinions.map((o) => o.reviewer).join(", ")}): ${d.question}. 몇 분 뒤 PM이 정리합니다`;
+      },
+    },
     worklog: (limit) => worklog.list(limit),
     crossReview: (id, reviewer, mode) => startReview(id, reviewer, mode, "chat"),
     products: async () => (await products.list()).products,
@@ -245,6 +275,68 @@ export function createRunnerServer(cfg: RunnerConfig) {
   });
   const worklog = new WorkLog(path.join(dataDir, "worklog.jsonl"));
   const queue = new JobQueue(path.join(dataDir, "queue.json"));
+  const pm = new PmManager({
+    brain,
+    file: path.join(dataDir, "pm.json"),
+    handoffContext: (root) => {
+      const h = findHandoffRoot(root, cfg.cwdRoot);
+      return h ? contextBlock(resolveOpen(listHandoffs(h)).slice(0, 8)) : "";
+    },
+    running: (root) =>
+      sessions
+        .list()
+        .filter((s) => s.status === "running" && (s.cwd === root || s.cwd.startsWith(root + path.sep)))
+        .map((s) => ({ name: s.name, goal: s.goal, state: s.stateReason || s.state })),
+    consult: (root, reviewer, prompt, decisionId) => {
+      if (!binaryAvailable(reviewer)) return null;
+      const s = sessions.create({ preset: `${reviewer}-review`, cwd: root, prompt, name: `PM 자문 · ${reviewer === "codex" ? "Codex" : "Claude"}`, policy: "manual", handoff: false, tags: ["review", `pm-consult:${decisionId}`] });
+      broadcast({ type: "created", session: s });
+      return s.id;
+    },
+    notify: (root, text) => void notifier.emit("pm", `[DevHub PM] ${path.basename(root)}\n${text}`),
+    changed: () => {},
+    log: (level, text) => supervisor.log(level, null, "supervisor", text),
+  });
+  /** Projects with a PM the runner knows of: from sessions, the work log, or a cwd asked about. */
+  function pmProjects(cwdInput: string | null) {
+    const folders = cwdInput ? [sessions.resolveCwd(cwdInput)] : [...sessions.list().map((s) => s.cwd), ...worklog.list(300).map((e) => e.worktree?.original ?? e.cwd)];
+    const roots = new Set<string>(cwdInput ? [] : pm.knownRoots());
+    for (const f of folders) {
+      const root = findPmRoot(f, cfg.cwdRoot);
+      if (root) roots.add(root);
+    }
+    return [...roots].map((r) => pm.project(r));
+  }
+  /** Start a PM proposal (a person asked: a tap or the chat). Returns a line saying what happened. */
+  function startPmProposal(root: string, proposalId: string, via: string): string {
+    const p = pm.proposal(root, proposalId);
+    const r = startSession({ preset: p.preset, cwd: root, prompt: p.prompt, goal: p.goal, name: p.name, policy: "auto", tags: ["pm"], queue: true, allowCommands: p.allow ?? [] }, "human", `PM 제안 · ${via}`);
+    if ("overlaps" in r) throw new RunnerError("busy", overlapMessage(r.overlaps));
+    if ("session" in r) broadcast({ type: "created", session: r.session });
+    pm.started(root, proposalId, "session" in r ? r.session.id : `queued-${r.queued.id}`);
+    return "session" in r ? `시작함: ${p.name} (세션 ${r.session.id})` : `자리가 없어 대기열에 넣음: ${p.name}`;
+  }
+  function pmStatusText(p: PmProject): string {
+    const lines = [`[${p.name}] ${p.root}`];
+    if (p.note) lines.push(`상황: ${p.note}`);
+    if (p.error) lines.push(`문제: ${p.error}`);
+    const doing = p.tasks.filter((t) => t.status === "doing").map((t) => t.title);
+    const todo = p.tasks.filter((t) => t.status === "todo").map((t) => t.title);
+    if (doing.length) lines.push(`진행: ${doing.join(" / ")}`);
+    if (todo.length) lines.push(`할 일: ${todo.slice(0, 5).join(" / ")}${todo.length > 5 ? ` 외 ${todo.length - 5}개` : ""}`);
+    for (const x of p.proposals.filter((x) => x.status === "open")) lines.push(`제안 ${x.id}: ${x.name} — ${x.goal}${x.allow?.length ? ` (허용 명령: ${x.allow.join(", ")})` : ""}`);
+    for (const d of p.decisions.filter((d) => d.status === "ready" || d.status === "consulting"))
+      lines.push(`정할 것 ${d.id}${d.status === "consulting" ? "(두 AI 답 기다리는 중)" : ""}: ${d.question}${d.options.length ? ` · 선택지: ${d.options.map((o, i) => `${i + 1}) ${o}${d.recommended === i ? " [PM 추천]" : ""}`).join(" ")}` : ""}`);
+    if (p.reviewing) lines.push("PM이 지금 검토 중");
+    return lines.join("\n");
+  }
+  function pmRoot(input: unknown): string {
+    if (typeof input !== "string" || !input.trim()) throw new RunnerError("bad_request", "root required");
+    const resolved = sessions.resolveCwd(input);
+    const root = findPmRoot(resolved, cfg.cwdRoot);
+    if (!root || root !== resolved) throw new RunnerError("not_found", "이 폴더에는 PM 방향 문서(.devhub/brief.md)가 없습니다");
+    return root;
+  }
   // Diff copies of entries that have dropped out of the work log are never read again.
   pruneDiffs(path.join(dataDir, "diffs"), new Set(worklog.list(MAX_ENTRIES).map((e) => e.id)));
   /** Sessions working in their own worktree, until their work-log entry carries it. */
@@ -388,6 +480,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     if (!s || worklog.get(id)) return;
     const reviewOf = s.tags.find((t) => t.startsWith("review-of:"));
     if (reviewOf) return finishReview(id, reviewOf.slice("review-of:".length));
+    const consultOf = s.tags.find((t) => t.startsWith("pm-consult:"));
+    if (consultOf) return void pm.consulted(consultOf.slice("pm-consult:".length), id, sessions.history(id), s.status === "exited" && s.exitCode === 0);
     const git = await gitSummary(s.cwd, 0).catch(() => null);
     const after = gitChangesSync(s.cwd);
     const before = gitBaseline.get(id) ?? null;
@@ -453,6 +547,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
     worklog.add(entry);
     broadcast({ type: "worklog_entry", entry });
+    const pmRootOf = findPmRoot(entry.worktree?.original ?? entry.cwd, cfg.cwdRoot);
+    if (pmRootOf) void pm.review(pmRootOf, entry);
     void notifier.emit("done", formatFinished(entry, s.mode === "pipe" ? resultText(entry.tail) : null));
     const auto = sessions.crossReviewOf(id);
     if (auto && s.status === "exited") {
@@ -775,6 +871,51 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return json(200, { results: results ?? [], sent: results !== null });
       }
       if (route === "/handoffs" && req.method === "GET") return json(200, { projects: handoffProjects(url.searchParams.get("cwd")) });
+      if (route === "/pm" && req.method === "GET") return json(200, { projects: pmProjects(url.searchParams.get("cwd")) });
+      if (route === "/pm/init" && req.method === "POST") {
+        const body = (await readJson(req, 4000)) as { cwd?: string };
+        if (typeof body.cwd !== "string" || !body.cwd.trim()) return fail("bad_request", "cwd required");
+        const root = sessions.resolveCwd(body.cwd);
+        initBrief(root);
+        pm.register(root);
+        supervisor.log("action", null, "human", `PM 시작: ${root}`);
+        return json(200, { project: pm.project(root) });
+      }
+      if (route === "/pm/brief" && req.method === "PUT") {
+        const body = (await readJson(req, 40_000)) as { root?: string; brief?: string };
+        const root = pmRoot(body.root);
+        if (typeof body.brief !== "string" || !body.brief.trim()) return fail("bad_request", "brief required");
+        initBrief(root, body.brief);
+        return json(200, { project: pm.project(root) });
+      }
+      if (route === "/pm/review" && req.method === "POST") {
+        const body = (await readJson(req, 4000)) as { root?: string };
+        const root = pmRoot(body.root);
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "PM review rate limit");
+        void pm.review(root, null);
+        return json(202, { project: pm.project(root) });
+      }
+      if (route === "/pm/ask" && req.method === "POST") {
+        const body = (await readJson(req, 8000)) as { root?: string; question?: string; why?: string; decisionId?: string };
+        const root = pmRoot(body.root);
+        pm.ask(root, { question: body.question, why: body.why, decisionId: body.decisionId });
+        return json(200, { project: pm.project(root) });
+      }
+      const pmRoute = route.match(/^\/pm\/(proposals|decisions)\/([A-Za-z0-9_-]{1,64})\/(start|dismiss|decide)$/);
+      if (pmRoute && req.method === "POST") {
+        const [, kind, itemId, action] = pmRoute;
+        const body = (await readJson(req, 8000)) as { root?: string; chosen?: string };
+        const root = pmRoot(body.root);
+        if (kind === "proposals" && action === "start") {
+          startPmProposal(root, itemId, "HTTP");
+          return json(200, { project: pm.project(root) });
+        }
+        if (kind === "proposals" && action === "dismiss") pm.dismiss(root, itemId);
+        else if (kind === "decisions" && action === "decide") pm.decide(root, itemId, String(body.chosen ?? ""), authorOf(root));
+        else if (kind === "decisions" && action === "dismiss") pm.dropDecision(root, itemId);
+        else return fail("bad_request", "unknown action");
+        return json(200, { project: pm.project(root) });
+      }
       if (route === "/handoffs/init" && req.method === "POST") {
         const body = (await readJson(req, 4000)) as { cwd?: string };
         if (typeof body.cwd !== "string" || !body.cwd.trim()) return fail("bad_request", "cwd required");

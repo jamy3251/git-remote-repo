@@ -19,6 +19,8 @@ export interface BrainJudgeInput {
   goal: string | null;
   tail: string[];
   heuristic: Judgment;
+  /** The project's direction (PM brief), when the project has a PM. */
+  brief?: string | null;
 }
 
 export interface BrainDecision {
@@ -54,6 +56,7 @@ const JUDGE_SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전
 규칙:
 - 파일 삭제, force push, 배포, 비밀값 노출, 시스템 변경처럼 되돌리기 어려운 일은 절대 자동 응답하지 말고 escalate 하세요.
 - 목표(goal)가 주어졌다면 그 목표에 맞는 선택만 respond 하세요. 목표가 없으면 안전한 기본 진행(Enter, 읽기 전용 허용)만 respond 하세요.
+- 프로젝트 방향(PM 브리프)이 주어졌다면, 에이전트가 묻는 선택(어느 방식으로 할지, 계속할지)은 방향에 맞으면 직접 답하세요(respond, 짧은 한국어 문장 + "\r"). 방향의 "하지 않기"에 걸리거나 방향에 없는 큰 결정이면 escalate.
 - 확신이 없으면 escalate. confidence는 0~1.
 - input은 세션에 그대로 타이핑될 문자열입니다. Enter는 "\\r"로 표기하세요. 메뉴는 번호만("1") 또는 번호+"\\r".
 - 반드시 아래 JSON 하나만 출력하세요. 설명 문장 금지.
@@ -89,6 +92,7 @@ function judgePrompt(input: BrainJudgeInput): string {
   return [
     `세션: ${input.sessionName} (프리셋 ${input.preset}, 폴더 ${input.cwd})`,
     `목표: ${input.goal ?? "(없음)"}`,
+    ...(input.brief ? ["", "프로젝트 방향(PM 브리프, 사람이 씀):", input.brief.trim().slice(0, 3000), ""] : []),
     `규칙 기반 1차 판단: ${input.heuristic.state} — ${input.heuristic.reason}${input.heuristic.danger ? ` [위험 신호: ${input.heuristic.dangerReason}]` : ""}`,
     "",
     "최근 출력(오래된 것부터):",

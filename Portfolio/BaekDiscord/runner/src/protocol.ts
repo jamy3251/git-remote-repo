@@ -122,6 +122,8 @@ export interface CreateSessionRequest {
   budgetUsd?: number;
   /** When the session limit is reached, wait in the queue instead of failing. */
   queue?: boolean;
+  /** Claude sessions: exact shell commands this session may run without asking (`--allowedTools "Bash(cmd)"`). */
+  allowCommands?: string[];
 }
 
 /** A session request waiting for a free slot. */
@@ -625,4 +627,70 @@ export interface PlaybookInput {
 export interface PlaybookEntry extends PlaybookInput {
   id: string;
   updatedAt: number;
+}
+
+/**
+ * Project manager AI (one per project): the direction a person wrote (`.devhub/brief.md`), the plan the
+ * PM keeps (`.devhub/plan.md`), next-task proposals a person starts with one tap, and decisions taken
+ * after asking two AIs (`.devhub/decisions/*.md`).
+ */
+export interface PmTask {
+  title: string;
+  status: "todo" | "doing" | "done" | "dropped";
+  /** The session working on it, when the PM started one. */
+  sessionId?: string | null;
+}
+
+export interface PmProposal {
+  id: string;
+  createdAt: number;
+  status: "open" | "started" | "dismissed";
+  /** Why the PM proposes it, one or two lines. */
+  reason: string;
+  name: string;
+  goal: string;
+  prompt: string;
+  preset: "claude-print" | "claude" | "codex-exec";
+  sessionId?: string | null;
+  /** Exact commands the task needs to run (tests, a build); allowed for that session when started. */
+  allow?: string[];
+}
+
+export interface PmOpinion {
+  reviewer: "claude" | "codex";
+  sessionId: string;
+  status: "running" | "done" | "failed";
+  answer: string;
+}
+
+export interface PmDecision {
+  id: string;
+  createdAt: number;
+  question: string;
+  /** What made the PM (or the person) ask. */
+  why: string;
+  opinions: PmOpinion[];
+  status: "consulting" | "ready" | "decided" | "dismissed";
+  /** The PM's reading of the opinions: choices and the one it recommends. */
+  options: string[];
+  recommended: number | null;
+  summary: string;
+  chosen: string | null;
+  /** The record written when decided (relative to the project). */
+  file?: string | null;
+}
+
+export interface PmProject {
+  root: string;
+  name: string;
+  brief: string;
+  tasks: PmTask[];
+  proposals: PmProposal[];
+  decisions: PmDecision[];
+  /** The PM's latest one-line reading of where the project stands. */
+  note: string | null;
+  reviewing: boolean;
+  lastReviewAt: number | null;
+  /** Why the last review could not run (no judgment engine, an error). */
+  error: string | null;
 }

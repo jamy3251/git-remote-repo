@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { cleanAllowCommands } from "./supervisor/allowlist.js";
 import { spawn as spawnChild, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -228,6 +229,9 @@ export class SessionManager extends EventEmitter {
     const budget = typeof req.budgetUsd === "number" && Number.isFinite(req.budgetUsd) && req.budgetUsd > 0 ? Math.min(req.budgetUsd, 1000) : null;
     session.budgetUsd = budget;
     if (budget && info.agent === "claude" && !info.interactive && !/--max-budget-usd/.test(spawnCommand)) spawnCommand = `${spawnCommand} --max-budget-usd ${budget}`;
+    // Commands a person allowed for this session only (a one-off "프롬프트 1회" cannot run a shell otherwise).
+    const allowed = info.agent === "claude" ? cleanAllowCommands(req.allowCommands) : [];
+    if (allowed.length) spawnCommand = `${spawnCommand} --allowedTools ${allowed.map((c) => `"Bash(${c})"`).join(" ")}`;
     // A session id of our own, so its transcript (tokens, cost) can be found when it ends.
     const ownId = withClaudeSessionId(spawnCommand, info.agent);
     if (ownId) {
