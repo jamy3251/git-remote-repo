@@ -352,7 +352,8 @@ def cmd_radar_promote(a):
                                   f" ORDER BY {promotion._POT} DESC, priority DESC, id"):
                 sc = r["potential_score"] if r["potential_score"] is not None else "-"
                 skip = " (건너뜀)" if (r["potential_score"] or promotion.NEUTRAL_POTENTIAL) < a.min_potential else ""
-                _print(f"  {sc}점 {r['potential_route'] or '미판정'} #{r['id']} [{r['pool']}] 후보 신호 {r['n_signals']}"
+                up = f" (상위 #{r['parent_id']})" if r["parent_id"] is not None else ""
+                _print(f"  {sc}점 {r['potential_route'] or '미판정'} #{r['id']}{up} [{r['pool']}] 후보 신호 {r['n_signals']}"
                        f"{skip} — {r['pain']}" + (f" · 쓸 사람: {r['potential_customer']}" if r["potential_customer"] else "")
                        + (f" · {r['potential_reason']}" if r["potential_reason"] else ""))
             done = conn.execute("SELECT * FROM promotion_queue WHERE status IN ('passed', 'failed_gate')"
@@ -361,7 +362,8 @@ def cmd_radar_promote(a):
                 _print("승격된 페인 (다시 본 결과: 미달은 재검증에서 빠짐):")
             for r in done:
                 rv = {"failed": " · 다시 본 결과 미달", "passed": " · 다시 본 결과 통과"}.get(r["review_verdict"] or "", "")
-                _print(f"  #{r['id']} {r['status']}{rv} — {r['pain']}" + (f" ({r['review_note']})" if r["review_note"] else ""))
+                up = f" (상위 #{r['parent_id']})" if r["parent_id"] is not None else ""
+                _print(f"  #{r['id']}{up} {r['status']}{rv} — {r['pain']}" + (f" ({r['review_note']})" if r["review_note"] else ""))
             for r in conn.execute("SELECT * FROM promotion_runs ORDER BY id DESC LIMIT 10"):
                 _print(f"  {r['ran_at']} {r['kind']} #{r['queue_id']} {r['status']} {r['report_id'] or r['error'] or ''}")
         finally:
@@ -383,8 +385,13 @@ def cmd_radar_promote(a):
         for it in res.added:
             _print(f"넣음 #{it['id']} [{it['pool']}·{it['basis']}] 후보 신호 {it['n_signals']} — {it['pain']}")
         for it in res.same:
-            _print(f"같은 페인(유사도 {it['similarity']}) → #{it['same_as_id']} {it['same_as_pain']} — {it['pain']}")
-        _print(f"넣음 {len(res.added)} · 같은 페인으로 건너뜀 {len(res.same)}")
+            how = f", AI 판정: {it.get('reason') or '같음'}" if it.get("llm_confirmed") else ""
+            _print(f"같은 페인(유사도 {it['similarity']}{how}) → #{it['same_as_id']} {it['same_as_pain']} — {it['pain']}")
+        for it in res.parents:
+            _print(f"상위 페인 연결(AI 판정, 유사도 {it['similarity']}) #{it['id']} {it['pain']} → 상위 #{it['parent_id']}"
+                   f" {it['parent_pain']}" + (f" · {it['reason']}" if it["reason"] else ""))
+        _print(f"넣음 {len(res.added)} · 같은 페인으로 건너뜀 {len(res.same)}"
+               + (f" · 같은 페인 판정 {res.merge['n_asked']}쌍(실패 {res.merge['n_failed']})" if res.merge else ""))
         if res.screen:
             _print(f"아이템 가능성 판정 {res.screen['n_screened']}건 · 실패 {res.screen['n_failed']}"
                    + (f" · 예산 중단: {res.screen['stopped']}" if res.screen["stopped"] else "")

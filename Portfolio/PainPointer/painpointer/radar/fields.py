@@ -330,17 +330,24 @@ def load_centroids(conn, model: str) -> dict[str, np.ndarray]:
     return out
 
 
-def assign_field(conn, vec, model: str, *, threshold: float | None = None) -> tuple[str | None, float]:
-    """중심 벡터 최근접 분야와 cosine. 임계 미만이면 (None, cosine) = 분야 미정."""
+def assign_field(conn, vec, model: str, *, threshold: float | None = None,
+                 margin: float | None = None) -> tuple[str | None, float]:
+    """중심 벡터 최근접 분야와 cosine. 임계 미만이거나 1위·2위 차가 margin 미만(사실상 동점)이면
+    (None, cosine) = 분야 미정."""
     threshold = config.FIELD_ASSIGN_MIN if threshold is None else threshold
+    margin = config.FIELD_ASSIGN_MARGIN if margin is None else margin
     cents = load_centroids(conn, model)
     if not cents:
         return None, 0.0
     q = np.asarray(vec, dtype=np.float32)
     q = q / (np.linalg.norm(q) or 1)
-    best = max(cents, key=lambda k: float(cents[k] @ q))
-    score = float(cents[best] @ q)
-    return (best if score >= threshold else None), round(score, 4)
+    scores = sorted(((float(c @ q), k) for k, c in cents.items()), reverse=True)
+    score, best = scores[0]
+    if score < threshold:
+        return None, round(score, 4)
+    if len(scores) > 1 and score - scores[1][0] < margin:
+        return None, round(score, 4)
+    return best, round(score, 4)
 
 
 def bundle_field(conn, sources: list[tuple[str, str]], rep_vec, model: str, *,
