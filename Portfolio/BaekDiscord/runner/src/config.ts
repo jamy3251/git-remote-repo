@@ -100,6 +100,8 @@ export function loadConfig(): RunnerConfig {
       events: asEvents(process.env.NOTIFY_EVENTS),
       linkUrl: process.env.NOTIFY_LINK_URL?.trim() || null,
       briefingAt: parseBriefingAt(process.env.NOTIFY_BRIEFING_AT),
+      hookUrl: process.env.NOTIFY_HOOK_URL?.trim() || null,
+      hookSecret: process.env.NOTIFY_HOOK_SECRET?.trim() || null,
     },
     supervisor: {
       enabled: process.env.SUPERVISOR_ENABLED !== "0",

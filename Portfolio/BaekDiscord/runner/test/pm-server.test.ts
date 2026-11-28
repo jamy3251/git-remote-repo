@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRunnerServer } from "../src/server.js";
 import type { RunnerConfig } from "../src/config.js";
-import type { PmProject, WorkLogEntry } from "../src/protocol.js";
+import type { Catchup, PmProject, WorkLogEntry } from "../src/protocol.js";
+import { PM_AUTHOR, proposeMemory } from "../src/memory.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-pm-srv-"));
 const proj = path.join(scratch, "shop");
@@ -88,5 +89,28 @@ describe("PM routes on a running runner", () => {
     const p = await until(async () => (await get<{ projects: PmProject[] }>(`/pm?cwd=${encodeURIComponent(proj)}`)).projects.find((x) => x.error));
     expect(p.error).toMatch(/판단 엔진/);
     expect((await send("POST", "/pm/review", { root: proj })).status).toBe(202);
+  });
+
+  it("keeps team memory: the proposer cannot confirm, another can, and it shows in the catch-up", async () => {
+    const r = await send("POST", "/pm/memory", { root: proj, kind: "rule", topic: "금액", text: "금액은 원 단위 정수" });
+    expect(r.status).toBe(200);
+    const { project } = (await r.json()) as { project: PmProject };
+    const mine = project.memory.find((m) => m.text === "금액은 원 단위 정수")!;
+    expect(mine).toMatchObject({ state: "proposed", proposedBy: project.me });
+    const self = await send("POST", `/pm/memory/${mine.id}/confirm`, { root: proj });
+    expect(self.status).toBe(400);
+    expect(((await self.json()) as { error: string }).error).toMatch(/다른 사람/);
+    // What the PM proposed, this person can confirm.
+    const pmEntry = proposeMemory(proj, { kind: "fact", text: "결제는 api/pay에 있다" }, PM_AUTHOR);
+    const ok = await send("POST", `/pm/memory/${pmEntry.id}/confirm`, { root: proj });
+    expect(ok.status).toBe(200);
+    const after = ((await ok.json()) as { project: PmProject }).project;
+    expect(after.memory.find((m) => m.id === pmEntry.id)?.state).toBe("confirmed");
+    expect((await send("POST", `/pm/memory/${mine.id}/reject`, { root: proj })).status).toBe(200);
+    expect((await send("POST", "/pm/memory/nope/confirm", { root: proj })).status).toBe(404);
+    expect((await send("POST", "/pm/memory", { root: proj, text: " " })).status).toBe(400);
+    const c = await get<{ catchup: Catchup }>(`/catchup?since=${Date.now() - 60 * 60_000}`);
+    expect(c.catchup.finished.some((f) => f.name === "작업")).toBe(true);
+    expect(c.catchup.text).toContain("끝난 세션");
   });
 });

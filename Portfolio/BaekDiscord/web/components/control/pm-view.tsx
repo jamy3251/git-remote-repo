@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { PmDecision, PmProject, PmProposal, PmTask } from "@/lib/runner/protocol";
+import type { MemoryEntry, MemoryKind, PmDecision, PmProject, PmProposal, PmTask } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { shortPath } from "./labels";
@@ -210,6 +210,8 @@ function Project({ p, runner, onChanged }: { p: PmProject; runner: RunnerApi; on
         </div>
       )}
 
+      <MemorySection p={p} busy={busy} call={call} />
+
       <BriefEditor p={p} busy={busy} onSave={(brief) => call("brief", "/pm/brief", { brief }, "PUT")} />
     </div>
   );
@@ -336,5 +338,136 @@ function BriefEditor({ p, busy, onSave }: { p: PmProject; busy: string | null; o
         <span className="text-[11px] text-muted">PM과 슈퍼바이저가 이 문서를 기준으로 판단합니다. 커밋하면 팀이 같이 씁니다.</span>
       </div>
     </details>
+  );
+}
+
+const KIND_LABEL: Record<MemoryKind, string> = { rule: "규칙", decision: "결정", fact: "사실", term: "용어" };
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const DAY = 24 * 60 * 60_000;
+
+/**
+ * Team memory: what the team agreed on, passed to every AI of the project once someone other than
+ * its proposer confirmed it (CaCaoTalk's rule). Proposals and conflicts come first; they need a person.
+ */
+function MemorySection({ p, busy, call }: { p: PmProject; busy: string | null; call: (key: string, route: string, body?: Record<string, unknown>) => Promise<boolean> }) {
+  const [text, setText] = useState("");
+  const [topic, setTopic] = useState("");
+  const [kind, setKind] = useState<MemoryKind>("rule");
+  const [showAll, setShowAll] = useState(false);
+  // Read the clock once per render pass of this card, not inside the list.
+  const [now] = useState(() => Date.now());
+  const proposed = p.memory.filter((m) => m.state === "proposed");
+  const confirmed = p.memory.filter((m) => m.state === "confirmed");
+  const stale = confirmed.filter((m) => m.reviewBy !== null && m.reviewBy < now);
+  const live = confirmed.filter((m) => !stale.includes(m));
+  const shownLive = showAll ? live : live.slice(-6);
+  const conflict = new Set(p.memoryConflicts);
+
+  return (
+    <div className="px-3 py-2.5">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-xs font-medium text-muted">팀 기억</h3>
+        <span className="text-[11px] text-muted">확정 {live.length}{proposed.length ? ` · 확인 기다림 ${proposed.length}` : ""}{stale.length ? ` · 다시 볼 것 ${stale.length}` : ""}</span>
+      </div>
+      {proposed.length > 0 && (
+        <ul className="mt-1.5 space-y-1.5">
+          {proposed.map((m) => (
+            <MemoryRow key={m.id} m={m} conflict={conflict.has(m.id)}>
+              {sameName(m.proposedBy, p.me) ? (
+                <span className="text-[11px] text-muted">내가 제안함 · 다른 사람이 확인해야 확정</span>
+              ) : (
+                <button className="btn btn-primary min-h-9 text-xs" disabled={busy !== null} onClick={() => void call(`mem-${m.id}`, `/pm/memory/${m.id}/confirm`)}>
+                  {conflict.has(m.id) ? "이걸로 확정" : "확정"}
+                </button>
+              )}
+              <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void call(`mem-${m.id}`, `/pm/memory/${m.id}/reject`)}>
+                거절
+              </button>
+            </MemoryRow>
+          ))}
+        </ul>
+      )}
+      {stale.length > 0 && (
+        <ul className="mt-1.5 space-y-1.5">
+          {stale.map((m) => (
+            <MemoryRow key={m.id} m={m} conflict={false} note={`확정 ${Math.round((now - (m.confirmedAt ?? now)) / DAY)}일 지남 · 다시 확인할 때까지 AI에게 전하지 않음`}>
+              <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void call(`mem-${m.id}`, `/pm/memory/${m.id}/confirm`)}>
+                아직 맞음
+              </button>
+              <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void call(`mem-${m.id}`, `/pm/memory/${m.id}/reject`)}>
+                이제 아님
+              </button>
+            </MemoryRow>
+          ))}
+        </ul>
+      )}
+      {live.length === 0 && proposed.length === 0 ? (
+        <p className="mt-1 text-xs text-muted">아직 없습니다. 팀이 계속 지킬 규칙이나 정한 것을 적으면, 다른 사람이 확인한 뒤 이 프로젝트의 모든 AI가 따릅니다. PM도 세션 결과에서 제안합니다.</p>
+      ) : (
+        <ul className="mt-1.5 space-y-0.5 text-[13px]">
+          {shownLive.map((m) => (
+            <li key={m.id} className="flex items-baseline gap-2">
+              <span className="w-8 shrink-0 text-[11px] text-muted">{KIND_LABEL[m.kind]}</span>
+              <span className="min-w-0 flex-1">
+                {m.topic && <span className="text-muted">{m.topic}: </span>}
+                {m.text}
+              </span>
+              <span className="shrink-0 text-[11px] text-muted" title={`제안 ${m.proposedBy}`}>
+                {m.confirmedBy}
+              </span>
+            </li>
+          ))}
+          {live.length > shownLive.length && (
+            <li>
+              <button className="text-[11px] text-muted underline" onClick={() => setShowAll(true)}>
+                {live.length - shownLive.length}개 더 보기
+              </button>
+            </li>
+          )}
+        </ul>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <select className="input min-h-10 w-auto shrink-0 text-xs" value={kind} onChange={(e) => setKind(e.target.value as MemoryKind)} aria-label="종류">
+          {(Object.keys(KIND_LABEL) as MemoryKind[]).map((k) => (
+            <option key={k} value={k}>
+              {KIND_LABEL[k]}
+            </option>
+          ))}
+        </select>
+        <input className="input min-h-10 w-24 min-w-0 flex-1 text-xs sm:flex-none" value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="주제" aria-label="주제" />
+        <input className="input order-first min-h-10 min-w-0 basis-full text-xs sm:order-none sm:basis-0 sm:flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder="예: 금액은 항상 원 단위 정수로 다룬다" aria-label="기억할 내용" />
+        <button
+          className="btn min-h-10 text-xs"
+          disabled={busy !== null || !text.trim()}
+          onClick={() =>
+            void call("mem-new", "/pm/memory", { kind, topic, text }).then((ok) => {
+              if (ok) {
+                setText("");
+                setTopic("");
+              }
+            })
+          }
+        >
+          {busy === "mem-new" ? "올리는 중…" : "제안"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MemoryRow({ m, conflict, note, children }: { m: MemoryEntry; conflict: boolean; note?: string; children: React.ReactNode }) {
+  return (
+    <li className={`rounded border px-2 py-1.5 ${conflict ? "border-warn/60 bg-warn/5" : "border-border bg-background"}`}>
+      <div className="text-[13px]">
+        <span className="mr-1 text-[11px] text-muted">{KIND_LABEL[m.kind]}</span>
+        {m.topic && <span className="text-muted">{m.topic}: </span>}
+        {m.text}
+      </div>
+      <div className="mt-0.5 text-[11px] text-muted">
+        {note ?? `제안 ${m.proposedBy}${m.source ? ` · ${m.source}` : ""}`}
+        {conflict && <span className="ml-1 text-warn">같은 주제에 다른 내용이 있습니다. 하나를 확정하면 나머지는 거절됩니다.</span>}
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">{children}</div>
+    </li>
   );
 }

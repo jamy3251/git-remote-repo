@@ -22,6 +22,7 @@ import {
   writeDecision,
   writePlan,
 } from "./pm.js";
+import { PM_AUTHOR, conflicts, memoryContext, proposeMemory, readMemory } from "./memory.js";
 
 /** What only this PC keeps about a project's PM: proposals not yet acted on, decisions in flight. */
 interface RootState {
@@ -47,6 +48,8 @@ export interface PmDeps {
   /** State changed: broadcast to clients. */
   changed: (root: string) => void;
   log: (level: "info" | "action" | "warn" | "error", text: string) => void;
+  /** Who this runner acts as in a project (git user.name). */
+  me?: (root: string) => string;
   now?: () => number;
 }
 
@@ -116,6 +119,7 @@ export class PmManager {
 
   project(root: string): PmProject {
     const s = this.root(root);
+    const memory = readMemory(root);
     return {
       root,
       name: path.basename(root),
@@ -127,6 +131,9 @@ export class PmManager {
       reviewing: this.reviewing.has(root),
       lastReviewAt: s.lastReviewAt,
       error: s.error,
+      memory,
+      memoryConflicts: [...conflicts(memory).values()].flat(),
+      me: this.deps.me?.(root) ?? "나",
     };
   }
 
@@ -158,6 +165,7 @@ export class PmManager {
         running: this.deps.running(root),
         openProposals: s.proposals.filter((p) => p.status === "open"),
         pendingDecisions: s.decisions.filter((d) => d.status === "consulting" || d.status === "ready"),
+        memory: memoryContext(readMemory(root), this.now()),
       });
       const text = await this.deps.brain.complete(PM_SYSTEM, [{ role: "user", content: prompt }]);
       const r = text ? parseReview(text) : null;
@@ -182,6 +190,15 @@ export class PmManager {
         told.push(`정할 것: ${r.decision.question}`);
       }
       if (r.askUser) told.push(`질문: ${r.askUser}`);
+      const before = new Set(readMemory(root).map((m) => m.id));
+      for (const m of r.memory) {
+        try {
+          const e = proposeMemory(root, { ...m, source: entry ? `세션 ${entry.name}` : "PM 검토" }, PM_AUTHOR, this.now());
+          if (!before.has(e.id)) told.push(`기억 제안: ${e.text}`);
+        } catch {
+          /* empty or unreadable: skip */
+        }
+      }
       this.deps.log("info", `PM 검토(${path.basename(root)}): ${r.note ?? ""}${r.next ? ` · 제안 ${r.next.name}` : ""}${r.decision ? ` · 결정 필요` : ""}`);
       if (told.length) this.deps.notify(root, told.join("\n"));
     } catch (e) {
@@ -305,6 +322,12 @@ export class PmManager {
     d.file = writeDecision(root, d, text, by, this.now());
     d.chosen = text;
     d.status = "decided";
+    // A decision is something every later session should know; the team confirms it as memory.
+    try {
+      proposeMemory(root, { kind: "decision", topic: d.question.slice(0, 60), text: `${d.question} → ${text}`, source: d.file ?? null }, PM_AUTHOR, this.now());
+    } catch {
+      /* the record is written either way */
+    }
     this.deps.log("action", `결정(${path.basename(root)}): ${d.question} → ${text}`);
     this.save(root);
     void this.review(root, null);

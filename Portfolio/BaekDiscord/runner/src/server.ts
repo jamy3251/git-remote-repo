@@ -38,6 +38,13 @@ import { sessionUsage } from "./usage.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
+import { buildCatchup } from "./catchup.js";
+import { CrewManager } from "./crewmanager.js";
+import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
+import { WRITE_ROLES, buildRoster } from "./crew.js";
+import { LOCAL_CANDIDATES, probeLocal, runLocal } from "./localmodel.js";
+import { memoryContext } from "./memory.js";
+import { confirmMemory, memoryBlock, proposeMemory, readMemory, rejectMemory } from "./memory.js";
 import { HANDOFF_DIR, authorOf, compactHandoffs, buildHandoff, contextBlock, conversationContext, extractHandoff, findHandoffRoot, initHandoffs, listHandoffs, ownRecord, recordName, relFolder, relevantHandoffs, resolveOpen, stripHandoffBlock, wrapPrompt, writeHandoff } from "./handoff.js";
 
 export const RUNNER_VERSION = "0.2.0";
@@ -136,6 +143,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       /* no folder yet */
     }
   }
+  const whereBook = new WhereBook(path.join(dataDir, "where.json"));
   const sessions = new SessionManager({
     hooks: cfg.hooks
       ? {
@@ -154,9 +162,16 @@ export function createRunnerServer(cfg: RunnerConfig) {
     },
     // A project with handoff records: earlier records go in front of the instruction, and the AI is asked for a new one.
     wrapPrompt: (info, prompt, req) => {
-      if (req.handoff === false || info.tags.includes("review")) return prompt;
-      const root = findHandoffRoot(info.cwd, cfg.cwdRoot);
-      return root ? wrapPrompt(prompt, relevantHandoffs(resolveOpen(listHandoffs(root)), relFolder(root, info.cwd))) : prompt;
+      if (info.tags.includes("review")) return prompt;
+      // Started where the code is not (a workspace folder, above a monorepo package): say where it is.
+      const place = placeBlock(placeOf({ work: info.cwd }, whereBook));
+      const root = req.handoff === false ? null : findHandoffRoot(info.cwd, cfg.cwdRoot);
+      const wrapped = root ? wrapPrompt(prompt, relevantHandoffs(resolveOpen(listHandoffs(root)), relFolder(root, info.cwd))) : prompt;
+      // Confirmed team memory of the project goes first: what every session should keep to.
+      const pmr = findPmRoot(info.cwd, cfg.cwdRoot);
+      const mem = pmr ? memoryBlock(readMemory(pmr)) : "";
+      const front = [mem, place].filter(Boolean).join("\n");
+      return front ? `${front}\n${wrapped}` : wrapped;
     },
   });
   const brain = createBrain({
@@ -186,7 +201,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     linkUrl: null,
   };
   let lastNotifyErrorAt = 0;
-  const notifier = new Notifier(buildChannels(notifyCfg), notifyCfg.events, (channel, message) => {
+  const hookOpts = { onGiveUp: (delivery: string, error: string) => supervisor.log("error", null, "system", `웹훅 전달 포기(${delivery.slice(0, 8)}): ${error}`) };
+  const notifier = new Notifier(buildChannels(notifyCfg, fetch, hookOpts), notifyCfg.events, (channel, message) => {
     // One line a minute at most: a dead channel would otherwise fill the event log.
     if (Date.now() - lastNotifyErrorAt < 60_000) return;
     lastNotifyErrorAt = Date.now();
@@ -196,7 +212,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     enabled: cfg.supervisor.enabled,
     defaultPolicy: cfg.supervisor.defaultPolicy,
     intervalMs: cfg.supervisor.intervalMs,
-    notify: notifier.wants("wait") ? async (text) => void (await notifier.send(text)) : null,
+    notify: notifier.wants("wait") ? async (text) => void (await notifier.send(text, "wait")) : null,
     decisions,
     runnerVersion: RUNNER_VERSION,
     hooksEnabled: cfg.hooks,
@@ -204,11 +220,35 @@ export function createRunnerServer(cfg: RunnerConfig) {
     // A project with a PM: the supervisor answers its sessions within the direction a person wrote.
     briefFor: (cwd) => {
       const root = findPmRoot(cwd, cfg.cwdRoot);
-      return root ? readBrief(root) : null;
+      if (!root) return null;
+      const mem = memoryBlock(readMemory(root));
+      return mem ? `${readBrief(root)}\n\n${mem}` : readBrief(root);
     },
   });
   const chat = new ControlChat(brain, sessions, supervisor, {
     cwdRoot: cfg.cwdRoot,
+    crew: {
+      status: () => {
+        const roots = crew.knownRoots();
+        return roots.length ? roots.map((r) => crew.summary(r)).join("\n\n") : "작업판이 있는 프로젝트가 없습니다. crew_plan으로 목표를 나누세요";
+      },
+      plan: (root, goal) => {
+        const r = crewRoot(root);
+        if (!goal.trim()) return "목표가 필요합니다";
+        void crew.plan(r, goal).catch((e) => supervisor.log("error", null, "system", `작업반 나누기: ${(e as Error).message}`));
+        return `목표를 나누는 중: ${path.basename(r)} (1분쯤, 끝나면 작업반 카드에 보임)`;
+      },
+      start: (root, taskId) => {
+        const r = crewRoot(root);
+        const packet = crew.start(r, taskId, "관제 대화");
+        return packet ? "웹 LLM 작업이라 관제 화면 작업반 카드에서 꾸러미를 복사해 붙여 넣어야 합니다" : `시작함\n${crew.summary(r)}`;
+      },
+      startReady: (root) => {
+        const r = crewRoot(root);
+        const out = crew.startReady(r);
+        return `${out.started}개 시작${out.packets.length ? `(웹 LLM 붙여넣기 ${out.packets.length}개는 작업반 카드에서)` : ""}\n${crew.summary(r)}`;
+      },
+    },
     pm: {
       status: () => {
         const projects = pmProjects(null);
@@ -225,6 +265,16 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const r = pmRoot(root);
         const d = pm.decide(r, decisionId, chosen, authorOf(r));
         return `결정 기록: ${d.question} → ${d.chosen} (${d.file}). PM이 반영해 다시 계획합니다`;
+      },
+      remember: (root, text, kind, topic) => {
+        const r = pmRoot(root);
+        const e = proposeMemory(r, { text, kind, topic, source: "관제 대화" }, authorOf(r));
+        return `기억 제안 ${e.id}: ${e.text}. 다른 사람이 확인해야 확정됩니다`;
+      },
+      confirmMemory: (root, id) => {
+        const r = pmRoot(root);
+        const e = confirmMemory(r, id, authorOf(r));
+        return `기억 확정: ${e.text}`;
       },
       ask: (root, question) => {
         const r = pmRoot(root);
@@ -296,7 +346,67 @@ export function createRunnerServer(cfg: RunnerConfig) {
     notify: (root, text) => void notifier.emit("pm", `[DevHub PM] ${path.basename(root)}\n${text}`),
     changed: () => {},
     log: (level, text) => supervisor.log(level, null, "supervisor", text),
+    me: (root) => authorOf(root),
   });
+  // ---- crew: several kinds of AI sharing one project's work ----
+  let localModel: { endpoint: string; model: string } | null = null;
+  const probeLocalModel = async () => {
+    const want = process.env.CREW_LOCAL_URL?.trim();
+    localModel = await probeLocal(want ? [want] : LOCAL_CANDIDATES, process.env.CREW_LOCAL_MODEL?.trim() || null).catch(() => null);
+  };
+  void probeLocalModel();
+  const roster = () => buildRoster({ claude: binaryAvailable("claude"), codex: binaryAvailable("codex"), local: localModel });
+  const crew = new CrewManager({
+    brain,
+    file: path.join(dataDir, "crew.json"),
+    roster,
+    context: (root) => {
+      const pmr = findPmRoot(root, cfg.cwdRoot);
+      let files = "";
+      try {
+        files = fs
+          .readdirSync(root, { withFileTypes: true })
+          .filter((d) => !/^(node_modules|\.git|dist|build|\.next)$/.test(d.name))
+          .slice(0, 60)
+          .map((d) => (d.isDirectory() ? `${d.name}/` : d.name))
+          .join(", ");
+      } catch {
+        /* unreadable: plan without it */
+      }
+      return { brief: pmr ? readBrief(pmr) : "", memory: pmr ? memoryContext(readMemory(pmr)) : "", files };
+    },
+    startCli: (root, task, member, prompt) => {
+      // Work that changes nothing runs read-only, whoever takes it: safer, and it can run beside a writer.
+      const readOnly = !WRITE_ROLES.has(task.role);
+      const preset =
+        member.preset === "claude-print" ? (readOnly ? (member.model ? "claude-read" : "claude-review") : "claude-print") : member.preset === "codex-exec" ? (readOnly ? "codex-review" : "codex-write") : (member.preset ?? "claude-print");
+      const r = startSession(
+        { preset, model: member.model ?? undefined, cwd: root, prompt, name: `작업반 · ${task.title}`.slice(0, 60), goal: task.done || task.title, policy: "auto", tags: ["crew", `crew:${task.id}`], queue: true, handoff: false, allowCommands: task.allow ?? [] },
+        "human",
+        "작업반",
+      );
+      if ("overlaps" in r) throw new RunnerError("folder_busy", `${overlapMessage(r.overlaps)}. 그 작업이 끝난 뒤 시작하세요`);
+      if ("session" in r) {
+        broadcast({ type: "created", session: r.session });
+        return { sessionId: r.session.id };
+      }
+      return { queued: r.queued.id };
+    },
+    runLocal: (member, system, prompt) => {
+      if (!member.endpoint || !member.model) throw new RunnerError("cli_missing", "로컬 모델이 없습니다");
+      return runLocal(member.endpoint, member.model, system, prompt);
+    },
+    notify: (root, text) => void notifier.emit("crew", `[DevHub 작업반] ${path.basename(root)}\n${text}`),
+    changed: () => {},
+    log: (level, text) => supervisor.log(level, null, "supervisor", text),
+  });
+  /** The project folder a crew request means: the PM root when there is one, else the folder itself. */
+  function crewRoot(input: unknown): string {
+    if (typeof input !== "string" || !input.trim()) throw new RunnerError("bad_request", "root(프로젝트 폴더)가 필요합니다");
+    const dir = sessions.resolveCwd(input);
+    return findPmRoot(dir, cfg.cwdRoot) ?? dir;
+  }
+
   /** Projects with a PM the runner knows of: from sessions, the work log, or a cwd asked about. */
   function pmProjects(cwdInput: string | null) {
     const folders = cwdInput ? [sessions.resolveCwd(cwdInput)] : [...sessions.list().map((s) => s.cwd), ...worklog.list(300).map((e) => e.worktree?.original ?? e.cwd)];
@@ -327,6 +437,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     for (const x of p.proposals.filter((x) => x.status === "open")) lines.push(`제안 ${x.id}: ${x.name} — ${x.goal}${x.allow?.length ? ` (허용 명령: ${x.allow.join(", ")})` : ""}`);
     for (const d of p.decisions.filter((d) => d.status === "ready" || d.status === "consulting"))
       lines.push(`정할 것 ${d.id}${d.status === "consulting" ? "(두 AI 답 기다리는 중)" : ""}: ${d.question}${d.options.length ? ` · 선택지: ${d.options.map((o, i) => `${i + 1}) ${o}${d.recommended === i ? " [PM 추천]" : ""}`).join(" ")}` : ""}`);
+    for (const m of p.memory.filter((m) => m.state === "proposed")) lines.push(`기억 제안 ${m.id}(${m.proposedBy}): ${m.topic ? `${m.topic}: ` : ""}${m.text}${p.memoryConflicts.includes(m.id) ? " [같은 주제에 다른 내용 있음]" : ""}`);
+    const confirmed = p.memory.filter((m) => m.state === "confirmed").length;
+    if (confirmed) lines.push(`확정된 팀 기억 ${confirmed}개`);
     if (p.reviewing) lines.push("PM이 지금 검토 중");
     return lines.join("\n");
   }
@@ -383,6 +496,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if ("overlaps" in r) return { result: "busy", reason: overlapMessage(r.overlaps) };
         if ("queued" in r) return { result: "full" };
         broadcast({ type: "created", session: r.session });
+        const crewTag = r.session.tags.find((t) => t.startsWith("crew:"));
+        if (crewTag) crew.sessionStarted(r.session.cwd, crewTag.slice("crew:".length), r.session.id);
         return { result: "started" };
       } catch (e) {
         supervisor.log("error", null, "system", `대기열 작업을 시작하지 못해 뺐습니다: ${(e as Error).message}`);
@@ -509,6 +624,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
     };
     entry.summary = heuristicSummary(entry);
     entry.author = authorOf(worktrees.get(id)?.original ?? s.cwd);
+    const wtOf = worktrees.get(id);
+    entry.place = placeOf({ work: s.cwd, original: wtOf?.original ?? null, repoRoot: git?.repoRoot ?? null, files: entry.git?.files ?? null }, whereBook);
+    // Remember where sessions started here really changed things: the next one is told.
+    const landed = !wtOf && git && entry.git?.files.length ? commonFolder(git.repoRoot, entry.git.files.filter((f) => !/(^|\/)\.devhub\//.test(f))) : null;
+    if (landed) whereBook.learn(s.cwd, landed);
     // Claude writes its transcript as it goes; the last lines may land just after the process exits.
     entry.usage = sessionUsage(s.claudeSessionId);
     const wt = worktrees.get(id);
@@ -547,7 +667,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
     worklog.add(entry);
     broadcast({ type: "worklog_entry", entry });
-    const pmRootOf = findPmRoot(entry.worktree?.original ?? entry.cwd, cfg.cwdRoot);
+    // A crew task reports to its board; the board, not a PM review, decides what comes next.
+    const crewTask = s.tags.includes("crew") && crew.sessionEnded(entry);
+    const pmRootOf = crewTask ? null : findPmRoot(entry.worktree?.original ?? entry.cwd, cfg.cwdRoot);
     if (pmRootOf) void pm.review(pmRootOf, entry);
     void notifier.emit("done", formatFinished(entry, s.mode === "pipe" ? resultText(entry.tail) : null));
     const auto = sessions.crossReviewOf(id);
@@ -719,13 +841,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
   /** Status of the running sessions to the messenger. Returns null when nothing runs. */
   const sendDigest = async (): Promise<SendResult[] | null> => {
     const text = formatDigest(sessions.list(), Date.now());
-    return text ? notifier.send(text) : null;
+    return text ? notifier.send(text, "digest") : null;
   };
   const digestTimer = notifier.wants("digest") && notifyCfg.digestMin > 0 ? setInterval(() => void sendDigest(), notifyCfg.digestMin * 60_000) : null;
   digestTimer?.unref?.();
   const sendBriefing = async (): Promise<SendResult[] | null> => {
     const text = briefingText(handoffProjects(null));
-    return text ? notifier.send(text) : null;
+    return text ? notifier.send(text, "briefing") : null;
   };
   let briefingTimer: NodeJS.Timeout | null = null;
   const scheduleBriefing = () => {
@@ -819,14 +941,20 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (signal.event === "SessionStart") {
         try {
           const s = sessions.get(sid);
-          const root = s && sessions.handoffOf(sid) && !s.tags.includes("review") ? findHandoffRoot(s.cwd, cfg.cwdRoot) : null;
+          const wanted = !!s && sessions.handoffOf(sid) && !s.tags.includes("review");
+          const root = wanted ? findHandoffRoot(s.cwd, cfg.cwdRoot) : null;
+          // Confirmed team memory of a project with a PM, with or without handoff records.
+          const pmr = wanted ? findPmRoot(s.cwd, cfg.cwdRoot) : null;
+          const mem = [pmr ? memoryBlock(readMemory(pmr)) : "", s && wanted ? placeBlock(placeOf({ work: s.cwd, original: worktrees.get(sid)?.original ?? null }, whereBook)) : ""].filter(Boolean).join("\n");
           if (s && root) {
             const author = authorOf(s.cwd);
             const folder = relFolder(root, s.cwd);
             const git = await gitSummary(s.cwd).catch(() => null);
             const file = path.join(root, HANDOFF_DIR, `${recordName(s.createdAt, author, sid)}.md`);
-            return json(200, { ok: true, context: conversationContext(relevantHandoffs(resolveOpen(listHandoffs(root)), folder), { file, author, folder, branch: git?.branch ?? null, agent: s.preset }) });
+            const context = conversationContext(relevantHandoffs(resolveOpen(listHandoffs(root)), folder), { file, author, folder, branch: git?.branch ?? null, agent: s.preset });
+            return json(200, { ok: true, context: mem ? `${mem}\n${context}` : context });
           }
+          if (mem) return json(200, { ok: true, context: mem });
         } catch {
           /* no context: the session starts as it would without records */
         }
@@ -866,11 +994,83 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if ((route === "/notify/test" || route === "/notify/digest") && req.method === "POST") {
         if (!notifier.enabled) return fail("bad_request", "알림 채널이 없습니다. NOTIFY_TELEGRAM_TOKEN, NOTIFY_KAKAO_REST_KEY, SUPERVISOR_NOTIFY_WEBHOOK 중 하나를 설정하고 러너를 다시 시작하세요.");
         if (!aiLimiter.allow(client)) return fail("rate_limited", "notify rate limit");
-        if (route === "/notify/test") return json(200, { results: await notifier.send("[DevHub] 알림 시험입니다. 이 메시지가 보이면 연결된 것입니다.") });
+        if (route === "/notify/test") return json(200, { results: await notifier.send("[DevHub] 알림 시험입니다. 이 메시지가 보이면 연결된 것입니다.", "test") });
         const results = await sendDigest();
         return json(200, { results: results ?? [], sent: results !== null });
       }
       if (route === "/handoffs" && req.method === "GET") return json(200, { projects: handoffProjects(url.searchParams.get("cwd")) });
+      if (route === "/where" && req.method === "GET") {
+        const cwd = url.searchParams.get("cwd");
+        if (!cwd) return fail("bad_request", "cwd required");
+        return json(200, { place: placeOf({ work: sessions.resolveCwd(cwd) }, whereBook) });
+      }
+      if (route === "/where" && req.method === "PUT") {
+        const body = (await readJson(req, 8000)) as { cwd?: string; code?: string | null; memo?: string };
+        if (typeof body.cwd !== "string" || !body.cwd.trim()) return fail("bad_request", "cwd required");
+        const work = sessions.resolveCwd(body.cwd);
+        const code = typeof body.code === "string" && body.code.trim() ? sessions.resolveCwd(body.code) : null;
+        whereBook.setMemo(work, { code, memo: typeof body.memo === "string" ? body.memo : "" }, authorOf(work));
+        supervisor.log("action", null, "human", `코드 위치 메모: ${work}${code ? ` → ${code}` : ""}`);
+        return json(200, { place: placeOf({ work }, whereBook) });
+      }
+      if (route === "/crew" && req.method === "GET") {
+        if (url.searchParams.get("probe") === "1") await probeLocalModel();
+        const cwd = url.searchParams.get("cwd");
+        const roots = cwd ? [crewRoot(cwd)] : crew.knownRoots();
+        return json(200, { boards: roots.map((r) => crew.view(r)).filter(Boolean), members: crew.roster() });
+      }
+      if (route === "/crew/plan" && req.method === "POST") {
+        const body = (await readJson(req, 8000)) as { root?: string; goal?: string };
+        const root = crewRoot(body.root);
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "crew plan rate limit");
+        if (!body.goal?.trim()) return fail("bad_request", "goal required");
+        if (crew.view(root)?.planning) return fail("busy", "이미 나누는 중입니다");
+        void crew.plan(root, body.goal).catch((e) => supervisor.log("error", null, "system", `작업반 나누기: ${(e as Error).message}`));
+        return json(202, { board: crew.view(root) });
+      }
+      if (route === "/crew/start-ready" && req.method === "POST") {
+        const body = (await readJson(req, 4000)) as { root?: string };
+        const root = crewRoot(body.root);
+        const r = crew.startReady(root);
+        return json(200, { ...r, board: crew.view(root) });
+      }
+      const crewRoute = route.match(/^\/crew\/tasks\/([A-Za-z0-9_-]{1,40})\/(start|assign|skip|retry|paste|note|claim|finish|candidates|packet)$/);
+      if (crewRoute && req.method === "POST") {
+        const [, taskId, action] = crewRoute;
+        const body = (await readJson(req, 64_000)) as { root?: string; member?: string; text?: string; who?: string; ok?: boolean };
+        const root = crewRoot(body.root);
+        const who = typeof body.who === "string" && body.who.trim() ? body.who : "사람";
+        let packet = null;
+        if (action === "candidates") return json(200, { candidates: crew.candidates(root, taskId) });
+        if (action === "packet") return json(200, { packet: crew.packet(root, taskId) });
+        if (action === "start") packet = crew.start(root, taskId, who);
+        else if (action === "assign") crew.reassign(root, taskId, String(body.member ?? ""));
+        else if (action === "skip") crew.skip(root, taskId);
+        else if (action === "retry") crew.retry(root, taskId);
+        else if (action === "paste") crew.paste(root, taskId, String(body.text ?? ""), who);
+        else if (action === "note") crew.note(root, taskId, who, String(body.text ?? ""));
+        else if (action === "claim") crew.claim(root, taskId, who);
+        else if (action === "finish") crew.finish(root, taskId, who, body.ok !== false, String(body.text ?? ""));
+        return json(200, { board: crew.view(root), packet });
+      }
+      if (route === "/catchup" && req.method === "GET") {
+        const now = Date.now();
+        const since = Number(url.searchParams.get("since"));
+        // At most two weeks back: older than that is a fresh start, not a catch-up.
+        const from = Number.isFinite(since) && since > 0 ? Math.max(since, now - 14 * 24 * 60 * 60_000) : now - 24 * 60 * 60_000;
+        const projects = pmProjects(null);
+        return json(200, {
+          catchup: buildCatchup({
+            since: from,
+            now,
+            me: (root) => authorOf(root),
+            worklog: worklog.list(500),
+            handoffs: handoffProjects(null),
+            memory: projects.map((p) => ({ root: p.root, entries: p.memory })),
+            waiting: sessions.list().filter((x) => x.status === "running" && x.state === "waiting_input").length,
+          }),
+        });
+      }
       if (route === "/pm" && req.method === "GET") return json(200, { projects: pmProjects(url.searchParams.get("cwd")) });
       if (route === "/pm/init" && req.method === "POST") {
         const body = (await readJson(req, 4000)) as { cwd?: string };
@@ -899,6 +1099,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const body = (await readJson(req, 8000)) as { root?: string; question?: string; why?: string; decisionId?: string };
         const root = pmRoot(body.root);
         pm.ask(root, { question: body.question, why: body.why, decisionId: body.decisionId });
+        return json(200, { project: pm.project(root) });
+      }
+      if (route === "/pm/memory" && req.method === "POST") {
+        const body = (await readJson(req, 8000)) as { root?: string; kind?: string; topic?: string; text?: string; source?: string };
+        const root = pmRoot(body.root);
+        const e = proposeMemory(root, body, authorOf(root));
+        supervisor.log("action", null, "human", `기억 제안(${path.basename(root)}): ${e.text}`);
+        return json(200, { project: pm.project(root) });
+      }
+      const memRoute = route.match(/^\/pm\/memory\/([A-Za-z0-9_-]{1,40})\/(confirm|reject)$/);
+      if (memRoute && req.method === "POST") {
+        const [, itemId, action] = memRoute;
+        const body = (await readJson(req, 4000)) as { root?: string };
+        const root = pmRoot(body.root);
+        const by = authorOf(root);
+        const e = action === "confirm" ? confirmMemory(root, itemId, by) : rejectMemory(root, itemId, by);
+        supervisor.log("action", null, "human", `기억 ${action === "confirm" ? "확정" : "거절"}(${path.basename(root)}): ${e.text}`);
         return json(200, { project: pm.project(root) });
       }
       const pmRoute = route.match(/^\/pm\/(proposals|decisions)\/([A-Za-z0-9_-]{1,64})\/(start|dismiss|decide)$/);

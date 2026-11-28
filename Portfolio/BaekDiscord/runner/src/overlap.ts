@@ -26,7 +26,7 @@ function contains(parent: string, child: string): boolean {
 
 /** Sessions that only read (cross-verification) never collide with a writer. */
 export function isReadOnlySession(s: Pick<SessionInfo, "preset" | "tags">): boolean {
-  return s.preset === "claude-review" || s.preset === "codex-review" || s.tags.includes("review");
+  return s.preset === "claude-review" || s.preset === "claude-read" || s.preset === "codex-review" || s.tags.includes("review");
 }
 
 export function findOverlaps(target: string, sessions: SessionInfo[], cwdRoot: string): FolderOverlap[] {

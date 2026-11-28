@@ -96,3 +96,16 @@
 - **열린 제안을 팀과 공유:** 지금은 러너에만 있다. `.devhub/plan.md`에 "제안됨" 표시를 넣을지. **Priority:** P3.
 - 완료(2026-11-28) **PM 제안 작업의 테스트 실행:** 제안에 필요한 명령을 붙이고 시작할 때 그 세션에만 `--allowedTools`로 허용(실물 확인: 테스트 7개 실행). 관제 대화에서 PM 상태 보기·시작·결정(pm_status 등).
 - **PM 비용 표시:** 검토·정리 호출의 토큰은 판단 엔진 집계에만 섞여 있다. 프로젝트별로 따로. **Priority:** P3.
+
+## CaCaoTalk에서 가져온 협업 (2026-11-29)
+- 완료(2026-11-29): 팀 기억(다른 사람이 확정해야 AI에게 전함, 같은 주제 충돌, 90일 다시 보기), 자리 비운 동안 한 줄, CaCaoTalk과 같은 방식의 서명 웹훅. 실물 확인: Claude 세션이 확정된 기억을 그대로 받음, 별도 수신기가 서명 검증 통과.
+- **CaCaoTalk 방에 카드로 보내기:** CaCaoTalk T18(기록 입구: 방 관리자 기기가 만든 입구 키, 서명한 카드를 방에 암호화해 넣음)이 생기면 서명 웹훅을 연결. CaCaoTalk 쪽 작업. **Priority:** P2.
+- **인계 묶음 받는 사람:** CaCaoTalk의 인계 묶음처럼 인계 기록에 받을 사람을 지정하고 그 사람에게 알림. **Priority:** P3.
+
+## 작업반 후속 (2026-11-29)
+- 완료(2026-11-29): 참여자 명부·역할/비용/실적 배정·다른 회사 검토 자동 추가·작업판·웹 LLM 꾸러미·로컬 모델·MCP 서버(stdio). 실물: Haiku·Codex·Claude 검토가 실제로 나눠 끝냄, 실제 Claude Code가 MCP로 작업판을 읽음.
+- **Codex 비용 집계:** `~/.codex/sessions`의 토큰 기록을 읽어 작업판·작업 내역에 넣기. 지금은 추정치만. **Priority:** P2.
+- **원격 MCP(HTTP)로 웹 LLM 참여:** ChatGPT 개발자 모드·claude.ai 커넥터는 HTTPS와 인증(OAuth)이 필요. 터널 위에 Streamable HTTP MCP와 토큰 인증. **Priority:** P2.
+- **A2A 에이전트 카드:** 참여자 명부를 `/.well-known/agent-card.json`(A2A v1.0)으로 내보내 다른 에이전트 시스템이 DevHub를 찾게. **Priority:** P3.
+- **작업반 세션에 MCP 붙이기:** DevHub가 띄우는 Claude 세션에 `--mcp-config`로 devhub MCP를 붙여, 일하는 중에도 메모를 남기게. **Priority:** P3.
+- **로컬 모델 실물 확인:** Ollama 설치 후 요약·분류 작업. **Priority:** P3.

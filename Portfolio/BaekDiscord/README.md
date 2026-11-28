@@ -84,8 +84,9 @@ docs/     설계 문서
 - **안전 규칙**: CLI 시작 질문(폴더 신뢰, Codex의 "지금 업데이트"처럼 기본 선택이 위험한 것)에는 Enter를 보내지 않고 사람에게 올립니다. 삭제·force push·배포·비밀값·시스템 변경이 출력에 보이면 정책과 무관하게 항상 사람 확인으로 올립니다. 자율 모드가 스스로 보내는 입력은 `y`/`n`/번호/Enter 같은 단순 응답뿐이며 신뢰도 0.7 이상일 때만입니다. Claude Code가 hook으로 권한을 물을 때는 **허용 목록**에 있는 요청만 스스로 승인합니다: 읽기 전용 도구, 세션 폴더 안의 편집, 프로젝트가 커밋한 `.claude/settings.json`의 `permissions.allow`(Claude Code와 같은 규칙 형식, `deny`가 이김). 연결 기호(`&&`, `|`, `;`, 리디렉션)가 든 명령은 목록에 있어도 사람에게 올립니다. 승인은 한 번만(`1`)이고 "다시 묻지 않기"는 고르지 않습니다. 목록에 없는 요청에는 "승인하고 허용 목록에 추가" 버튼이 붙습니다. 누르면 그 요청만 덮는 가장 좁은 규칙(정확한 명령, 그 파일, 그 도메인)을 저장소의 `.claude/settings.json`에 넣고 이번 요청을 승인합니다. 커밋하면 팀이 같은 목록을 씁니다.
 - **판단 엔진** (`SUPERVISOR_BRAIN`): `api`(Anthropic API, `ANTHROPIC_API_KEY`) → `claude-cli`(설치된 Claude Code의 `claude -p`, 키 불필요) → `heuristic`(규칙만). 기본 `auto`는 이 순서로 고릅니다.
 - **인계 기록**: 세션이 끝나면 한 일, 결정과 이유, 실패한 시도, 남은 일을 프로젝트 안(`.devhub/handoffs`)에 남기고, 그 프로젝트의 다음 세션이 먼저 읽습니다. git으로 공유되어 팀원의 AI가 앞사람의 일을 이어받습니다. 자리를 비운 사람이 남긴 일을 모아 이어받을 수도 있습니다. [docs/handoff.md](docs/handoff.md)
-- **PM AI**: 프로젝트마다 방향 문서(`.devhub/brief.md`)를 두면, 세션이 끝날 때마다 PM이 계획(`.devhub/plan.md`)을 고치고 다음 작업을 제안합니다(한 번 눌러 시작). 작업 중인 AI의 질문은 방향 안에서 답하고, 큰 결정은 Claude와 Codex에게 각각 의견을 받아 정리한 뒤 사람이 고릅니다(`.devhub/decisions`). [docs/pm.md](docs/pm.md)
-- **여러 세션, 여러 사람**: 자리가 없을 때 대기열, 시간 제한과 비용 상한, git worktree로 격리된 작업 공간(끝나면 적용, 브랜치로 남기기 또는 버리기, 러너를 다시 켜도 대기열 유지), 프로젝트에 커밋하는 팀 템플릿, GitHub 이슈에서 작업 가져오기, 매일 팀 브리핑, 오래된 인계 기록 정리, Claude 세션별·사람별 토큰과 추정 비용. [docs/teamwork.md](docs/teamwork.md)
+- **작업반**: 목표 하나를 작업으로 나누고, 역할(코드·테스트·검토·조사·문서·요약)마다 할 수 있는 AI 중 가장 싼 쪽에 맡깁니다. Claude Code(강한 모델·Haiku), Codex, 로컬 모델(Ollama·LM Studio), 웹 LLM(붙여넣기), MCP 도구(Claude Desktop·Cursor·Gemini CLI)가 같은 작업판을 보고, 앞 작업의 결과가 다음 지시에 붙습니다. 위험한 코드는 다른 회사 AI가 검토하고, 실패는 쓴 쪽에게 고칠 점과 함께 돌아갑니다. "모두 강한 모델이면" 비용과 비교해 보여 줍니다. [docs/crew.md](docs/crew.md)
+- **PM AI**: 프로젝트마다 방향 문서(`.devhub/brief.md`)를 두면, 세션이 끝날 때마다 PM이 계획(`.devhub/plan.md`)을 고치고 다음 작업을 제안합니다(한 번 눌러 시작). 작업 중인 AI의 질문은 방향 안에서 답하고, 큰 결정은 Claude와 Codex에게 각각 의견을 받아 정리한 뒤 사람이 고릅니다(`.devhub/decisions`). 팀이 지킬 결정·규칙은 팀 기억(`.devhub/memory.md`)에 모이고, 제안한 사람이 아닌 다른 사람이 확정해야 모든 AI에게 전해집니다. [docs/pm.md](docs/pm.md)
+- **여러 세션, 여러 사람**: 자리가 없을 때 대기열, 시간 제한과 비용 상한, git worktree로 격리된 작업 공간(끝나면 적용, 브랜치로 남기기 또는 버리기, 러너를 다시 켜도 대기열 유지), 프로젝트에 커밋하는 팀 템플릿, GitHub 이슈에서 작업 가져오기, 매일 팀 브리핑, 시작한 폴더와 실제 코드 위치가 다를 때 알려 주고 메모로 기억하기, 돌아왔을 때 "자리 비운 동안" 한 줄, 오래된 인계 기록 정리, Claude 세션별·사람별 토큰과 추정 비용. [docs/teamwork.md](docs/teamwork.md)
 - **알림**: 세션 시작, 입력 대기, 완료, 교차검증 결과와 주기적인 진행 상황을 카카오톡(나에게 보내기), 텔레그램, 디스코드로 보냅니다(입력 대기는 세션당 60초 디바운스, 비밀값 마스킹). 설정은 [docs/notify.md](docs/notify.md), 확인은 `devhubctl notify test`.
 
 ### 토큰 최적화
@@ -152,6 +153,7 @@ Claude Code에서 이 러너를 쓰려면 `/devhub-runner` 스킬(`D:\Projects\.
 | `NOTIFY_KAKAO_REST_KEY` | – | 카카오톡 나에게 보내기. `devhubctl kakao login`으로 한 번 로그인 |
 | `NOTIFY_DIGEST_MIN` | 30 | 진행 상황 요약 간격(분). `0`이면 끔 |
 | `NOTIFY_EVENTS` | 전부 | 보낼 일: `start,wait,done,review,digest` 중 쉼표로 |
+| `NOTIFY_HOOK_URL`, `NOTIFY_HOOK_SECRET` | – | 서명한 JSON 웹훅(CaCaoTalk과 같은 서명 방식). [docs/notify.md](docs/notify.md) |
 | `SUPERVISOR_INTERVAL_MS` | 3000 | 관찰 주기 |
 
 ## 보안 모델

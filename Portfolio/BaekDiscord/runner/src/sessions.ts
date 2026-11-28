@@ -232,6 +232,10 @@ export class SessionManager extends EventEmitter {
     // Commands a person allowed for this session only (a one-off "프롬프트 1회" cannot run a shell otherwise).
     const allowed = info.agent === "claude" ? cleanAllowCommands(req.allowCommands) : [];
     if (allowed.length) spawnCommand = `${spawnCommand} --allowedTools ${allowed.map((c) => `"Bash(${c})"`).join(" ")}`;
+    // A model chosen for the work (a cheap one for summaries, a strong one for risky code).
+    const model = typeof req.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.model) ? req.model : null;
+    if (model && info.agent === "claude" && !/--model\b/.test(spawnCommand)) spawnCommand = `${spawnCommand} --model ${model}`;
+    else if (model && info.agent === "codex" && !/\s-m\s|--model\b/.test(spawnCommand)) spawnCommand = spawnCommand.replace(/^codex(\s+exec)?/, (m) => `${m} -m ${model}`);
     // A session id of our own, so its transcript (tokens, cost) can be found when it ends.
     const ownId = withClaudeSessionId(spawnCommand, info.agent);
     if (ownId) {

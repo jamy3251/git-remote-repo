@@ -7,6 +7,7 @@ import { policyLabel, policyOptions } from "./labels";
 import { FolderPicker, rememberFolder } from "./folder-picker";
 import { HandoffLine } from "./handoff-line";
 import { TaskSources } from "./task-sources";
+import { CodePlaceHint } from "./code-place";
 
 /** Pre-fill from elsewhere (work log "이 지시로 다시"); `nonce` makes a repeat of the same draft apply again. */
 export interface TaskDraft {
@@ -128,6 +129,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       {open && (
         <div className={`grid gap-3 px-3 py-3 ${collapsible ? "border-t border-border" : ""}`}>
           <FolderPicker runner={runner} value={cwd} onChange={setCwd} />
+          {(cwd.trim() || runner.info?.cwdRoot) && <CodePlaceHint runner={runner} cwd={cwd.trim() || runner.info?.cwdRoot || ""} onUseFolder={setCwd} />}
 
           <label>
             <span className="label">에이전트</span>

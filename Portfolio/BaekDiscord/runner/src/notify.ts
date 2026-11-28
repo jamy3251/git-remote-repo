@@ -6,17 +6,20 @@
  *   discord   SUPERVISOR_NOTIFY_WEBHOOK            Discord-compatible webhook
  *   telegram  NOTIFY_TELEGRAM_TOKEN + _CHAT_ID     bot message
  *   kakao     NOTIFY_KAKAO_REST_KEY                KakaoTalk "나에게 보내기"; tokens from `devhubctl kakao login`
+ *   hook      NOTIFY_HOOK_URL + NOTIFY_HOOK_SECRET  signed JSON webhook for another program (a team messenger
+ *                                                  bot, CaCaoTalk's inlet). Signed like CaCaoTalk's own webhooks.
  *
  * Text is masked with redactSecrets before it leaves the machine. A failing channel never blocks the
  * others or the runner: failures go to `onError`.
  */
 import fs from "node:fs";
 import path from "node:path";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { redactSecrets, registerExactSecret } from "./security.js";
-import type { SessionInfo, WorkLogEntry } from "./protocol.js";
+import type { HookDelivery, SessionInfo, WorkLogEntry } from "./protocol.js";
 
-export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing" | "pm";
-export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing", "pm"];
+export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing" | "pm" | "crew";
+export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing", "pm", "crew"];
 
 export interface NotifyConfig {
   webhook: string | null;
@@ -32,13 +35,17 @@ export interface NotifyConfig {
   linkUrl: string | null;
   /** Local time ("09:00") of the daily team briefing from handoff records; null turns it off. */
   briefingAt?: string | null;
+  /** Signed JSON webhook (another program); both or neither. */
+  hookUrl?: string | null;
+  hookSecret?: string | null;
 }
 
 type Fetch = typeof fetch;
 
 export interface NotifyChannel {
-  name: "discord" | "telegram" | "kakao";
-  send(text: string): Promise<void>;
+  name: "discord" | "telegram" | "kakao" | "hook";
+  /** `event` is what the message is about (start, done, pm, ...); channels that carry only text ignore it. */
+  send(text: string, event?: string): Promise<void>;
 }
 
 export interface SendResult {
@@ -141,11 +148,90 @@ export function kakaoChannel(opts: { restKey: string; clientSecret: string | nul
   };
 }
 
-export function buildChannels(cfg: NotifyConfig, f: Fetch = fetch): NotifyChannel[] {
+// ---- signed webhook ---------------------------------------------------------------------------
+
+/** Retries after a failed delivery: 1, 5 and 30 minutes (CaCaoTalk goes on to hours; a progress note goes stale sooner). */
+export const HOOK_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
+/** A receiver should refuse signatures older than this (replay). */
+export const HOOK_TOLERANCE_S = 300;
+export const HOOK_SECRET_MIN = 16;
+
+/**
+ * `X-DevHub-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`: the same scheme as
+ * CaCaoTalk's `X-CaCao-Signature`, so a receiver written for one checks the other.
+ */
+export function signHook(secret: string, body: string, t: number): string {
+  return `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
+}
+
+/** Check a signature header on a body (for receivers and tests). */
+export function verifyHook(secret: string, body: string, header: string | null | undefined, nowS = Math.floor(Date.now() / 1000)): boolean {
+  const m = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(header?.trim() ?? "");
+  if (!m) return false;
+  const t = Number(m[1]);
+  if (Math.abs(nowS - t) > HOOK_TOLERANCE_S) return false;
+  const want = Buffer.from(signHook(secret, body, t).split("v1=")[1], "hex");
+  const got = Buffer.from(m[2], "hex");
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+export interface HookOptions {
+  /** Schedules a retry; tests pass a fake. */
+  later?: (fn: () => void, ms: number) => void;
+  onGiveUp?: (delivery: string, error: string) => void;
+  now?: () => number;
+}
+
+export function hookChannel(url: string, secret: string, f: Fetch = fetch, opts: HookOptions = {}): NotifyChannel {
+  registerExactSecret(secret);
+  const later =
+    opts.later ??
+    ((fn, ms) => {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+    });
+  const now = opts.now ?? Date.now;
+  const post = async (d: HookDelivery): Promise<void> => {
+    const body = JSON.stringify(d);
+    const res = await f(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-devhub-event": d.event, "x-devhub-delivery": d.delivery, "x-devhub-signature": signHook(secret, body, Math.floor(now() / 1000)) },
+      body,
+    });
+    if (!res.ok) throw new Error(`hook ${res.status}`);
+  };
+  const retry = (d: HookDelivery, attempt: number) => {
+    if (attempt >= HOOK_RETRY_MS.length) return;
+    later(() => {
+      post(d).catch((e: Error) => {
+        if (attempt + 1 >= HOOK_RETRY_MS.length) opts.onGiveUp?.(d.delivery, e.message);
+        else retry(d, attempt + 1);
+      });
+    }, HOOK_RETRY_MS[attempt]);
+  };
+  return {
+    name: "hook",
+    async send(text, event = "message") {
+      const project = /^\[DevHub PM\] (.+)$/m.exec(text)?.[1]?.trim() ?? null;
+      const d: HookDelivery = { source: "devhub", event, delivery: randomUUID(), at: now(), text: clip(text, 4000), project };
+      try {
+        await post(d);
+      } catch (e) {
+        // The same delivery id goes again, so a receiver can drop a repeat it already handled.
+        retry(d, 0);
+        throw e;
+      }
+    },
+  };
+}
+
+export function buildChannels(cfg: NotifyConfig, f: Fetch = fetch, hookOpts: HookOptions = {}): NotifyChannel[] {
   const out: NotifyChannel[] = [];
   if (cfg.webhook) out.push(discordChannel(cfg.webhook, f));
   if (cfg.telegramToken && cfg.telegramChatId) out.push(telegramChannel(cfg.telegramToken, cfg.telegramChatId, f));
   if (cfg.kakaoRestKey) out.push(kakaoChannel({ restKey: cfg.kakaoRestKey, clientSecret: cfg.kakaoClientSecret, tokenFile: cfg.kakaoTokenFile, linkUrl: cfg.linkUrl }, f));
+  // Without a secret a receiver cannot tell DevHub from anyone else: no secret, no hook.
+  if (cfg.hookUrl && cfg.hookSecret && cfg.hookSecret.length >= HOOK_SECRET_MIN) out.push(hookChannel(cfg.hookUrl, cfg.hookSecret, f, hookOpts));
   return out;
 }
 
@@ -169,12 +255,12 @@ export class Notifier {
   }
 
   /** Send to every channel. Never throws: each channel reports its own result. */
-  async send(text: string): Promise<SendResult[]> {
+  async send(text: string, event = "message"): Promise<SendResult[]> {
     const masked = redactSecrets(text);
     return Promise.all(
       this.channels.map(async (c): Promise<SendResult> => {
         try {
-          await c.send(masked);
+          await c.send(masked, event);
           return { channel: c.name, ok: true };
         } catch (e) {
           const error = redactSecrets((e as Error).message).slice(0, 160);
@@ -187,7 +273,7 @@ export class Notifier {
 
   /** Send only when this kind of event is turned on. */
   async emit(event: NotifyEvent, text: string | null): Promise<void> {
-    if (text && this.wants(event)) await this.send(text);
+    if (text && this.wants(event)) await this.send(text, event);
   }
 }
 

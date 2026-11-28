@@ -34,6 +34,8 @@
 | `NOTIFY_EVENTS` | 보낼 일을 쉼표로. 예: `wait,done` | 전부 |
 | `NOTIFY_LINK_URL` | 카카오 메시지 버튼이 여는 주소 | `http://127.0.0.1:7331/control` |
 | `NOTIFY_BRIEFING_AT` | 매일 팀 브리핑을 보낼 시각(예: `09:00`). 비우면 끔 | 없음 |
+| `NOTIFY_HOOK_URL` | 서명한 JSON을 받을 주소(팀 메신저 봇, 다른 프로그램) | 없음 |
+| `NOTIFY_HOOK_SECRET` | 서명 비밀값, 16자 이상. 없으면 웹훅을 켜지 않음 | 없음 |
 
 확인은 관제 화면의 "메신저 알림" 줄에서 합니다. 켜진 채널과 보내는 일이 보이고, "시험 보내기"와 "진행 상황 보내기"를 누르면 채널별 결과가 바로 아래에 나옵니다. 채널을 켜고 끄는 것은 환경 변수로만 합니다.
 
@@ -70,6 +72,25 @@ devhubctl notify briefing # 최근 24시간 인계 기록으로 팀 브리핑 �
 - 텍스트 메시지는 200자에서 자릅니다. 진행 상황 요약처럼 긴 글은 뒤가 잘릴 수 있어, 세션이 많으면 텔레그램을 같이 쓰는 편이 낫습니다.
 - "나와의 채팅"은 내가 나에게 보낸 메시지라 소리 알림이 오지 않을 수 있습니다. 자리를 비웠을 때 바로 알아야 하면 텔레그램이나 디스코드를 같이 켜 두세요.
 - 포트 7341을 못 쓰면 `devhubctl kakao login --port <다른 포트>`로 바꾸고, 같은 주소를 Redirect URI에 등록합니다.
+
+## 서명 웹훅 (다른 프로그램으로)
+
+메신저 대신 다른 프로그램(팀 메신저 봇, 사내 도구)이 알림을 받아 처리하게 하려면 `NOTIFY_HOOK_URL`과 `NOTIFY_HOOK_SECRET`을 넣습니다. 보내는 일과 내용은 다른 채널과 같고, JSON으로 갑니다.
+
+```
+POST <NOTIFY_HOOK_URL>
+content-type: application/json
+x-devhub-event: done
+x-devhub-delivery: 0b7c…(전달마다 하나, 다시 보내도 같음)
+x-devhub-signature: t=1764400000,v1=<hex HMAC-SHA256(secret, "<t>.<본문>")>
+
+{"source":"devhub","event":"done","delivery":"0b7c…","at":1764400000000,"text":"[DevHub] 완료: …","project":null}
+```
+
+- 서명 방식은 CaCaoTalk 웹훅(`X-CaCao-Signature`)과 같아서, 한쪽에 맞춰 쓴 검증 코드를 그대로 쓸 수 있습니다. 받는 쪽은 `t`가 5분보다 오래됐으면 거부하세요(재전송 공격). `runner/src/notify.ts`의 `verifyHook`이 예시입니다.
+- `event`: `start`, `wait`, `done`, `review`, `digest`, `briefing`, `pm`, 시험은 `test`. PM 알림은 `project`에 프로젝트 이름이 들어갑니다.
+- 2xx가 아니면 1분, 5분, 30분 뒤 같은 `delivery`로 다시 보내고, 그래도 안 되면 이벤트 로그에 "웹훅 전달 포기"를 남깁니다. 받는 쪽은 이미 처리한 `delivery`를 버리면 됩니다.
+- CaCaoTalk 방에 카드로 넣는 입구(CaCaoTalk T18 "기록 입구")가 생기면 이 웹훅을 그대로 연결할 계획입니다. CaCaoTalk 방은 종단간 암호화라 바깥에서 방 내용을 읽는 연동은 없습니다.
 
 ## 실패했을 때
 

@@ -30,6 +30,16 @@ export interface ChatOptions {
   overlaps?: (cwd: string) => FolderOverlap[];
   /** The project manager AIs: read their state and act on their proposals and decisions. */
   pm?: ChatPm;
+  /** The crew boards: goals split into tasks routed to the AI best placed (and cheapest) for each. */
+  crew?: ChatCrew;
+}
+
+/** What the control chat can do with the crew boards. Each returns a short text for the model. */
+export interface ChatCrew {
+  status: () => string;
+  plan: (root: string, goal: string) => string;
+  start: (root: string, taskId: string) => string;
+  startReady: (root: string) => string;
 }
 
 /** What the control chat can do with the PMs. Each returns a short text for the model. */
@@ -39,6 +49,10 @@ export interface ChatPm {
   start: (root: string, proposalId: string) => string;
   decide: (root: string, decisionId: string, chosen: string) => string;
   ask: (root: string, question: string) => string;
+  /** Propose a team memory entry (the person said "remember this"). */
+  remember?: (root: string, text: string, kind: string, topic: string) => string;
+  /** Confirm a proposed entry as the person (never one they proposed themselves). */
+  confirmMemory?: (root: string, id: string) => string;
 }
 
 /** Same table the supervisor and the hook judgment use (runner/src/danger.ts). */
@@ -68,6 +82,12 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - pm_start {"root":"...","proposal":"<제안 id>"} — PM이 제안한 다음 작업을 시작. 사용자가 시작하라고 했을 때만.
 - pm_decide {"root":"...","decision":"<결정 id>","chosen":"고른 선택지 또는 사용자가 말한 결정"} — 사용자가 정한 것을 기록. 사용자가 고르지 않았으면 쓰지 마세요.
 - pm_ask {"root":"...","question":"..."} — 큰 결정을 Claude와 Codex에게 각각 물어 PM이 정리(몇 분 걸림, 토큰 듦). 사용자가 원할 때.
+- pm_remember {"root":"...","text":"한 줄","kind":"rule|fact|term|decision","topic":"짧은 주제"} — 팀 기억으로 제안. 사용자가 "기억해", "앞으로는 ~로 하자"라고 할 때. 다른 사람이 확인해야 확정됨.
+- pm_confirm_memory {"root":"...","id":"<기억 id>"} — 제안된 팀 기억을 사용자 이름으로 확정. 사용자가 확정하라고 했을 때만. 자기가 제안한 것은 확정 못 함.
+- crew_status {} — 작업반: 프로젝트별 목표, 작업마다 역할·담당 AI·상태·결과, 추정 비용. "작업반", "누가 뭐 하고 있어", "분업"에.
+- crew_plan {"root":"...","goal":"..."} — 목표를 작업으로 나누고 역할마다 가장 싼 적합한 AI(Claude·Codex·로컬 모델·웹 LLM)에 배정(1분쯤). 사용자가 여러 AI로 나눠 하자고 할 때.
+- crew_start {"root":"...","task":"<작업 id>"} — 차례가 온 작업 하나 시작. 사용자가 시작하라고 했을 때만.
+- crew_start_ready {"root":"..."} — 차례가 온 작업 모두 시작. 사용자가 시작하라고 했을 때만.
 - pm_review {"root":"..."} — PM에게 지금 계획을 다시 보게 함.
 - cross_review {"id":"<작업 내역 id>","reviewer":"auto|codex|claude","mode":"review|challenge"} — 끝난 작업을 다른 AI가 읽기 전용으로 검토. auto는 작업한 AI와 다른 쪽. "검증해줘", "다른 AI로 확인"에 쓰세요. 결과는 몇 분 뒤 작업 내역에 붙습니다.
 
@@ -278,6 +298,28 @@ export class ControlChat {
       }
       case "pm_status":
         return this.opts.pm ? this.opts.pm.status() : "PM을 쓸 수 없습니다";
+      case "crew_status":
+        return this.opts.crew ? this.opts.crew.status() : "작업반을 쓸 수 없습니다";
+      case "crew_plan":
+      case "crew_start":
+      case "crew_start_ready": {
+        const c = this.opts.crew;
+        if (!c) return "작업반을 쓸 수 없습니다";
+        const root = typeof args.root === "string" ? args.root : "";
+        if (!root) return "root(프로젝트 폴더)가 필요합니다";
+        if (tool === "crew_plan") return c.plan(root, typeof args.goal === "string" ? args.goal.slice(0, 2000) : "");
+        if (tool === "crew_start") return c.start(root, typeof args.task === "string" ? args.task : "");
+        return c.startReady(root);
+      }
+      case "pm_remember":
+      case "pm_confirm_memory": {
+        const pm = this.opts.pm;
+        const root = typeof args.root === "string" ? args.root : "";
+        if (!pm?.remember || !pm.confirmMemory) return "PM을 쓸 수 없습니다";
+        if (!root) return "root(프로젝트 폴더)가 필요합니다. pm_status로 확인하세요";
+        if (tool === "pm_confirm_memory") return pm.confirmMemory(root, typeof args.id === "string" ? args.id : "");
+        return pm.remember(root, typeof args.text === "string" ? args.text.slice(0, 400) : "", typeof args.kind === "string" ? args.kind : "fact", typeof args.topic === "string" ? args.topic.slice(0, 60) : "");
+      }
       case "pm_review":
       case "pm_start":
       case "pm_decide":

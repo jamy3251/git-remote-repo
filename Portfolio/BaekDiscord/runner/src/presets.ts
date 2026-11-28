@@ -73,6 +73,30 @@ export const PRESETS: Preset[] = [
     internal: true,
   },
   {
+    // `codex exec` runs in a read-only sandbox by default: a crew task that must change files gets the
+    // workspace (still no network, nothing outside the folder).
+    id: "codex-write",
+    label: "Codex (작업 폴더 쓰기)",
+    description: "codex exec --sandbox workspace-write. 작업반의 코드·테스트·문서 작업에 씁니다.",
+    mode: "pipe",
+    command: "codex exec --sandbox workspace-write --skip-git-repo-check --color never -",
+    binary: "codex",
+    acceptsPrompt: true,
+    internal: true,
+  },
+  {
+    // Plan mode switches Claude to its planning model and ignores --model: read-only work on a chosen
+    // (cheap) model blocks the editing tools instead.
+    id: "claude-read",
+    label: "Claude 읽기 전용 (모델 지정)",
+    description: "편집·셸 도구를 막은 claude -p. 작업반의 조사·검토를 싼 모델로 돌릴 때 씁니다.",
+    mode: "pipe",
+    command: 'claude -p --permission-mode default --disallowedTools "Edit Write NotebookEdit MultiEdit Bash" --output-format text',
+    binary: "claude",
+    acceptsPrompt: true,
+    internal: true,
+  },
+  {
     id: "codex-review",
     label: "Codex 교차검증 (읽기 전용)",
     description: "다른 AI가 한 작업을 Codex가 읽기 전용 샌드박스로 검토합니다.",

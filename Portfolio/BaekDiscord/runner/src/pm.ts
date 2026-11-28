@@ -168,14 +168,16 @@ export const PM_SYSTEM = `당신은 소프트웨어 프로젝트의 PM(프로젝
 - 다음 작업은 한 번에 하나, 30분 안에 끝낼 수 있는 크기. 이미 진행 중이거나 제안된 일과 겹치지 않게.
 - 결과가 실패했거나 불확실하면 확인·수정 작업을 먼저 제안한다.
 - 설계 선택처럼 되돌리기 어려운 결정이 필요하면 decision으로 올린다(두 AI의 의견을 받아 사람이 고른다). 사소한 선택은 직접 정한다.
+- "팀 기억"은 팀이 확정한 결정·사실·규칙·용어다. 계획과 제안이 이를 어기지 않게 한다.
 - 계획(plan)은 전체 목록을 다시 쓴다. 끝난 일은 done, 그만둔 일은 dropped, 하고 있는 일은 doing. 15개 이내로 유지.
 
 다음 작업의 prompt는 지시서로 쓴다: 목표 / 할 일(먼저 관련 파일을 읽고 현재 동작 확인) / 지키기(커밋·푸시·삭제·배포·새 의존성은 하지 않음) / 완료 기준 / 보고(바꾼 파일, 결과, 남은 문제).
 preset: 파일을 고치는 일은 "claude-print", 대화가 길게 필요하면 "claude", 다른 시각의 검토·조사는 "codex-exec".
 allow: "claude-print"는 셸 명령이 막혀 있다. 테스트·빌드처럼 그 작업에 꼭 필요한 명령이 있으면 정확한 명령을 최대 3개 넣는다(예: "node --test api/refund.test.js", "npm test"). 사람이 시작을 누르면 그 세션에서 이 명령만 허용된다. 연결 기호(&&, |, ;)·따옴표·삭제·배포·설치 명령은 넣지 않는다. 필요 없으면 [].
+memory: 앞으로의 세션이 계속 알아야 할 것(팀이 정한 규칙, 코드에 대해 확인된 사실, 프로젝트 용어)을 이번 결과에서 새로 알게 됐을 때만 최대 2개. 사람이 확인해야 확정된다. 이미 팀 기억에 있는 것, 이번 작업에만 해당하는 것, 추측은 넣지 않는다. 없으면 [].
 
 JSON 하나만 출력한다:
-{"note":"프로젝트 상황 한 줄","plan":[{"title":"...","status":"todo|doing|done|dropped"}],"next":{"reason":"왜 이 일인지","name":"짧은 이름","goal":"완료 기준 한 줄","prompt":"지시서","preset":"claude-print","allow":["node --test api/x.test.js"]} 또는 null,"decision":{"question":"정해야 할 것","why":"왜 지금"} 또는 null,"ask_user":"사람에게 물을 것" 또는 null}`;
+{"note":"프로젝트 상황 한 줄","plan":[{"title":"...","status":"todo|doing|done|dropped"}],"next":{"reason":"왜 이 일인지","name":"짧은 이름","goal":"완료 기준 한 줄","prompt":"지시서","preset":"claude-print","allow":["node --test api/x.test.js"]} 또는 null,"decision":{"question":"정해야 할 것","why":"왜 지금"} 또는 null,"ask_user":"사람에게 물을 것" 또는 null,"memory":[{"kind":"rule|fact|term|decision","topic":"짧은 주제","text":"한 줄"}]}`;
 
 export interface PmReviewInput {
   brief: string;
@@ -186,6 +188,8 @@ export interface PmReviewInput {
   running: Array<{ name: string; goal: string | null; state: string }>;
   openProposals: PmProposal[];
   pendingDecisions: PmDecision[];
+  /** Confirmed team memory, as lines. */
+  memory?: string;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -193,6 +197,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s
 export function reviewPrompt(i: PmReviewInput): string {
   const parts = ["## 프로젝트 방향 (사람이 씀)", clip(i.brief.trim(), 6000), "", "## 지금 계획"];
   parts.push(i.tasks.length ? i.tasks.map((t) => `- [${t.status}] ${t.title}`).join("\n") : "(아직 없음)");
+  if (i.memory) parts.push("", "## 팀 기억 (팀이 확정함)", clip(i.memory, 3000));
   if (i.decisions.length) parts.push("", "## 이미 내린 결정", ...i.decisions.map((d) => `- ${d}`));
   if (i.handoffContext) parts.push("", "## 최근 인계 기록", clip(i.handoffContext, 3000));
   if (i.running.length) parts.push("", "## 지금 돌고 있는 세션", ...i.running.map((r) => `- ${r.name}: ${r.state}${r.goal ? ` (목표: ${r.goal})` : ""}`));
@@ -222,6 +227,8 @@ export interface PmReviewResult {
   next: Omit<PmProposal, "id" | "createdAt" | "status" | "sessionId"> | null;
   decision: { question: string; why: string } | null;
   askUser: string | null;
+  /** Entries the PM thinks the team should remember; a person confirms them. */
+  memory: Array<{ kind: string; topic: string; text: string }>;
 }
 
 const PRESETS = new Set(["claude-print", "claude", "codex-exec"]);
@@ -262,7 +269,14 @@ export function parseReview(text: string): PmReviewResult | null {
     const question = str(d.question, 300);
     if (question) decision = { question, why: str(d.why, 500) };
   }
-  return { note: str(raw.note, 300) || null, plan, next, decision, askUser: str(raw.ask_user, 400) || null };
+  const memory = Array.isArray(raw.memory)
+    ? (raw.memory as unknown[])
+        .map((m) => (m && typeof m === "object" ? (m as Record<string, unknown>) : null))
+        .filter((m): m is Record<string, unknown> => !!m && !!str(m.text, 400))
+        .map((m) => ({ kind: str(m.kind, 20), topic: str(m.topic, 60), text: str(m.text, 400) }))
+        .slice(0, 2)
+    : [];
+  return { note: str(raw.note, 300) || null, plan, next, decision, askUser: str(raw.ask_user, 400) || null, memory };
 }
 
 /**

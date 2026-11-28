@@ -107,6 +107,7 @@ describe("PM prompts and answers", () => {
       next: { reason: "다음 순서", name: "영수증 메일", goal: "메일이 간다", prompt: "목표: ...", preset: "claude-print", allow: [] },
       decision: { question: "메일 업체?", why: "비용" },
       askUser: null,
+      memory: [],
     });
     // Commands the task needs: kept when exact and harmless, at most three, never for Codex.
     const withAllow = parseReview(JSON.stringify({ next: { name: "테스트", prompt: "p", preset: "claude-print", allow: ["node --test api/x.test.js", "npm test && npm publish", "rm -rf dist", "npm run a", "npm run b"] } }));

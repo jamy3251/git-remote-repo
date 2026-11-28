@@ -5,6 +5,7 @@ import type { Policy, SessionInfo, WorkspaceInfo } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { Sparkline } from "./sparkline";
 import { TerminalScreen } from "./terminal-screen";
+import { CodePlaceLine, useCodePlace } from "./code-place";
 import { fmtDuration, policyLabel, policyOptions, shortPath, stateMeta, sessionTitle } from "./labels";
 
 interface Props {
@@ -21,6 +22,7 @@ export function SessionCard({ session: s, workspace, runner }: Props) {
   const [, tick] = useState(0);
   const meta = stateMeta[s.state];
   const running = s.status === "running";
+  const [place] = useCodePlace(runner, s.cwd);
 
   // Elapsed-time ticker for running sessions.
   useEffect(() => {
@@ -72,6 +74,7 @@ export function SessionCard({ session: s, workspace, runner }: Props) {
         <span className="font-mono" title={s.cwd}>
           {shortPath(s.cwd)}
         </span>
+        <CodePlaceLine place={place} />
       </div>
       {s.lastLine && (
         <pre className="mx-3 mb-2 truncate rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground/90" title={s.lastLine}>

@@ -124,6 +124,8 @@ export interface CreateSessionRequest {
   queue?: boolean;
   /** Claude sessions: exact shell commands this session may run without asking (`--allowedTools "Bash(cmd)"`). */
   allowCommands?: string[];
+  /** Claude and Codex: the model to run (`--model` / `-m`), e.g. "haiku" for cheap work. */
+  model?: string;
 }
 
 /** A session request waiting for a free slot. */
@@ -482,6 +484,8 @@ export interface WorkLogEntry {
   usage?: SessionUsage | null;
   /** Who ran it (git user.name of the folder, else the OS user). */
   author?: string | null;
+  /** Where the code it changed is, when that is not the folder it ran in. */
+  place?: CodePlace | null;
 }
 
 /** Tokens a Claude session used, with the cost at API list prices (an estimate on subscription plans). */
@@ -693,4 +697,184 @@ export interface PmProject {
   lastReviewAt: number | null;
   /** Why the last review could not run (no judgment engine, an error). */
   error: string | null;
+  /** Team memory (`.devhub/memory.md`): proposed, confirmed and set-aside entries. */
+  memory: MemoryEntry[];
+  /** Ids of entries whose topic has differing live entries; a person picks one. */
+  memoryConflicts: string[];
+  /** Who this runner acts as (git user.name): the proposer of an entry cannot confirm it. */
+  me: string;
+}
+
+export type MemoryKind = "decision" | "fact" | "rule" | "term";
+
+/** One thing the team agreed on. It reaches the AIs only after someone other than its proposer confirms it. */
+export interface MemoryEntry {
+  id: string;
+  kind: MemoryKind;
+  state: "proposed" | "confirmed" | "rejected";
+  /** Entries on the same topic that say different things are a conflict. */
+  topic: string;
+  text: string;
+  /** Where it came from: a decision record, a handoff, a session. */
+  source: string | null;
+  proposedBy: string;
+  proposedAt: number;
+  /** Who confirmed (or rejected) it, and when. */
+  confirmedBy: string | null;
+  confirmedAt: number | null;
+  /** After this a confirmed entry stops reaching the AIs until confirmed again. */
+  reviewBy: number | null;
+}
+
+/** A signed outbound webhook delivery (`NOTIFY_HOOK_URL`); the body DevHub posts, same signing as CaCaoTalk. */
+export interface HookDelivery {
+  source: "devhub";
+  event: string;
+  delivery: string;
+  at: number;
+  text: string;
+  project?: string | null;
+}
+
+/** "While you were away": what happened since a person last looked (`GET /runner/catchup?since=`). */
+export interface Catchup {
+  since: number;
+  until: number;
+  finished: Array<{ id: string; name: string; status: SessionStatus; author: string | null; endedAt: number; summary: string; costUsd: number | null }>;
+  /** Records others left (not your own). */
+  handoffs: Array<{ project: string; title: string; author: string; at: number; next: string[] }>;
+  /** Team memory proposed or confirmed by others. */
+  memory: Array<{ project: string; root: string; id: string; text: string; state: MemoryEntry["state"]; by: string; at: number }>;
+  waiting: number;
+  /** One line of counts; empty when nothing happened. */
+  text: string;
+}
+
+// ---- Crew: several kinds of AI sharing one project's work ----
+
+/** What a piece of work needs. A member lists the roles it can take. */
+export type CrewRole = "code" | "test" | "review" | "research" | "plan" | "docs" | "summarize" | "triage";
+
+/** How a member is reached: a CLI session, a local OpenAI-compatible model, a web LLM by copy and paste, or another tool over MCP. */
+export type CrewKind = "cli" | "local" | "web" | "mcp";
+
+/** Relative cost of one task: free (local, or a person pasting into a web chat), low, mid, high. */
+export type CrewTier = "free" | "low" | "mid" | "high";
+
+/** A participant's card (after A2A's agent card): who it is, what it can take, what it costs. */
+export interface CrewMember {
+  id: string;
+  name: string;
+  kind: CrewKind;
+  /** Company behind the model: a review goes to a different vendor than the work it checks. */
+  vendor: "anthropic" | "openai" | "google" | "local" | "other";
+  roles: CrewRole[];
+  tier: CrewTier;
+  /** Can it change files in the project. Read-only members never get code, test or docs work. */
+  writes: boolean;
+  available: boolean;
+  /** Why it is unavailable, or how it is reached. */
+  note: string;
+  /** CLI members: preset and model passed to it. Local members: endpoint and model. */
+  preset?: string | null;
+  model?: string | null;
+  endpoint?: string | null;
+}
+
+export interface CrewNote {
+  at: number;
+  who: string;
+  text: string;
+}
+
+export interface CrewTask {
+  id: string;
+  title: string;
+  role: CrewRole;
+  /** The instruction the member gets (results of the tasks it depends on are added when it starts). */
+  detail: string;
+  /** How to tell it is done. */
+  done: string;
+  /** Ids of tasks that must finish first. */
+  deps: string[];
+  risk: "low" | "high";
+  /** Exact commands a test task may run (CLI members). */
+  allow?: string[];
+  assignee: string | null;
+  /** Why this member: the routing reason shown to people. */
+  why: string;
+  estUsd: number;
+  status: "todo" | "running" | "paste" | "done" | "failed" | "skipped";
+  /** Who actually did it (a member id, or an MCP client's name). */
+  by: string | null;
+  sessionId: string | null;
+  result: string;
+  costUsd: number | null;
+  /** Progress and findings shared by whoever works on it. */
+  notes: CrewNote[];
+  /** Added by the rules, not by the planner (a different vendor's review of risky code). */
+  auto?: boolean;
+  /** A person pressed start but the folder was busy: it starts by itself when it can. */
+  go?: boolean;
+  startedAt?: number | null;
+  endedAt?: number | null;
+}
+
+/** One project's shared work board (`.devhub/board.json`, shared through git). */
+export interface CrewBoard {
+  root: string;
+  name: string;
+  goal: string;
+  createdAt: number;
+  tasks: CrewTask[];
+  /** Estimated cost as assigned, and if every task went to the strongest member that can take it. */
+  estUsd: number;
+  estTopUsd: number;
+  spentUsd: number;
+  /** Tasks whose dependencies are done and that wait for a person (or start on their own). */
+  ready: string[];
+  planning: boolean;
+  error: string | null;
+}
+
+/** What a member has done per role: used to route, shown as "good at". Never a ranking. */
+export interface CrewRecord {
+  member: string;
+  role: CrewRole;
+  done: number;
+  failed: number;
+  avgUsd: number | null;
+}
+
+/** Ranked candidates for a task, with the reason for each. */
+export interface CrewCandidate {
+  member: string;
+  estUsd: number;
+  why: string;
+}
+
+/** The copy-and-paste packet for a web LLM. */
+export interface CrewPacket {
+  taskId: string;
+  text: string;
+}
+
+/** Where the code really is for a folder or a session, when it is not the folder the session works in. */
+export interface CodePlace {
+  /** The folder the session runs in. */
+  work: string;
+  /** Where the code is (the same as `work` when nothing differs). */
+  code: string;
+  /** The git repository root, when it is above the code (a monorepo). */
+  repo: string | null;
+  differs: boolean;
+  /** Why the code is judged to be there, one line for people. */
+  why: string;
+  /** A person's memo for this folder, and who wrote it. */
+  memo: string | null;
+  memoBy: string | null;
+  /** A person confirmed `code`. */
+  confirmed: boolean;
+  /** Folders with code below, when it is split across several. */
+  candidates: string[];
 }

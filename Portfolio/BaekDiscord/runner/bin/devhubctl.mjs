@@ -27,6 +27,8 @@
  *   devhubctl notify briefing                    최근 24시간 인계 기록으로 팀 브리핑을 지금 보내기
  *   devhubctl kakao login [--port 7341]          카카오톡 "나에게 보내기" 로그인(브라우저에서 한 번 동의).
  *                                               NOTIFY_KAKAO_REST_KEY 필요, 토큰은 runner/.data/kakao.json 에 저장
+ *   devhubctl mcp                                MCP 서버(stdio)로 실행: Claude Desktop·Cursor·Gemini CLI 등이 작업반에 참여
+ *                                               (= node runner/bin/devhub-mcp.mjs, docs/crew.md)
  *   devhubctl help | --help | -h                 이 도움말
  *
  * 알림 채널은 러너 환경 변수로 켭니다: NOTIFY_TELEGRAM_TOKEN + NOTIFY_TELEGRAM_CHAT_ID,
@@ -492,6 +494,10 @@ async function main() {
       for (const j of q.jobs) console.log(`${j.id}  ${j.req.name || j.req.goal || j.req.preset}  ${j.req.cwd ?? ""}${j.waiting ? `  (${j.waiting})` : ""}`);
       return;
     }
+    case "mcp":
+      // The server reads stdin until the client closes it.
+      await import("./devhub-mcp.mjs");
+      return;
     case "kakao": {
       if (a1 !== "login") throw new Error("usage: kakao login [--port 7341]");
       return kakaoLogin(flags);

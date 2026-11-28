@@ -5,6 +5,7 @@ import type { CrossReview, PlaybookInput, ReviewMode, ReviewerId, WorkLogEntry }
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { fmtDuration, shortPath, sessionTitle } from "./labels";
 import { WorktreeLine } from "./worktree-line";
+import { CodePlaceLine } from "./code-place";
 import { fmtTokens, fmtUsd, usageText, usageTotals } from "@/lib/runner/usage";
 
 /** A new task to pre-fill (past instruction, or a fix for review findings). */
@@ -185,6 +186,7 @@ function Item({ entry: e, runner, onDraft, onPlaybook }: { entry: WorkLogEntry; 
         </div>
         <p className={`mt-1 text-[13px] leading-snug ${e.summarySource === "brain" ? "text-foreground" : "text-foreground/80"} ${open ? "" : "line-clamp-2"}`}>{e.summary}</p>
         {last && !open && <ReviewLine review={last} />}
+        {!e.worktree && <CodePlaceLine place={e.place} className="mt-0.5" />}
         {e.worktree?.state === "kept" && !open && <p className="mt-1 text-[11px] text-warn">격리된 작업 공간의 변경이 적용을 기다립니다</p>}
       </button>
       {e.worktree && open && (

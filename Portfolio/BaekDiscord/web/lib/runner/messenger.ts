@@ -18,8 +18,8 @@ export interface MessengerSendResult {
   error?: string;
 }
 
-const CHANNEL_LABEL: Record<string, string> = { discord: "디스코드", telegram: "텔레그램", kakao: "카카오톡" };
-const EVENT_LABEL: Record<string, string> = { start: "시작", wait: "입력 대기", done: "완료", review: "교차검증", digest: "진행 요약", briefing: "팀 브리핑", pm: "PM 제안" };
+const CHANNEL_LABEL: Record<string, string> = { discord: "디스코드", telegram: "텔레그램", kakao: "카카오톡", hook: "웹훅" };
+const EVENT_LABEL: Record<string, string> = { start: "시작", wait: "입력 대기", done: "완료", review: "교차검증", digest: "진행 요약", briefing: "팀 브리핑", pm: "PM 제안", crew: "작업반" };
 const EVENT_ORDER = ["start", "wait", "done", "review", "digest", "briefing", "pm"];
 
 export function channelLabel(name: string): string {
