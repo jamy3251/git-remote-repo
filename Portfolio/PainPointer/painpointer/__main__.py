@@ -21,6 +21,7 @@
   python -m painpointer radar-promote screen                          # 판정 안 된 큐 항목 판정(레이더 예산)
   python -m painpointer radar-promote run [--first | --per-pool 2] [--min-potential 3]   # 아이템 가능성 높은 순 승격(승격 예산 일 $2)
   python -m painpointer radar-promote due | revalidate | list        # 재검증 대상(D16, LLM 없음) · 실행 · 큐 현황
+  python -m painpointer radar-promote review --ids 16 10 --verdict failed --note "..."   # 다시 본 결과 표시(미달은 재검증 제외)
 """
 from __future__ import annotations
 
@@ -332,6 +333,12 @@ def cmd_radar_promote(a):
     from .radar import promotion, radar_db
     _db.init_db(a.db)
     radar_db.init_radar_db()
+    if a.action == "review":
+        if not a.ids or (a.verdict is None) == (not a.clear):
+            raise SystemExit("radar-promote review --ids 16 10 (--verdict failed|passed --note ... | --clear)")
+        n = promotion.mark_review(a.ids, None if a.clear else a.verdict, a.note or "")
+        _print(f"표시 {n}건 " + ("지움" if a.clear else f"→ {a.verdict}"))
+        return
     if a.action == "list":
         conn = radar_db.open_read()
         try:
@@ -345,6 +352,13 @@ def cmd_radar_promote(a):
                 _print(f"  {sc}점 {r['potential_route'] or '미판정'} #{r['id']} [{r['pool']}] 후보 신호 {r['n_signals']}"
                        f"{skip} — {r['pain']}" + (f" · 쓸 사람: {r['potential_customer']}" if r["potential_customer"] else "")
                        + (f" · {r['potential_reason']}" if r["potential_reason"] else ""))
+            done = conn.execute("SELECT * FROM promotion_queue WHERE status IN ('passed', 'failed_gate')"
+                                " ORDER BY status DESC, id").fetchall()
+            if done:
+                _print("승격된 페인 (다시 본 결과: 미달은 재검증에서 빠짐):")
+            for r in done:
+                rv = {"failed": " · 다시 본 결과 미달", "passed": " · 다시 본 결과 통과"}.get(r["review_verdict"] or "", "")
+                _print(f"  #{r['id']} {r['status']}{rv} — {r['pain']}" + (f" ({r['review_note']})" if r["review_note"] else ""))
             for r in conn.execute("SELECT * FROM promotion_runs ORDER BY id DESC LIMIT 10"):
                 _print(f"  {r['ran_at']} {r['kind']} #{r['queue_id']} {r['status']} {r['report_id'] or r['error'] or ''}")
         finally:
@@ -506,7 +520,10 @@ def main(argv=None):
     rl.add_argument("--limit", type=int, default=10); rl.add_argument("--no-gap", action="store_true")
     rl.set_defaults(func=cmd_radar_link)
     rp = sub.add_parser("radar-promote", help="승격 큐: 지도 묶음 → 검증 리포트, 승격 페인 재검증(D16)")
-    rp.add_argument("action", choices=["enqueue", "screen", "run", "due", "revalidate", "list"])
+    rp.add_argument("action", choices=["enqueue", "screen", "run", "due", "revalidate", "list", "review"])
+    rp.add_argument("--ids", type=int, nargs="+", help="review: 큐 id들")
+    rp.add_argument("--verdict", choices=["failed", "passed"], help="review: 더 엄격한 기준으로 다시 본 결과")
+    rp.add_argument("--note", help="review: 기준·근거 한 줄"); rp.add_argument("--clear", action="store_true")
     rp.add_argument("--no-screen", action="store_true", help="넣을 때 아이템 가능성 판정 생략")
     rp.add_argument("--min-potential", type=int, default=3, help="승격·재검증할 최소 아이템 가능성(1~5, 미판정=3)")
     rp.add_argument("--map"); rp.add_argument("--target")

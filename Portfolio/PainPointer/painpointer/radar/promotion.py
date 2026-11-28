@@ -402,7 +402,8 @@ def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path:
     try:
         rows = [dict(r) for r in rconn.execute(
             f"SELECT id, pain, status, report_id, {_POT} AS potential FROM promotion_queue"
-            f" WHERE status IN ('passed', 'failed_gate') AND report_id IS NOT NULL AND {_POT} >= ? ORDER BY id",
+            f" WHERE status IN ('passed', 'failed_gate') AND report_id IS NOT NULL AND {_POT} >= ?"
+            f" AND COALESCE(review_verdict, '') <> 'failed' ORDER BY id",
             (min_potential,))]
         month0 = today.replace(day=1).isoformat()
         used = rconn.execute("SELECT COUNT(*) FROM promotion_runs WHERE kind='revalidate' AND ran_at >= ?",
@@ -458,6 +459,32 @@ def run_revalidations(*, llm, embedder, db_path=None, radar_path=None, today: da
     s = run_items(rows, kind="revalidate", llm=llm, embedder=embedder, db_path=db_path, radar_path=radar_path,
                   today=today, progress=progress, due_info=info)
     return s, due[left:]
+
+
+REVIEW_VERDICTS = ("failed", "passed")
+
+
+def mark_review(ids: list[int], verdict: str | None, note: str = "", *, radar_path=None) -> int:
+    """리포트 판정을 더 엄격한 기준(좁은 기준 재판정 등)으로 다시 본 결과를 표시한다. 리포트·상태는 그대로 둔다.
+
+    verdict='failed'면 재검증 대상에서 빠진다(느슨한 판정의 '통과'를 근거로 쓰지 않음). None이면 표시를 지운다.
+    반환: 바뀐 행 수.
+    """
+    if verdict is not None and verdict not in REVIEW_VERDICTS:
+        raise ValueError(f"verdict는 {REVIEW_VERDICTS} 또는 None")
+    if not ids:
+        return 0
+    now = _now()
+    conn = radar_db.open_write(radar_path)
+    try:
+        with conn:
+            cur = conn.execute(
+                "UPDATE promotion_queue SET review_verdict=?, review_note=?, review_at=?, updated_at=?"
+                " WHERE id IN (%s)" % ",".join("?" * len(ids)),
+                (verdict, (note or None) if verdict else None, now if verdict else None, now, *ids))
+            return cur.rowcount
+    finally:
+        conn.close()
 
 
 def queue_counts(conn) -> dict[str, Counter]:

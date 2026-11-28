@@ -281,3 +281,23 @@ def test_revalidation_skips_low_potential(due_setup, rdb):
     conn.close()
     due, _ = promotion.revalidation_due(embedder=None, db_path=due_setup, today=TODAY)
     assert [d.pain for d in due] == ["old91", "saturated_new10"]           # 가능성 → 새 키 수 순, 2점은 제외
+
+
+def test_review_failed_skips_revalidation_and_clear_restores(due_setup, rdb):
+    conn = radar_db.open_read(rdb)
+    ids = {r["pain"]: r["id"] for r in conn.execute("SELECT id, pain FROM promotion_queue")}
+    conn.close()
+    assert promotion.mark_review([ids["old91"]], "failed", "좁은 기준 23건") == 1
+    promotion.mark_review([ids["saturated_new10"]], "passed", "좁은 기준 통과")
+    due, _ = promotion.revalidation_due(embedder=None, db_path=due_setup, today=TODAY)
+    assert {d.pain for d in due} == {"saturated_new10", "gate_failed_new12"}   # 미달만 빠지고 통과 표시는 그대로
+    conn = radar_db.open_read(rdb)
+    r = conn.execute("SELECT status, review_verdict, review_note FROM promotion_queue WHERE id=?",
+                     (ids["old91"],)).fetchone()
+    conn.close()
+    assert tuple(r) == ("passed", "failed", "좁은 기준 23건")                 # 리포트 상태는 바꾸지 않는다
+    promotion.mark_review([ids["old91"]], None)
+    due, _ = promotion.revalidation_due(embedder=None, db_path=due_setup, today=TODAY)
+    assert "old91" in {d.pain for d in due}
+    with pytest.raises(ValueError):
+        promotion.mark_review([ids["old91"]], "maybe")
