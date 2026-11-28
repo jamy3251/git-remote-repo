@@ -1,4 +1,6 @@
 .env
+# data/는 글 원문·판정 표본이 들어 있어 통째로 올리지 않는다(공개 저장소)
+data/
 data/*.db
 data/*.db-wal
 data/*.db-shm
