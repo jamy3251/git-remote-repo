@@ -321,14 +321,19 @@ def test_passed_report_is_reviewed_with_narrow_criterion_and_cached(golden_db, f
     r = review.review_report(top["report_id"], llm=llm, db_path=golden_db)
     assert r.n_new == 0                                              # 다시 판정한 글은 judgments에 남아 다시 사지 않는다
     assert 0 < r.n_same < r.n_before                                 # "지연"·"배달"만 말한 글은 빠진다
+    assert r.n_unstable == 0 and r.n_stable == r.n_same and r.n_failed == 0   # 가짜 판정은 매번 같다
     conn = db.open_read(golden_db)
     try:
         ph = prompt_hash(load_prompt("classify_narrow"))
-        n = conn.execute("SELECT COUNT(*) FROM judgments WHERE prompt_hash=? AND relevant=1", (ph,)).fetchone()[0]
+        n = {v: conn.execute("SELECT COUNT(*) FROM judgments WHERE prompt_hash=? AND relevant=1",
+                             (f"{ph}#v{v}",)).fetchone()[0] for v in (1, 2, 3)}
+        old = conn.execute("SELECT COUNT(*) FROM judgments WHERE prompt_hash=?", (ph,)).fetchone()[0]
     finally:
         conn.close()
-    assert n >= r.n_same
-    assert r.passed == (r.n_same >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
+    assert n[1] >= r.n_same and n[2] >= r.n_same and n[3] == 0       # 표마다 따로 저장, 갈림이 없으면 3표 없음
+    assert old == 0                                                  # 예전 한 표 신원(접미사 없음)으로는 쓰지 않는다
+    assert r.passed == (r.n_stable >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
+    assert f"→{r.n_stable}(흔들림 0)" in row["review_note"] and len(row["review_note"]) <= 200
 
 
 def test_review_can_be_skipped_and_budget_stop_leaves_no_mark(golden_db, fake_client, rdb, monkeypatch):
@@ -344,3 +349,122 @@ def test_review_can_be_skipped_and_budget_stop_leaves_no_mark(golden_db, fake_cl
     passed = [d for d in s.done if d["status"] == "passed"]
     assert passed and all(d["review"] == "skipped" and "예산" in d["review_error"] for d in passed)
     assert all(r["review_verdict"] is None for r in _queue_rows(rdb))
+
+
+# ---- 다시 보기 투표(2표 + 갈린 글만 3표) ----
+def _is_narrow(req) -> bool:
+    items = req["output_config"]["format"]["schema"]["properties"].get("judgments", {}).get("items", {})
+    return "label" in items.get("properties", {})
+
+
+def _n_narrow(fake_client) -> int:
+    return sum(_is_narrow(c) for c in fake_client.calls)
+
+
+def _passed_report(golden_db, fake_client, rdb):
+    """다시 보기 없이 승격을 돌려 통과한 '배달이 늦게 온다' 리포트·큐 행·관련 글 키(정렬)·본문을 돌려준다."""
+    from dccrawler.storage import Store
+    from painpointer.radar import review
+    from painpointer.search import load_posts_by_keys
+    pm = _map(golden_db, fake_client)
+    promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None, scope="promotion")
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=10, db_path=golden_db, today=TODAY,
+                                 review=False)
+    top = next(d for d in s.done if d["pain"] == "배달이 늦게 온다" and d["status"] == "passed")
+    conn = db.open_read(golden_db)
+    try:
+        _, keys = review.relevant_keys(conn, top["report_id"])
+    finally:
+        conn.close()
+    st = Store(golden_db, readonly=True)
+    try:
+        bodies = {p.key: p.body for p in load_posts_by_keys(st, keys)}
+    finally:
+        st.close()
+    row = next(r for r in _queue_rows(rdb) if r["id"] == top["id"])
+    return llm, top["report_id"], row, keys, bodies
+
+
+def _idx(body: str) -> int:
+    import re
+    return int(re.search(r"\(글 (\d+)\)", body).group(1))
+
+
+def test_review_votes_twice_and_third_only_for_split(golden_db, fake_client, rdb):
+    from painpointer.radar import review
+    llm, report_id, _row, keys, bodies = _passed_report(golden_db, fake_client, rdb)
+    flipped = {k for k, b in bodies.items() if _idx(b) % 4 == 0}
+    assert flipped and len(flipped) < len(keys)
+    fake_client.narrow_flip = lambda body, k: k == 2 and _idx(body) % 4 == 0  # 2표만 뒤집힘 → 1·2표가 갈림
+    n0 = _n_narrow(fake_client)
+    r = review.review_report(report_id, llm=llm, db_path=golden_db)
+    seen = {k: fake_client.narrow_seen[b] for k, b in bodies.items()}
+    assert {k for k, v in seen.items() if v == 3} == flipped                  # 3표는 갈린 글만
+    assert all(v == 2 for k, v in seen.items() if k not in flipped)           # 나머지는 정확히 두 번
+    assert r.n_unstable == len(flipped) and r.n_failed == 0
+    assert r.n_new == 2 * len(keys) + len(flipped)
+    truly = {k for k, b in bodies.items() if "늦" in b}                       # 뒤집지 않은 판정의 same
+    assert r.n_same == len(truly)                                             # 3표가 원래 판정으로 돌아와 2/3
+    assert r.n_stable == len(truly - flipped) < r.n_same                      # 게이트는 흔들리지 않은 same만
+    assert r.passed == (r.n_stable >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
+    note = r.note(TODAY)
+    assert f"관련 {len(keys)}→{r.n_stable}(흔들림 {len(flipped)})" in note and len(note) <= 200
+    n1 = _n_narrow(fake_client)
+    nb = lambda n: -(-n // review.BATCH)                                      # noqa: E731
+    assert n1 - n0 == 2 * nb(len(keys)) + nb(len(flipped))                    # 묶음 수: 1표·2표 + 갈린 글 3표
+
+    again = review.review_report(report_id, llm=llm, db_path=golden_db)       # 모든 표가 캐시에 있다
+    assert _n_narrow(fake_client) == n1 and again.n_new == 0
+    assert (again.n_same, again.n_stable, again.n_unstable, again.months) == \
+        (r.n_same, r.n_stable, r.n_unstable, r.months)
+
+
+def test_review_second_vote_uses_reversed_order(golden_db, fake_client, rdb):
+    from painpointer.radar import review
+    llm, report_id, _row, keys, bodies = _passed_report(golden_db, fake_client, rdb)
+    assert len(keys) > review.BATCH
+    n0 = len(fake_client.calls)
+    review.review_report(report_id, llm=llm, db_path=golden_db)
+    narrow = [c["messages"][0]["content"] for c in fake_client.calls[n0:] if _is_narrow(c)]
+    nb = -(-len(keys) // review.BATCH)
+    v1_first, v2_first = narrow[0], narrow[nb]
+    assert bodies[keys[0]] in v1_first and bodies[keys[-1]] not in v1_first   # 1표: 키 순서
+    assert bodies[keys[-1]] in v2_first and bodies[keys[0]] not in v2_first   # 2표: 키 역순
+
+
+def test_review_partial_failure_leaves_queue_unmarked_then_fills_only_missing(golden_db, fake_client, rdb):
+    from painpointer.radar import review
+    llm, report_id, row, keys, bodies = _passed_report(golden_db, fake_client, rdb)
+    bad = bodies[keys[0]]
+    fake_client.fail_predicate = lambda req, n: _is_narrow(req) and bad in req["messages"][0]["content"]
+    out = promotion._review_passed(report_id, row, llm=llm, db_path=golden_db, radar_path=None, today=TODAY,
+                                   say=lambda *_: None)
+    assert out["review"] == "skipped" and out["review_error"].startswith("판정 실패 ")
+    n_bad = int(out["review_error"].split()[2].rstrip("건"))
+    assert 1 <= n_bad <= 2 * review.BATCH                                     # 실패한 묶음의 글만 표가 모자란다
+    q = next(r for r in _queue_rows(rdb) if r["id"] == row["id"])
+    assert q["review_verdict"] is None and q["review_note"] is None           # 큐는 표시하지 않는다
+
+    fake_client.fail_predicate = None
+    r = review.review_report(report_id, llm=llm, db_path=golden_db)
+    assert r.n_failed == 0 and 0 < r.n_new < 2 * len(keys)                    # 모자란 표만 새로 산다
+    out = promotion._review_passed(report_id, row, llm=llm, db_path=golden_db, radar_path=None, today=TODAY,
+                                   say=lambda *_: None)
+    assert out["review"] in ("passed", "failed")
+    q = next(r for r in _queue_rows(rdb) if r["id"] == row["id"])
+    assert q["review_verdict"] == out["review"]
+
+
+def test_review_budget_limit_still_propagates(golden_db, fake_client, rdb, monkeypatch):
+    from painpointer.llm import DailyLimitExceeded
+    llm, report_id, row, _keys, _bodies = _passed_report(golden_db, fake_client, rdb)
+
+    def boom(*a, **k):
+        raise DailyLimitExceeded("승격 몫 초과")
+    monkeypatch.setattr(llm, "call", boom)
+    out = promotion._review_passed(report_id, row, llm=llm, db_path=golden_db, radar_path=None, today=TODAY,
+                                   say=lambda *_: None)
+    assert out["review"] == "skipped" and "예산" in out["review_error"]
+    q = next(r for r in _queue_rows(rdb) if r["id"] == row["id"])
+    assert q["review_verdict"] is None

@@ -10,17 +10,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dccrawler.storage import Store
 from painpointer import config, db
-from painpointer.classify import build_user
 from painpointer.llm import LLM, LLMError, DailyLimitExceeded, load_prompt
 from painpointer.radar import radar_db
+from painpointer.radar.review import judge_batch      # 엄격 기준도 좁은 기준과 같은 스키마
 from painpointer.search import load_posts_by_keys
-from painpointer.textnorm import prompt_hash, verify_quote
+from painpointer.textnorm import prompt_hash
 
-SCHEMA = {"type": "object", "properties": {"judgments": {"type": "array", "items": {
-    "type": "object", "properties": {"id": {"type": "string"}, "evidence": {"type": "string"},
-        "label": {"type": "string", "enum": ["same", "other", "none", "unclear"]}},
-    "required": ["id", "evidence", "label"], "additionalProperties": False}}},
-    "required": ["judgments"], "additionalProperties": False}
 ap = argparse.ArgumentParser()
 ap.add_argument("--neg", type=int, default=10)
 ap.add_argument("--batch", type=int, default=8)
@@ -80,17 +75,14 @@ llm = LLM(config.DB_PATH, scope="report")
 def one(t):
     qid, pain, target, pick = t
     ps = [posts[k] for k, _ in pick]
-    raw = llm.call("classify", a.model, system, build_user(pain, target, ps), schema=SCHEMA, prompt_hash=ph,
-                   max_tokens=2500, required=("judgments",))
-    got = {str(x["id"]): x for x in raw["judgments"]}
+    out = judge_batch(llm, a.model, system, ph, pain, target, ps, max_tokens=2500)
     rows = []
-    for i, ((k, old), p) in enumerate(zip(pick, ps), 1):
-        x = got.get(str(i))
+    for (k, old), p, x in zip(pick, ps, out):
         if not x:
             continue
-        ok = bool(x["evidence"]) and bool(verify_quote(x["evidence"], p.index_text()))
         rows.append({"qid": qid, "pain": pain, "post_key": k, "old": old, "label": x["label"],
-                     "evidence": x["evidence"], "evidence_ok": ok, "day": p.created_at, "ph": ph, "model": a.model})
+                     "evidence": x["evidence"], "evidence_ok": x["evidence_ok"], "day": p.created_at, "ph": ph,
+                     "model": a.model})
     return rows
 
 n = fail = 0
