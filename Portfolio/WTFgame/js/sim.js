@@ -27,7 +27,7 @@
       substeps: opts.substeps || 8, iters: opts.iters || 1, collideEvery: opts.collideEvery || 1, tick: 0,
       selfCollide: opts.selfCollide !== false,
       bowl: opts.bowl !== false,
-      muMul: 1, zoneMul: 1, gapMax: 1,                      // 아이템(홈 파인 젓가락 등)이 건드릴 변수
+      muMul: 1, zoneMul: 1, gapMax: 1, lost: 0,                      // 아이템(홈 파인 젓가락 등)이 건드릴 변수
       gapEff: 0.02, toolLen: opts.toolLen || opts.stick.len, burnTemp: opts.burnTemp || 62, pinned: 0, eaten: 0, cuts: 0, between: 0,
       hand: null, handPrev: null,
       temp: new Float32Array(n), topo: 0,
@@ -114,7 +114,7 @@
     var sub = S.substeps, dt = dtFrame / sub;
     for (var s = 0; s < sub; s++) {
       var h = null;
-      if (hand) { lerpHand(S.handPrev, hand, (s + 1) / sub, H); h = H; }
+      if (hand) { lerpHand(S.handPrev, hand, (s + 1) / sub, H); H.noCut = hand.noCut; h = H; }
       substep(S, dt, h);
     }
     if (hand) S.handPrev = hand;
@@ -258,7 +258,8 @@
       qx = x[a] - P[0]; qy = x[a + 1] - P[1]; qz = x[a + 2] - P[2];
       t = qx * D[0] + qy * D[1] + qz * D[2];
       var inside = false;
-      if (t >= -rn && t <= len) {     // 끝에서 면 반지름만큼은 더 문다: 바닥에 붙은 면을 집기 위해
+      // 무는 곳은 끝에서 pinLen 까지뿐이다. 자루 전체로 물게 두었을 때는 면이 젓가락 끝이 아니라 자루를 따라 길게 들러붙었다.
+      if (t >= -rn && t <= (S.pinLen || len)) {     // 끝에서 면 반지름만큼은 더 문다: 바닥에 붙은 면을 집기 위해
         b = qx * B[0] + qy * B[1] + qz * B[2];
         aa = qx * A[0] + qy * A[1] + qz * A[2];
         inside = Math.abs(b) <= zone && Math.abs(aa) < half;
@@ -295,6 +296,8 @@
     }
     S.pinned = count;
     var Np = count ? h.force / count : 0;
+    // 꽉 쥐지 않는 한(noCut) 마디를 누르는 힘은 끊김 한계 아래에 머문다: 넘치는 무게는 끊어지지 않고 미끄러진다.
+    if (h.noCut && Np > T.breakN * 0.9) Np = T.breakN * 0.9;
     var mu = T.mu * S.muMul;
     var cmax = mu * Np * dt * dt / T.mass;      // 마찰이 한 스텝에 되돌릴 수 있는 최대 거리
     var load = 0, f2 = T.mass / (dt * dt);
@@ -304,7 +307,9 @@
       if (!S.active[i]) continue;
       a = i * 3;
       if (S.pin[i]) {
-        if (Np > T.breakN) cut(S, i);            // 너무 세게 쥐면 끊어진다
+        // 너무 세게 쥐면 끊어진다. 물린 구간의 한쪽 끝에서 한 번만 끊는다:
+        // 물린 마디를 전부 끊었을 때는 한두 마디짜리 토막이 국물에 콩알처럼 떠다녔다.
+        if (Np > T.breakN && !h.noCut && !S.pin[i + 1]) cut(S, i);
         qx = x[a] - P[0]; qy = x[a + 1] - P[1]; qz = x[a + 2] - P[2];
         t = qx * D[0] + qy * D[1] + qz * D[2];
         b = qx * B[0] + qy * B[1] + qz * B[2];
@@ -338,12 +343,27 @@
   }
 
   function cut(S, i) {
-    if (S.seg[i]) { S.seg[i] = 0; S.cuts++; S.topo++; }
+    if (!S.seg[i]) return;
+    S.seg[i] = 0; S.cuts++; S.topo++;
+    crumb(S, i, -1); crumb(S, i + 1, 1);
+  }
+  // 끊고 남은 쪽이 두 마디 이하면 부스러기로 보고 없앤다(S.lost 에 센다). 면으로 보이지 않고 집을 수도 없다.
+  // max: 이 마디 수 이하면 부스러기. swallow: 입에서 생긴 부스러기는 같이 삼킨 것으로 센다.
+  function crumb(S, i, dir, max, swallow) {
+    var j = i, c = 1;
+    max = max || 2;
+    while (c <= max && (dir < 0 ? (j > 0 && S.seg[j - 1]) : S.seg[j])) { j += dir; c++; }
+    if (c > max) return;
+    for (j = i; c > 0; c--, j += dir) if (S.active[j]) { discard(S, j); if (swallow) S.eaten++; else S.lost++; }
   }
   function eat(S, i) {
+    var prev = i > 0 && S.seg[i - 1], next = S.seg[i];
     S.active[i] = 0; S.pin[i] = 0; S.seg[i] = 0; if (i > 0) S.seg[i - 1] = 0;
-    S.x[i * 3 + 1] = -10; S.eaten++; S.topo++; S.eatCount++;
+    S.x[i * 3 + 1] = -10; S.eaten++; S.topo++; S.eatCount++; S.eatTemp = (S.eatTemp || 0) + S.temp[i];
     if (S.temp[i] > S.burnTemp) S.eatHeat += (S.temp[i] - S.burnTemp);
+    // 가운데를 먹어 남은 서너 마디짜리 토막은 같이 삼킨다: 그릇에 도로 떨어지면 짧은 토막이 콩알처럼 쌓였다.
+    if (prev) crumb(S, i - 1, -1, 3, true);
+    if (next) crumb(S, i + 1, 1, 3, true);
   }
 
   // 버리기(식탁에 흘린 면 등): 먹은 것으로 세지 않는다
@@ -363,6 +383,7 @@
       if (x[a + 1] < BOWL.broth && x[a] * x[a] + x[a + 2] * x[a + 2] < C * C) t += (o.broth - t) * Math.min(1, 3 * dt);
       else {
         var k = o.air; if (M.blow > 0 && d2 < 0.09 * 0.09) k += o.blowK * M.blow;
+        if (M.suck && d2 < M.pullR * M.pullR) k += o.suckCool || 0;       // 후루룩 빨아들이면 같이 들어오는 공기로 식는다(그래서 소리를 내며 먹는다)
         t += (o.ambient - t) * Math.min(1, k * dt);
       }
       S.temp[i] = t;
