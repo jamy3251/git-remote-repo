@@ -115,7 +115,7 @@ def review_report(report_id: str, *, llm, db_path: str | Path | None = None, mod
     예산 초과(DailyLimitExceeded)는 그대로 던진다. 다른 호출 실패는 n_failed로 센다."""
     from dccrawler.models import parse_day
     from dccrawler.storage import Store
-    from ..llm import DailyLimitExceeded, LLMError, load_prompt
+    from ..llm import DailyLimitExceeded, LLMAuthError, LLMError, load_prompt
     from ..search import load_posts_by_keys
     say = progress or (lambda *_: None)
     db_path = Path(db_path or config.DB_PATH)
@@ -148,8 +148,8 @@ def review_report(report_id: str, *, llm, db_path: str | Path | None = None, mod
             try:
                 out = judge_batch(llm, model, system, vph, q["pain"], q.get("target") or "", ch,
                                   max_tokens=300 * len(ch) + 200)
-            except DailyLimitExceeded:
-                raise
+            except (DailyLimitExceeded, LLMAuthError):
+                raise                               # 예산·키 거부는 다시 보기를 멈춘다(실패 표로 세면 미달처럼 보임)
             except LLMError:
                 continue                            # 이 묶음의 표는 비어 있다 → 아래에서 n_failed로 센다
             js = []

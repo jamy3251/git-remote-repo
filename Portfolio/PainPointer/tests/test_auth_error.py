@@ -153,3 +153,29 @@ def test_status_no_warning_without_auth_failure(tmp_db, capsys):
     cli.main(["--db", str(tmp_db), "status"])
     out = capsys.readouterr().out
     assert "오늘 실패 0회" in out and "API 키 거부" not in out
+
+
+from test_radar_promotion import _map, rdb  # noqa: E402,F401 — 승격 시험의 고정물 재사용
+
+
+def test_review_step_auth_error_stops_batch_without_mark(golden_db, rdb):
+    """다시 보기 도중 키 거부: 리포트 기록은 남기고 표시는 붙이지 않으며 배치를 멈춘다(실패 표로 세지 않는다)."""
+    from conftest import FakeClient
+    from painpointer.embed import HashEmbedder
+    from painpointer.llm import LLM
+    from painpointer.radar import promotion, radar_db
+    fc = FakeClient()
+    from conftest import TODAY
+    pm = _map(golden_db, fc)
+    promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    is_narrow = lambda req, n: "label" in req["output_config"]["format"]["schema"]["properties"]["judgments"][
+        "items"]["properties"] if "judgments" in req["output_config"]["format"]["schema"]["properties"] else False
+    fc.auth_fail_predicate = is_narrow
+    llm = LLM(golden_db, client=fc, sleep=lambda *_: None, scope="promotion")
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=10, db_path=golden_db, today=TODAY)
+    assert s.stopped and "키" in s.stopped
+    conn = radar_db.open_read(rdb)
+    try:
+        assert all(r["review_verdict"] is None for r in conn.execute("SELECT review_verdict FROM promotion_queue"))
+    finally:
+        conn.close()
