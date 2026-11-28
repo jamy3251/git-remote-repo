@@ -28,4 +28,11 @@
 |---|---|---|---|
 | `screen_eval.py` | Haiku | git HEAD와 현재 `item_screen.txt`로 큐 30건 + 창업 갤러리 불편 25건 → `screen_eval.json` | 4점 7→3 (11-28) |
 
+
+## 깊이 판정 실험
+
+| 파일 | LLM | 읽는 것 → 쓰는 것 | 결과(날짜) |
+|---|---|---|---|
+| `depth_eval.py` | Haiku(기본)·`--model` | 큐 id들의 승격 리포트 관련 글 + `prompts/depth.txt` → `depth_eval.jsonl` | 소식 묻기를 해결책 찾기로 세는 오판이 Haiku·Sonnet 모두 많아 게이트 미적용 (11-29, `docs/principles.md`) |
+
 `screen_eval.py`와 `inj_eval.py`는 git HEAD의 프롬프트를 기존판으로 쓴다. 프롬프트를 고친 뒤, 커밋하기 전에 돌린다.

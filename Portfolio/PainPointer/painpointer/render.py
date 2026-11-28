@@ -77,7 +77,7 @@ def render_report(report: Report, *, template: str = "report.html") -> str:
     return t.render(
         r=report, m=report.metrics, q=report.query, charts=chart_data(report),
         author_table=author_kind_table(report), cfg=config,
-        min_relevant=config.MIN_RELEVANT, min_months=config.MIN_MONTHS,
+        min_relevant=config.MIN_RELEVANT, min_months=config.MIN_MONTHS, author_cap=config.AUTHOR_CAP,
         quote_max=config.QUOTE_MAX_CHARS, max_quotes=config.MAX_QUOTES,
         today=date.today().isoformat(),
     )

@@ -88,6 +88,19 @@ def pattern_hits(posts: list[Post]) -> int:
     return n
 
 
+def author_key(p: Post) -> str:
+    """글쓴이 식별 키: 고정닉 id·유동닉 IP 대역, 식별 안 되면 글 키(한 글 = 한 사람으로 본다)."""
+    return f"{p.author_id_kind}:{p.author_id}" if p.author_id_kind in ("strong", "weak") and p.author_id else f"post:{p.key}"
+
+
+def capped_count(posts: list[Post], cap: int | None = None) -> tuple[int, int]:
+    """(한 글쓴이당 cap건까지 센 수, 식별된 한 글쓴이의 최다 글 수)."""
+    cap = config.AUTHOR_CAP if cap is None else cap
+    c = Counter(author_key(p) for p in posts)
+    top = max((v for k, v in c.items() if not k.startswith("post:")), default=0)
+    return sum(min(v, cap) for v in c.values()), top
+
+
 def aggregate(*, hits: list[Post], sample: list[Post], sampled: bool, judgments: list[Judgment],
               conn: sqlite3.Connection, today: date, sources: list[str] | None,
               merged: dict[str, int], n_cached: int = 0, n_new: int = 0, n_injection: int = 0,
@@ -131,6 +144,8 @@ def aggregate(*, hits: list[Post], sample: list[Post], sampled: bool, judgments:
 
     n_rel, n_pain = len(relevant), len(pain)
     n_judged = len(judgments)
+    n_capped, top_author = capped_count(rel_posts)
+    month_c = Counter(month_of(p) for p in rel_posts)
     return Metrics(
         snapshot_date=today.isoformat(),
         n_hit_total=len(hits), n_judged=n_judged, sampled=sampled, n_failed=len(failed),
@@ -139,7 +154,7 @@ def aggregate(*, hits: list[Post], sample: list[Post], sampled: bool, judgments:
         distinct_ip_bands_weak=len(weak) if has_weak else None,
         months_covered=min(config.WINDOW_MONTHS, len(covered)), months_present=len(present),
         monthly=monthly, merged_duplicates=sum(merged.values()),
-        insufficient=(n_rel < config.MIN_RELEVANT or len(present) < config.MIN_MONTHS),
+        insufficient=(n_capped < config.MIN_RELEVANT or len(present) < config.MIN_MONTHS),
         sample_min_labels=sampled, n_cached=n_cached, n_new=n_new, n_injection=n_injection,
         pattern_hits=pattern_hits(rel_posts), merged_detail=dict(merged),
         failed_warn=(n_judged > 0 and len(failed) / n_judged > config.FAILED_WARN_RATIO),
@@ -147,6 +162,8 @@ def aggregate(*, hits: list[Post], sample: list[Post], sampled: bool, judgments:
         n_hit_semantic=sum(1 for p in hits if p.key in (semantic_keys or ())),
         n_relevant_semantic=sum(1 for j in relevant if j.post_id in (semantic_keys or ())),
         semantic=semantic, n_promo=n_promo,
+        n_relevant_capped=n_capped, top_author_posts=top_author,
+        peak_month_share=(max(month_c.values()) / len(rel_posts)) if rel_posts else None,
     )
 
 

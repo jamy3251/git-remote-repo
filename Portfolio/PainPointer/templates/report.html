@@ -125,7 +125,7 @@ footer{margin-top:40px;padding-top:12px;border-top:1px solid var(--line);font-si
 {# ---- 근거 부족 게이트 ---- #}
 {% if m.insufficient %}
 <div class="banner bad">
-  <strong>근거 부족:</strong> 관련 글 {{ m.n_relevant|num }}건 / 필요 {{ min_relevant }}건, 등장 월 {{ m.months_present }} / 필요 {{ min_months }}.
+  <strong>근거 부족:</strong> 관련 글 {{ m.n_relevant|num }}건{% if m.n_relevant_capped is not none and m.n_relevant_capped != m.n_relevant %}(한 글쓴이당 {{ author_cap }}건까지 세면 {{ m.n_relevant_capped|num }}건){% endif %} / 필요 {{ min_relevant }}건, 등장 월 {{ m.months_present }} / 필요 {{ min_months }}.
   1~3번(핵심 수치·월별 추이·반복 불만)은 표시하지 않습니다. 인용은 있는 만큼, 유사 시도와 인터뷰 질문은 그대로 표시합니다.
 </div>
 {% if r.candidates %}
@@ -163,6 +163,11 @@ footer{margin-top:40px;padding-top:12px;border-top:1px solid var(--line);font-si
   </div>
   <div class="k"><div class="v">{{ m.months_present }} / {{ m.months_covered }}</div><div class="l">등장 월 수 / 코퍼스 커버 개월{% if m.sample_min_labels %} · <b>표본 기준 최소값</b>{% endif %}</div></div>
 </div>
+{% if m.n_relevant_capped is not none %}
+<p class="mut">쏠림: 한 글쓴이가 쓴 관련 글은 최다 {{ m.top_author_posts|num }}건{% if m.n_relevant_capped != m.n_relevant %}, 한 글쓴이당 {{ author_cap }}건까지만 세면 관련 {{ m.n_relevant_capped|num }}건(근거 게이트는 이 수로 잽니다){% endif %}.
+{% if m.peak_month_share is not none %}관련 글이 가장 많은 달이 전체의 {{ m.peak_month_share|pct }}입니다{% if m.peak_month_share >= 0.6 %} — 한때 몰린 불편일 수 있습니다{% endif %}.{% endif %}
+유동닉은 IP 대역으로 묶어 여러 사람이 한 명으로 셀 수 있습니다.</p>
+{% endif %}
 
 {# ---- 2. 월별 추이 ---- #}
 <h2>2. 월별 추이 (소스별 분리)</h2>

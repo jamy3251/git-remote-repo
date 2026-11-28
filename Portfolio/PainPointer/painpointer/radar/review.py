@@ -10,6 +10,7 @@
 - n_same = same 표가 2개 이상(2/2 또는 2/3)인 글. 보고용.
 - 흔들림(n_unstable) = 1·2표가 갈린 글. 세 번째 표로 2/3 same이 되어도 흔들림으로 센다.
 - 게이트(passed)·개월·메모의 관련 수 = 흔들리지 않은 same(1·2표 모두 same)만. 표본 운에 기대 통과하지 않게 보수적으로 잰다.
+  게이트는 그중 한 글쓴이당 config.AUTHOR_CAP건까지만 센다(2026-11-29, 목소리 큰 한 사람이 숫자를 채우지 않게).
 - 표마다 캐시 신원이 따로다: judgments.prompt_hash = prompt_hash(system) + "#v{n}". 예전 한 표 행(접미사 없음)은
   그대로 두고 쓰지 않는다. 같은 글·표는 다시 사지 않는다. 원 리포트·기본 판정은 바꾸지 않는다.
 - 묶음: 크기 BATCH 고정, 글 키 정렬. 2표는 역순으로 묶는다 — 같은 순서면 같은 글이 같은 이웃·같은 자리에 놓여
@@ -75,16 +76,21 @@ class ReviewResult:
     months: list[str] = field(default_factory=list)   # n_stable 글의 개월
     n_failed: int = 0                   # 표가 모자란 글(호출 실패·응답 누락) — 있으면 큐 표시 보류
     n_new: int = 0                      # 이번에 새로 산 표 수(글×표)
+    n_stable_capped: int | None = None  # n_stable을 한 글쓴이당 AUTHOR_CAP건까지 센 수(게이트). None이면 n_stable
+    top_author: int = 0                 # n_stable 중 한 글쓴이(식별된 경우)의 최다 글 수
     model: str = ""
 
     @property
     def passed(self) -> bool:
-        return self.n_stable >= config.MIN_RELEVANT and len(self.months) >= config.MIN_MONTHS
+        n = self.n_stable if self.n_stable_capped is None else self.n_stable_capped
+        return n >= config.MIN_RELEVANT and len(self.months) >= config.MIN_MONTHS
 
     def note(self, today: date | None = None) -> str:
         d = (today or date.today()).strftime("%m-%d")
         ms = ", ".join(f"{m[5:]}월" for m in self.months) or "없음"
-        return (f"좁은 기준 {d}: 관련 {self.n_before}→{self.n_stable}(흔들림 {self.n_unstable}),"
+        cap = (f", 한 글쓴이당 {config.AUTHOR_CAP}건까지 {self.n_stable_capped}"
+               if self.n_stable_capped is not None and self.n_stable_capped != self.n_stable else "")
+        return (f"좁은 기준 {d}: 관련 {self.n_before}→{self.n_stable}(흔들림 {self.n_unstable}{cap}),"
                 f" {len(self.months)}개월({ms})")[:200]
 
 
@@ -193,6 +199,8 @@ def review_report(report_id: str, *, llm, db_path: str | Path | None = None, mod
             if v3:                                  # 1·2표가 1:1이므로 3표가 same이면 2/3
                 same_keys.append(k)
     res.n_same, res.n_stable = len(same_keys), len(stable_keys)
+    from ..aggregate import capped_count
+    res.n_stable_capped, res.top_author = capped_count([posts[k] for k in stable_keys if k in posts])
     res.months = sorted({(parse_day(posts[k].created_at, posts[k].crawled_at) or "")[:7]
                          for k in stable_keys if k in posts} - {""})
     return res

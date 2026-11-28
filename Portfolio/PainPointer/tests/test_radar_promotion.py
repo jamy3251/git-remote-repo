@@ -332,8 +332,9 @@ def test_passed_report_is_reviewed_with_narrow_criterion_and_cached(golden_db, f
         conn.close()
     assert n[1] >= r.n_same and n[2] >= r.n_same and n[3] == 0       # 표마다 따로 저장, 갈림이 없으면 3표 없음
     assert old == 0                                                  # 예전 한 표 신원(접미사 없음)으로는 쓰지 않는다
-    assert r.passed == (r.n_stable >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
-    assert f"→{r.n_stable}(흔들림 0)" in row["review_note"] and len(row["review_note"]) <= 200
+    assert r.n_stable_capped is not None and r.n_stable_capped <= r.n_stable   # 게이트는 한 글쓴이당 AUTHOR_CAP건까지
+    assert r.passed == (r.n_stable_capped >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
+    assert f"→{r.n_stable}(흔들림 0" in row["review_note"] and len(row["review_note"]) <= 200
 
 
 def test_review_can_be_skipped_and_budget_stop_leaves_no_mark(golden_db, fake_client, rdb, monkeypatch):
@@ -407,9 +408,9 @@ def test_review_votes_twice_and_third_only_for_split(golden_db, fake_client, rdb
     truly = {k for k, b in bodies.items() if "늦" in b}                       # 뒤집지 않은 판정의 same
     assert r.n_same == len(truly)                                             # 3표가 원래 판정으로 돌아와 2/3
     assert r.n_stable == len(truly - flipped) < r.n_same                      # 게이트는 흔들리지 않은 same만
-    assert r.passed == (r.n_stable >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
+    assert r.passed == (r.n_stable_capped >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
     note = r.note(TODAY)
-    assert f"관련 {len(keys)}→{r.n_stable}(흔들림 {len(flipped)})" in note and len(note) <= 200
+    assert f"관련 {len(keys)}→{r.n_stable}(흔들림 {len(flipped)}" in note and len(note) <= 200
     n1 = _n_narrow(fake_client)
     nb = lambda n: -(-n // review.BATCH)                                      # noqa: E731
     assert n1 - n0 == 2 * nb(len(keys)) + nb(len(flipped))                    # 묶음 수: 1표·2표 + 갈린 글 3표

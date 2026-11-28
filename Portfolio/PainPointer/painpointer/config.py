@@ -102,6 +102,10 @@ SHOW_ATTEMPTS = os.getenv("PP_SHOW_ATTEMPTS", "1") == "1"
 SAMPLE_MAX = 800
 MIN_RELEVANT = 30
 MIN_MONTHS = 3
+# 관문의 관련 수는 한 글쓴이(고정닉 id·유동닉 IP 대역)당 이만큼까지만 센다. 식별 안 되는 글은 한 건씩.
+# 왜(2026-11-29, Paul Graham "몇 명이 원하나"·Hamming "목소리 큰 소수"): #10 관련 93건 중 18건을 한 IP 대역이 썼다.
+# 유동닉 IP 대역은 여러 사람을 한 명으로 묶을 수 있어 1이 아니라 3으로 둔다(기존 승격 리포트 결과는 그대로).
+AUTHOR_CAP = int(os.getenv("PP_AUTHOR_CAP", "3"))
 WINDOW_MONTHS = 12
 FAILED_WARN_RATIO = 0.05
 QUOTE_MAX_CHARS = 120

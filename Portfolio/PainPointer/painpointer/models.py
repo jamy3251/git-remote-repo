@@ -91,6 +91,10 @@ class Metrics:
     n_relevant_semantic: int = 0
     semantic: dict | None = None
     n_promo: int = 0                 # 판정 전에 규칙으로 뺀 홍보 글(적중 수에 안 들어감)
+    # 깊이·쏠림(2026-11-29): 관문은 n_relevant_capped(한 글쓴이당 AUTHOR_CAP건까지)로 잰다
+    n_relevant_capped: int | None = None
+    top_author_posts: int = 0        # 한 글쓴이(식별된 경우)가 쓴 관련 글 최다 수
+    peak_month_share: float | None = None   # 관련 글이 가장 많은 달의 비중(한때 몰림인지)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
