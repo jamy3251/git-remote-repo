@@ -301,3 +301,46 @@ def test_review_failed_skips_revalidation_and_clear_restores(due_setup, rdb):
     assert "old91" in {d.pain for d in due}
     with pytest.raises(ValueError):
         promotion.mark_review([ids["old91"]], "maybe")
+
+
+def test_passed_report_is_reviewed_with_narrow_criterion_and_cached(golden_db, fake_client, rdb, monkeypatch):
+    from painpointer.llm import load_prompt
+    from painpointer.radar import review
+    from painpointer.textnorm import prompt_hash
+    pm = _map(golden_db, fake_client)
+    promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None, scope="promotion")
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=10, db_path=golden_db, today=TODAY)
+    top = next(d for d in s.done if d["pain"] == "배달이 늦게 온다")
+    assert top["status"] == "passed" and top["review"] in ("passed", "failed")
+    row = next(r for r in _queue_rows(rdb) if r["pain"] == "배달이 늦게 온다")
+    assert row["status"] == "passed" and row["review_verdict"] == top["review"]   # 리포트 상태는 그대로, 표시만
+    assert row["review_note"].startswith("좁은 기준") and "→" in row["review_note"]
+    assert all("review" not in d for d in s.done if d["status"] != "passed")     # 미달 리포트는 다시 보지 않는다
+
+    r = review.review_report(top["report_id"], llm=llm, db_path=golden_db)
+    assert r.n_new == 0                                              # 다시 판정한 글은 judgments에 남아 다시 사지 않는다
+    assert 0 < r.n_same < r.n_before                                 # "지연"·"배달"만 말한 글은 빠진다
+    conn = db.open_read(golden_db)
+    try:
+        ph = prompt_hash(load_prompt("classify_narrow"))
+        n = conn.execute("SELECT COUNT(*) FROM judgments WHERE prompt_hash=? AND relevant=1", (ph,)).fetchone()[0]
+    finally:
+        conn.close()
+    assert n >= r.n_same
+    assert r.passed == (r.n_same >= config.MIN_RELEVANT and len(r.months) >= config.MIN_MONTHS)
+
+
+def test_review_can_be_skipped_and_budget_stop_leaves_no_mark(golden_db, fake_client, rdb, monkeypatch):
+    pm = _map(golden_db, fake_client)
+    promotion.enqueue_map(pm.id, embedder=HashEmbedder(), db_path=golden_db)
+    llm = LLM(golden_db, client=fake_client, sleep=lambda *_: None, scope="promotion")
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=1, db_path=golden_db, today=TODAY,
+                                 review=False)
+    assert all("review" not in d for d in s.done)
+    assert all(r["review_verdict"] is None for r in _queue_rows(rdb))
+    monkeypatch.setattr(config, "REVIEW_EST_USD", 100.0)             # 다시 보기 견적이 남은 예산보다 크면 건너뛴다
+    s = promotion.run_promotions(llm=llm, embedder=HashEmbedder(), per_pool=10, db_path=golden_db, today=TODAY)
+    passed = [d for d in s.done if d["status"] == "passed"]
+    assert passed and all(d["review"] == "skipped" and "예산" in d["review_error"] for d in passed)
+    assert all(r["review_verdict"] is None for r in _queue_rows(rdb))

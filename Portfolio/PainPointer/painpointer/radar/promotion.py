@@ -280,10 +280,30 @@ def _report_once(row: dict, *, db_path, llm, embedder, today):
     return report
 
 
+def _review_passed(report_id: str, row: dict, *, llm, db_path, radar_path, today, say) -> dict:
+    """통과한 리포트를 좁은 기준으로 다시 보고 큐에 표시한다. 예산이 모자라거나 실패하면 표시 없이 남긴다."""
+    from ..llm import DailyLimitExceeded
+    from . import review
+    try:
+        llm.check_budget(config.REVIEW_EST_USD, scope="promotion")
+        r = review.review_report(report_id, llm=llm, db_path=db_path, progress=say)
+    except DailyLimitExceeded as e:
+        return {"review": "skipped", "review_error": f"예산: {e}"[:200]}
+    except Exception as e:                           # noqa: BLE001 — 다시 보기 실패가 승격 기록을 막지 않게
+        return {"review": "skipped", "review_error": f"{type(e).__name__}: {e}"[:200]}
+    verdict = "passed" if r.passed else "failed"
+    mark_review([row["id"]], verdict, r.note(today), radar_path=radar_path)
+    say(f"  다시 보기 #{row['id']} {verdict} — {r.note(today)}")
+    return {"review": verdict, "review_note": r.note(today)}
+
+
 def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path | None = None,
               radar_path: str | Path | None = None, today: date | None = None, progress=None,
-              due_info: dict[int, dict] | None = None) -> RunSummary:
-    """rows를 차례로 리포트로 돌린다. kind: promote | revalidate. llm은 scope='promotion'이어야 한다."""
+              due_info: dict[int, dict] | None = None, review: bool = True) -> RunSummary:
+    """rows를 차례로 리포트로 돌린다. kind: promote | revalidate. llm은 scope='promotion'이어야 한다.
+
+    review: 게이트를 통과한 리포트를 좁은 기준으로 다시 보고(radar/review.py) 큐에 표시한다. 미달이면 재검증에서 빠진다.
+    """
     from ..llm import DailyLimitExceeded
     if getattr(llm, "scope", None) != "promotion":
         raise ValueError("승격·재검증은 LLM(scope='promotion')으로만 돌린다(승격 몫 일 $2, 사용자 몫 $1 보장)")
@@ -343,19 +363,23 @@ def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path
         finally:
             conn.close()
         rec = {"id": row["id"], "pain": row["pain"], "status": status, "report_id": report_id, "kind": kind}
+        if review and status == "passed":
+            rec.update(_review_passed(report_id, row, llm=llm, db_path=db_path, radar_path=radar_path,
+                                      today=today, say=say))
         (s.errors if status == "error" else s.done).append({**rec, "error": err} if err else rec)
     return s
 
 
 def run_promotions(*, llm, embedder, per_pool: int = WEEKLY_PER_POOL, db_path=None, radar_path=None,
-                   today: date | None = None, progress=None, min_potential: int = MIN_POTENTIAL) -> RunSummary:
+                   today: date | None = None, progress=None, min_potential: int = MIN_POTENTIAL,
+                   review: bool = True) -> RunSummary:
     conn = radar_db.open_read(radar_path)
     try:
         rows = select_batch(conn, per_pool, min_potential=min_potential)
     finally:
         conn.close()
     return run_items(rows, kind="promote", llm=llm, embedder=embedder, db_path=db_path, radar_path=radar_path,
-                     today=today, progress=progress)
+                     today=today, progress=progress, review=review)
 
 
 # ---- 재검증(D16) ----
@@ -446,7 +470,8 @@ def revalidation_due(*, embedder, db_path: str | Path | None = None, radar_path:
 
 
 def run_revalidations(*, llm, embedder, db_path=None, radar_path=None, today: date | None = None,
-                      progress=None, min_potential: int = MIN_POTENTIAL) -> tuple[RunSummary, list[Due]]:
+                      progress=None, min_potential: int = MIN_POTENTIAL,
+                      review: bool = True) -> tuple[RunSummary, list[Due]]:
     due, left = revalidation_due(embedder=embedder, db_path=db_path, radar_path=radar_path, today=today,
                                  min_potential=min_potential)
     picked = due[:left]
@@ -457,7 +482,7 @@ def run_revalidations(*, llm, embedder, db_path=None, radar_path=None, today: da
         conn.close()
     info = {d.queue_id: {"new_keys": d.new_keys, "age_days": d.age_days} for d in picked}
     s = run_items(rows, kind="revalidate", llm=llm, embedder=embedder, db_path=db_path, radar_path=radar_path,
-                  today=today, progress=progress, due_info=info)
+                  today=today, progress=progress, due_info=info, review=review)
     return s, due[left:]
 
 

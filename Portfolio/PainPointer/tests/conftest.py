@@ -142,6 +142,18 @@ class FakeMessages:
             raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
         if "terms" in schema_keys:
             out = {"terms": self.p.expand_terms}
+        elif "judgments" in schema_keys and "label" in req["output_config"]["format"]["schema"]["properties"][
+                "judgments"]["items"]["properties"]:
+            # 좁은 기준 다시 보기: "늦"을 직접 말한 글만 same(“지연”·“배달”만 있는 글은 other/none)
+            items = []
+            for pid, block in re.findall(r'<post id="(\d+)">(.*?)</post>', user, re.S):
+                lines = [l for l in block.strip().split(chr(10)) if l.strip()]
+                body = lines[-1] if lines else ""
+                sent = body.split(" (글")[0]
+                same = "늦" in body
+                items.append({"id": pid, "label": "same" if same else ("other" if "지연" in body else "none"),
+                              "evidence": sent if same else ""})
+            out = {"judgments": items}
         elif "judgments" in schema_keys:
             items = []
             for pid, block in re.findall(r'<post id="(\d+)">(.*?)</post>', user, re.S):

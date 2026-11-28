@@ -28,6 +28,9 @@ HANCRAWLER_DATA = Path(os.getenv("PP_HANCRAWLER_DATA", ROOT.parent.parent / "Dat
 
 MODEL_CLASSIFY = os.getenv("PP_MODEL_CLASSIFY", "").strip()
 MODEL_COACH = os.getenv("PP_MODEL_COACH", "").strip()
+# 승격 다시 보기(좁은 기준). 기본값은 2026-11-28 좁은 기준 실측에 쓴 모델(MODEL_COACH의 sonnet-5는 같은 글에서 31→23으로 더 짰다)
+MODEL_REVIEW = os.getenv("PP_MODEL_REVIEW", "claude-sonnet-5-5").strip()
+REVIEW_EST_USD = float(os.getenv("PP_REVIEW_EST_USD", "0.4"))  # 다시 보기 1건 사전 견적(11-28 실측 관련 93~113건 Sonnet)
 DAILY_LLM_LIMIT = int(os.getenv("PP_DAILY_LLM_LIMIT", "5000"))
 LLM_CONCURRENCY = int(os.getenv("PP_LLM_CONCURRENCY", "8"))
 # 비용 가드(2026-09-29). 일일 호출 상한과 별개로 달러 예산을 건다. 5000회 상한만으로는 최악 하루 ~$40.

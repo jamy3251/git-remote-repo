@@ -19,7 +19,7 @@
   python -m painpointer radar-link --report <리포트 id> --field ai [--limit 10] [--no-gap]   # 연결층(LLM, 레이더 예산)
   python -m painpointer radar-promote enqueue --map <지도 id> [--target ...] [--no-screen]   # 지도 묶음 → 승격 큐 + 아이템 가능성 판정
   python -m painpointer radar-promote screen                          # 판정 안 된 큐 항목 판정(레이더 예산)
-  python -m painpointer radar-promote run [--first | --per-pool 2] [--min-potential 3]   # 아이템 가능성 높은 순 승격(승격 예산 일 $2)
+  python -m painpointer radar-promote run [--first | --per-pool 2] [--min-potential 3] [--no-review]   # 아이템 가능성 높은 순 승격(승격 예산 일 $2), 통과 리포트는 좁은 기준으로 다시 봄
   python -m painpointer radar-promote due | revalidate | list        # 재검증 대상(D16, LLM 없음) · 실행 · 큐 현황
   python -m painpointer radar-promote review --ids 16 10 --verdict failed --note "..."   # 다시 본 결과 표시(미달은 재검증 제외)
 """
@@ -407,14 +407,16 @@ def cmd_radar_promote(a):
     if a.action == "run":
         per = promotion.FIRST_RUN_PER_POOL if a.first else a.per_pool
         s = promotion.run_promotions(llm=llm, embedder=emb, per_pool=per, db_path=a.db, progress=_print,
-                                     min_potential=a.min_potential)
+                                     min_potential=a.min_potential, review=not a.no_review)
     else:
         s, later = promotion.run_revalidations(llm=llm, embedder=emb, db_path=a.db, progress=_print,
-                                               min_potential=a.min_potential)
+                                               min_potential=a.min_potential, review=not a.no_review)
         if later:
             _print(f"월 상한으로 다음 달로 넘긴 재검증 {len(later)}건")
     for d in s.done:
-        _print(f"  #{d['id']} {d['status']} 리포트 {d['report_id']} — {d['pain']}")
+        rv = {"passed": " · 좁은 기준 통과", "failed": " · 좁은 기준 미달",
+              "skipped": f" · 다시 보기 못 함({d.get('review_error', '')})"}.get(d.get("review", ""), "")
+        _print(f"  #{d['id']} {d['status']}{rv} 리포트 {d['report_id']} — {d['pain']}")
     for d in s.errors:
         _print(f"  #{d['id']} 오류 {d['error']} — {d['pain']}")
     if s.stopped:
@@ -529,6 +531,7 @@ def main(argv=None):
     rp.add_argument("--map"); rp.add_argument("--target")
     rp.add_argument("--first", action="store_true", help="첫 실행: 풀당 10개")
     rp.add_argument("--per-pool", type=int, default=2)
+    rp.add_argument("--no-review", action="store_true", help="run·revalidate: 통과 리포트의 좁은 기준 다시 보기 생략")
     rp.set_defaults(func=cmd_radar_promote)
     a = p.parse_args(argv)
     a.db = Path(a.db)
