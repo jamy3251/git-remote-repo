@@ -138,6 +138,8 @@ class FakeMessages:
             n = len(self.p.calls)
         user = req["messages"][0]["content"]
         schema_keys = set(req["output_config"]["format"]["schema"]["properties"])
+        if self.p.auth_fail_predicate and self.p.auth_fail_predicate(req, n):
+            raise auth_error()
         if self.p.fail_predicate and self.p.fail_predicate(req, n):
             raise anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
         if "terms" in schema_keys:
@@ -209,10 +211,20 @@ class FakeMessages:
         return _Resp(json.dumps(out, ensure_ascii=False), req["model"])
 
 
+def auth_error() -> anthropic.AuthenticationError:
+    """실제 SDK가 던지는 것과 같은 401(키 거부) 예외."""
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    body = {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}
+    resp = httpx.Response(401, request=req, json=body)
+    return anthropic.AuthenticationError("Error code: 401 - invalid x-api-key", response=resp, body=body)
+
+
 class FakeClient:
     def __init__(self, *, fail_predicate=None, fabricate=False, garbage=False, bad_cluster_ids=False,
-                 judgment_override=None, expand_terms=None, drop_ids=None):
+                 judgment_override=None, expand_terms=None, drop_ids=None, auth_fail_predicate=None):
+        """fail_predicate(req, n): 참이면 연결 오류(재시도 대상). auth_fail_predicate(req, n): 참이면 401 키 거부."""
         self.drop_ids = set(drop_ids or [])
+        self.auth_fail_predicate = auth_fail_predicate
         self.calls: list[dict] = []
         self.lock = threading.Lock()
         self.fail_predicate = fail_predicate

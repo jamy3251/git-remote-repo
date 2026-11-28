@@ -9,7 +9,9 @@
   수백 건 스파이크가 일주일 내내 기준을 부풀리지 않게.
 - 같은 소스 2일 연속 실패/의심이면 웹훅(토큰은 .env). 전송 실패는 로그만.
 - 수집 후 post_embeddings 배치 → 불편 추출(의미 검색 풀, 하루 상한·달러 예산 안에서) → source_candidates 갱신.
-  후처리 단계는 하루 1회, 실패해도 배치는 성공(로그만).
+  후처리 단계는 하루 1회, 실패해도 배치는 계속(로그만). 단 불편 추출이 예외로 실패하면(API 키 거부 401·403 포함)
+  웹훅을 보내고 extract_error에 남긴다 → `collect` CLI가 0이 아닌 종료 코드로 끝나 작업 스케줄러에 실패가 보인다
+  (2026-10-29~11-23 키 거부 동안 배치가 성공으로 보고하며 추출을 조용히 건너뛴 사고). 수집한 글은 그 전에 저장된다.
 """
 from __future__ import annotations
 
@@ -92,6 +94,7 @@ class Collector:
         self.delay = delay
         self.lock = Lock(lock_path or config.LOCK_PATH)
         self.fetch_body = fetch_body
+        self.extract_error: str | None = None   # 불편 추출이 예외로 실패한 사유(CLI 종료 코드용)
 
     # ---- 실행 기록 ----
     def _last_ok(self, conn, source, board) -> str | None:
@@ -218,7 +221,7 @@ class Collector:
     # ---- 불편 추출(의미 검색 풀) ----
     def extract_pains(self, watch: list[dict], *, progress=None) -> dict | None:
         from .discover import extract_pending
-        from .llm import DailyLimitExceeded
+        from .llm import DailyLimitExceeded, LLMAuthError
         boards = [(w["source"], w["board"]) for w in watch]
         if not boards:
             return None
@@ -229,10 +232,15 @@ class Collector:
             if progress:
                 progress(f"불편 추출 건너뜀 — {e}")
             return None
-        except Exception as e:  # noqa: BLE001
-            log_event("extract_failed", error=f"{type(e).__name__}: {e}"[:300])
+        except Exception as e:  # noqa: BLE001 — LLMAuthError 포함
+            err = f"{type(e).__name__}: {e}"[:300]
+            self.extract_error = err
+            auth = isinstance(e, LLMAuthError)
+            log_event("extract_failed", error=err, auth=auth)
+            head = "API 키 거부로 불편 추출 실패 — .env의 ANTHROPIC_API_KEY 확인" if auth else "불편 추출 실패"
             if progress:
-                progress(f"불편 추출 실패(배치는 계속) — {type(e).__name__}")
+                progress(f"{head}(수집은 저장됨) — {err[:120]}")
+            self.webhook(config.WEBHOOK_URL, f"[PainPointer] {head}: {err[:200]}")
             return None
         log_event("extract", **r)
         if progress:

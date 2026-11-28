@@ -26,7 +26,7 @@ from dccrawler.models import Post
 from . import config, db
 from .aggregate import month_of
 from .guard import INJECTION_RE
-from .llm import LLM, LLMError, estimate_tokens, load_prompt, price_of
+from .llm import LLM, LLMAuthError, LLMError, estimate_tokens, load_prompt, price_of
 from .models import Judgment, QuoteCandidate
 from .textnorm import clip_quote, excerpt_context, prompt_hash, verify_quote
 
@@ -241,6 +241,8 @@ def classify(sample: list[Post], pain: str, target: str, pain_hash: str, llm: LL
             raw = llm.call("classify", model, system, build_user(pain, target, batch), schema=JUDGMENT_SCHEMA,
                            prompt_hash=ph, max_tokens=OUT_TOKENS_PER_POST * len(batch) + 60, retries=3,
                            job_id=job_id, required=("judgments",))
+        except LLMAuthError:
+            raise                       # 키 거부를 판정 실패로 삼키면 리포트가 '근거 부족'으로 둔갑한다
         except LLMError as e:
             return [(_failed(p, model=model, ph=ph, pain_hash=pain_hash, error=str(e)), 0) for p in batch], 1
         by_id: dict[str, dict] = {}

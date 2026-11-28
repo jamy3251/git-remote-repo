@@ -29,7 +29,7 @@ from .aggregate import cluster_stats, month_of
 from .classify import BODY_MAX_CHARS, _post_block, stratified_sample
 from .guard import INJECTION_RE as _INJECTION_RE
 from .cluster import _labels
-from .llm import LLM, LLMError, estimate_tokens, load_prompt, price_of
+from .llm import LLM, LLMAuthError, LLMError, estimate_tokens, load_prompt, price_of
 from .log import log_event
 from .search import dedup
 from .textnorm import clip_quote, mask_author, prompt_hash, text_hash, verify_quote
@@ -217,6 +217,8 @@ def extract(sample: list[Post], llm: LLM, *, db_path: str | Path, model: str | N
             raw = llm.call("discover", model, system, user, schema=EXTRACT_SCHEMA, prompt_hash=ph,
                            max_tokens=OUT_TOKENS_PER_POST * len(batch) + 60, retries=3, job_id=job_id,
                            required=("extracts",))
+        except LLMAuthError:
+            raise                       # 키 거부는 글별 실패로 삼키지 않는다(수집 배치가 알아채야 함)
         except LLMError:
             return [Extract(post_key=p.key, pain="", intensity=0, quote="", status="failed") for p in batch]
         by_id: dict[str, dict] = {}

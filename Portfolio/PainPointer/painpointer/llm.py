@@ -38,6 +38,11 @@ class DailyLimitExceeded(LLMError):
     pass
 
 
+class LLMAuthError(LLMError):
+    """API 키 거부(401)·권한 없음(403). 재시도해도 같고, 일괄 작업이 삼키면 안 된다
+    (2026-10-29~11-23 키 거부 동안 수집 배치가 성공으로 보고하며 불편 추출을 조용히 건너뛴 사고)."""
+
+
 class LLMOutputError(LLMError):
     """응답이 JSON이 아니거나 스키마 필수 키가 없음."""
 
@@ -388,8 +393,13 @@ class LLM:
                 last_err = e
                 self._record(stage, model, prompt_hash, req, None, None, "failed", f"{type(e).__name__}: {e}",
                              int((time.perf_counter() - t0) * 1000), job_id, **rec)
+            except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+                # 키 거부·권한 없음: 재시도 없이 전용 예외로 올려 일괄 작업이 멈추게 한다
+                self._record(stage, model, prompt_hash, req, None, None, "failed", f"{type(e).__name__}: {e}",
+                             int((time.perf_counter() - t0) * 1000), job_id, **rec)
+                raise LLMAuthError(f"{stage}: API 키 거부 — {type(e).__name__}: {getattr(e, 'message', e)}") from e
             except anthropic.APIStatusError as e:
-                # 400/401/403/404 등은 재시도해도 같다
+                # 400/404 등은 재시도해도 같다
                 self._record(stage, model, prompt_hash, req, None, None, "failed", f"{type(e).__name__}: {e}",
                              int((time.perf_counter() - t0) * 1000), job_id, **rec)
                 raise LLMError(f"{stage}: {type(e).__name__}: {getattr(e, 'message', e)}") from e

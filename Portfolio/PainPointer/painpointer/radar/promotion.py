@@ -191,7 +191,7 @@ def screen_pending(*, llm, radar_path=None, ids: list[int] | None = None, batch:
                    progress=None) -> dict:
     """potential_at이 없는 queued 항목(또는 ids)을 판정한다. 예산 초과·실패 묶음은 판정 없이 남긴다(중간값)."""
     from ..guard import looks_injected, with_doc_rule
-    from ..llm import DailyLimitExceeded, LLMError, load_prompt
+    from ..llm import DailyLimitExceeded, LLMAuthError, LLMError, load_prompt
     from ..textnorm import prompt_hash
     say = progress or (lambda *_: None)
     conn = radar_db.open_read(radar_path)
@@ -218,6 +218,8 @@ def screen_pending(*, llm, radar_path=None, ids: list[int] | None = None, batch:
             stats["stopped"] = str(e)
             stats["n_failed"] += len(rows) - i
             break
+        except LLMAuthError:
+            raise                       # 키 거부는 묶음 실패로 넘기지 않는다
         except LLMError:
             stats["n_failed"] += len(chunk)
             continue
@@ -282,13 +284,15 @@ def _report_once(row: dict, *, db_path, llm, embedder, today):
 
 def _review_passed(report_id: str, row: dict, *, llm, db_path, radar_path, today, say) -> dict:
     """통과한 리포트를 좁은 기준으로 다시 보고 큐에 표시한다. 예산이 모자라거나 실패하면 표시 없이 남긴다."""
-    from ..llm import DailyLimitExceeded
+    from ..llm import DailyLimitExceeded, LLMAuthError
     from . import review
     try:
         llm.check_budget(config.REVIEW_EST_USD, scope="promotion")
         r = review.review_report(report_id, llm=llm, db_path=db_path, progress=say)
     except DailyLimitExceeded as e:
         return {"review": "skipped", "review_error": f"예산: {e}"[:200]}
+    except LLMAuthError:
+        raise                                        # 키 거부는 배치를 멈춘다(run_items가 처리)
     except Exception as e:                           # noqa: BLE001 — 다시 보기 실패가 승격 기록을 막지 않게
         return {"review": "skipped", "review_error": f"{type(e).__name__}: {e}"[:200]}
     verdict = "passed" if r.passed else "failed"
@@ -304,7 +308,7 @@ def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path
 
     review: 게이트를 통과한 리포트를 좁은 기준으로 다시 보고(radar/review.py) 큐에 표시한다. 미달이면 재검증에서 빠진다.
     """
-    from ..llm import DailyLimitExceeded
+    from ..llm import DailyLimitExceeded, LLMAuthError
     if getattr(llm, "scope", None) != "promotion":
         raise ValueError("승격·재검증은 LLM(scope='promotion')으로만 돌린다(승격 몫 일 $2, 사용자 몫 $1 보장)")
     db_path = Path(db_path or config.DB_PATH)
@@ -329,7 +333,9 @@ def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path
             report = _report_once(row, db_path=db_path, llm=llm, embedder=embedder, today=today)
             status = "failed_gate" if report.metrics.insufficient else "passed"
             report_id = report.id
-        except DailyLimitExceeded as e:              # 사전 견적보다 비싼 리포트 — 되돌리고 이월
+        except (DailyLimitExceeded, LLMAuthError) as e:
+            # 사전 견적보다 비싼 리포트, 또는 API 키 거부 — 되돌리고 이월.
+            # 키 거부를 failed_gate로 남기면 '근거 부족'으로 둔갑한다(2026-10-29~11-23 사고)
             conn = radar_db.open_write(radar_path)
             try:
                 with conn:
@@ -337,7 +343,9 @@ def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path
                                  (row["status"], _now(), row["id"]))
             finally:
                 conn.close()
-            s.carried, s.stopped = len(rows) - i, str(e)
+            s.carried = len(rows) - i
+            s.stopped = (f"API 키 거부로 중단 — .env의 ANTHROPIC_API_KEY를 확인하세요 ({e})"[:300]
+                         if isinstance(e, LLMAuthError) else str(e))
             break
         except Exception as e:                       # noqa: BLE001 — 한 항목 실패가 배치를 멈추지 않게
             status, err = "error", f"{type(e).__name__}: {e}"[:300]
@@ -364,8 +372,15 @@ def run_items(rows: list[dict], *, kind: str, llm, embedder, db_path: str | Path
             conn.close()
         rec = {"id": row["id"], "pain": row["pain"], "status": status, "report_id": report_id, "kind": kind}
         if review and status == "passed":
-            rec.update(_review_passed(report_id, row, llm=llm, db_path=db_path, radar_path=radar_path,
-                                      today=today, say=say))
+            try:
+                rec.update(_review_passed(report_id, row, llm=llm, db_path=db_path, radar_path=radar_path,
+                                          today=today, say=say))
+            except LLMAuthError as e:                # 리포트는 기록됐으니 그대로 두고 다시 보기만 건너뛴 채 멈춘다
+                rec.update({"review": "skipped", "review_error": f"{type(e).__name__}: {e}"[:200]})
+                s.done.append(rec)
+                s.carried = len(rows) - i - 1
+                s.stopped = f"API 키 거부로 중단 — .env의 ANTHROPIC_API_KEY를 확인하세요 ({e})"[:300]
+                break
         (s.errors if status == "error" else s.done).append({**rec, "error": err} if err else rec)
     return s
 

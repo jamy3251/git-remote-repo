@@ -100,7 +100,9 @@ def test_insufficient_when_months_below_3(tmp_db, fake_client):
     assert r.metrics.n_relevant == 40 and r.metrics.months_present == 2 and r.metrics.insufficient
 
 
-def test_sampled_report_labels_and_seeded_sample(tmp_db, fake_client):
+def test_sampled_report_labels_and_seeded_sample(tmp_db, fake_client, monkeypatch):
+    # 검사하는 값(표본 800·캐시 수)은 묶음 크기와 무관 → 묶음 10으로 호출 수를 1/10로(800회×2 → 80회, 약 37초 → 수 초)
+    monkeypatch.setattr(config, "CLASSIFY_BATCH", 10)
     llm = LLM(tmp_db, client=fake_client, sleep=lambda *_: None)
     st = Store(tmp_db); st.upsert_posts(golden_posts(2400)); st.close()
     r, h = generate_report(_req(), db_path=tmp_db, llm=llm, embedder=None, today=TODAY)

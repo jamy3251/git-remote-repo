@@ -91,6 +91,9 @@ def cmd_collect(a):
     res = c.run(a.source, progress=_print)
     for r in res:
         _print(f"  {r['source']}/{r['board']}: {r['status']} 신규 {r['n_new']}" + (f" — {r['error']}" if r['error'] else ""))
+    if c.extract_error:
+        # 작업 스케줄러의 LastTaskResult가 실패로 보이게 0이 아닌 코드로 끝낸다
+        raise SystemExit(f"불편 추출 실패 — {c.extract_error[:200]}")
 
 
 def cmd_embed_posts(a):
@@ -475,6 +478,14 @@ def cmd_status(a):
         spent = sum(cost_usd(r[0], r[1] or 0, r[2] or 0) for r in conn.execute(
             "SELECT model, SUM(input_tokens), SUM(output_tokens) FROM llm_calls WHERE ts >= ? GROUP BY model", (day,)))
         _print(f"\n[LLM] 오늘 ${spent:.2f} / 예산 ${config.DAILY_BUDGET_USD:.2f} (PP_DAILY_BUDGET_USD)")
+        n_fail = conn.execute("SELECT COUNT(*) FROM llm_calls WHERE ts >= ? AND status='failed'", (day,)).fetchone()[0]
+        last_err = conn.execute("SELECT error FROM llm_calls WHERE ts >= ? AND status='failed' AND error IS NOT NULL"
+                                " ORDER BY ts DESC, id DESC LIMIT 1", (day,)).fetchone()
+        last_err = (last_err[0] or "") if last_err else ""
+        _print(f"  오늘 실패 {n_fail}회" + (f" · 마지막 오류: {last_err[:80]}" if last_err else ""))
+        if last_err and any(k in last_err.lower() for k in ("401", "authentication", "permission")):
+            _print("  ⚠ 마지막 LLM 오류가 API 키 거부(401·권한)입니다 — .env의 ANTHROPIC_API_KEY를 확인하세요."
+                   " 수집 배치의 불편 추출과 리포트 판정이 멈춰 있을 수 있습니다.")
         _print(f"  오늘 {n_today}/{config.DAILY_LLM_LIMIT}회 ({n_today * 100 // max(1, config.DAILY_LLM_LIMIT)}%) · 입력 {tok[0]:,} / 출력 {tok[1]:,} 토큰 · 묶음 {config.CLASSIFY_BATCH}건/호출 · classify={config.MODEL_CLASSIFY or '(없음)'} coach={config.MODEL_COACH or '(없음)'}")
         _print("\n[최근 잡]")
         for r in conn.execute("SELECT id, status, stage, report_id, created_at, error FROM jobs ORDER BY created_at DESC LIMIT 5"):
