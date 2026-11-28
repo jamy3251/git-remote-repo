@@ -110,7 +110,7 @@ describe("queue, time limit and worktree on a running runner", () => {
     const { session } = (await r.json()) as { session: SessionInfo };
     expect(session.cwd).toContain(".devhub-worktrees");
     const entry = await entryOf(session.id);
-    expect(entry.worktree).toMatchObject({ state: "kept", branch: expect.stringMatching(/^devhub\//), original: path.join(repo, "app") });
+    expect(entry.worktree).toMatchObject({ state: "kept", branch: expect.stringMatching(/^devhub\//), original: fs.realpathSync.native(path.join(repo, "app")) });
     expect(entry.git?.files).toEqual(["app/a.txt"]);
     expect(fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8")).toBe("one\n");
 

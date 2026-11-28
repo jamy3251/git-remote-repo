@@ -10,7 +10,8 @@ import { briefingText, findTemplateRoot, issuePrompt, listTemplates, nextBriefin
 import { compactHandoffs, initHandoffs, listHandoffs, writeHandoff } from "../src/handoff.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "../src/worktree.js";
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-team-"));
+// Real path: on Windows CI the temp folder is an 8.3 short name (RUNNER~1); results come back long.
+const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "devhub-team-")));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const DAY = 24 * 60 * 60_000;
