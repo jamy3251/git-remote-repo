@@ -64,6 +64,8 @@
     if (mut && mut.m.strands) level = Object.assign({}, level, { strands: Math.max(6, Math.round(level.strands * mut.m.strands)) });
     if (run && isBoss(run.stage)) level = Object.assign({}, level, { strands: Math.round(level.strands * C.RUN.boss.portion) });
     if (mods.portion !== 1 || mods.hot) level = Object.assign({}, level, { strands: Math.round(level.strands * mods.portion), brothTemp: level.brothTemp + (level.cold ? 0 : mods.hot) });      // 판 보상의 대가
+    // 가닥 수 상한: 보스(1.6배)·실국수(1.6배)·곱빼기(1.3배)가 겹치면 130가닥을 넘어 물리만 한 프레임 25ms(데스크톱 기준)가 걸렸다
+    if (level.strands > C.MAX_STRANDS) level = Object.assign({}, level, { strands: C.MAX_STRANDS });
     chaos = null; chaosN = 0; chaosPts = 0; boilAdd = 0; R.flyAt = null; document.body.classList.remove('blackout'); document.body.classList.remove('phone'); nextChaos = (run && run.stage >= 1 && !q.has('nochaos')) || q.has('chaos') ? (q.has('chaos') ? 6 : 6 + Math.random() * 6) : 1e9;
     hotPts = 0; danger = null; failWhy = null; bite = { n: 0, tsum: 0, heat: 0, idle: 0, sp: 0 }; bites = [0, 0, 0]; combo = 0; bestCombo = 0;
     coach = (!DEMO && !q.has('auto') && key === 'ramen' && !save.runs && !save.cleared.ramen && !ev) ? 0 : -1; coachT = 0;     // 첫 라면은 한 단계씩 알려 준다
@@ -905,8 +907,22 @@
 
   // ---------- 프레임 ----------
   var last = 0, acc = 0;
+  // 느린 기기: 먹는 중 프레임이 slowMs 보다 오래 걸리는 상태가 slowFor 초 이어지면 화면 품질을 한 단계 내린다(?q= 로 고정하면 안 바꾼다)
+  var slowEma = 16, slowT = 0, QA = { slowMs: 26, slowFor: 2.5 };
+  function watchSpeed(ms) {
+    if (q.get('q') !== null || DEMO || R.quality >= 2 || document.hidden) return;
+    slowEma += (Math.min(ms, 100) - slowEma) * 0.1;      // 한 번 크게 끊긴 프레임(셰이더 준비 등)이 혼자 판정을 좌우하지 않게 100ms 로 자른다
+    slowT = slowEma > QA.slowMs ? slowT + Math.min(ms, 250) / 1000 : 0;      // 실제로 흐른 시간으로 센다(게임 dt 는 0.05 로 잘려 느린 기기일수록 늦게 걸렸다)
+    if (slowT > QA.slowFor) {
+      slowT = 0; slowEma = 16; R.setQuality(R.quality + 1);
+      try { localStorage.setItem('wtf.q', String(R.quality)); } catch (e) {}
+      toast(R.quality === 1 ? '화면 품질을 조금 낮췄다' : '화면 품질을 낮췄다');
+    }
+  }
   function frame(now) {
-    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    var dt = Math.min(0.05, (now - last) / 1000);
+    if (state === 'play' && introT <= 0) watchSpeed(now - last);
+    last = now;
     if (state === 'play' && introT > 0) {          // 시작 연출: 등 뒤에서 보다가 그 사람의 눈으로 들어간다. 그동안 시계는 멈춰 있다.
       var I = C.HEAD.intro, p = 1 - Math.max(0, Math.min(1, introT / I.fly)); p = p * p * (3 - 2 * p);
       introT -= dt; t += dt; driveHead(0);
@@ -971,6 +987,8 @@
     else if (DEMO) { save.on = {}; (q.get('items') || '').split(',').forEach(function (id) { if (id && id !== 'none') save.on[id] = 1; }); }   // items=grip,band 처럼 골라 켤 수 있다
     A.setVoice(!!save.voice && !DEMO);
     R.init();
+    var qs = q.get('q'), qsave = null; try { qsave = localStorage.getItem('wtf.q'); } catch (e) {}
+    R.setQuality(qs !== null ? +qs : qsave !== null ? +qsave : 0);
     var lv = C.LEVELS[q.get('level')] ? q.get('level') : 'ramen';
     if (q.get('event')) { ev = C.EVENTS.filter(function (x) { return x.id === q.get('event'); })[0] || null; if (ev) lv = ev.level; }
     newGame(lv);
@@ -989,7 +1007,7 @@
       for (k = 0; k < 140; k++) { t0 = performance.now(); R.frame(S, lastHand, t + k / 60, 0); gl.finish(); ts.push(performance.now() - t0); }
       ts = ts.slice(20).sort(function (a, b) { return a - b; }); sim.sort(function (a, b) { return a - b; });
       var ext = gl.getExtension('WEBGL_debug_renderer_info');
-      document.title = 'BENCH ' + innerWidth + 'x' + innerHeight + ' draw_avg=' + (ts.reduce(function (a, b) { return a + b; }) / ts.length).toFixed(2) + ' draw_p95=' + ts[113].toFixed(2) +
+      document.title = 'BENCH q' + R.quality + ' ' + innerWidth + 'x' + innerHeight + ' draw_avg=' + (ts.reduce(function (a, b) { return a + b; }) / ts.length).toFixed(2) + ' draw_p95=' + ts[113].toFixed(2) +
         ' sim_med=' + sim[100].toFixed(2) + ' sim_p95=' + sim[190].toFixed(2) + ' | ' + (ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '?');
       return;
     }

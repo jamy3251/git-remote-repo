@@ -7,7 +7,7 @@
   var R = { splash: 0, dbg: { drops: 0, hit1: 0, hit2: 0, hit3: 0 } }, renderer, scene, cam, sticks = [], fork, envTex;
   var tube, tubePos, tubeNor, tubeIdx, tubeGeo, tubeCol, tubeBase, topoSeen = -1, soupCol = new THREE.Color(), brothY = 0;
   var broth, soupTex, bumpTex, garnish, steam = [], cosT = [], sinT = [];
-  var rt, post, postScene, postCam, focus = 0.5;
+  var rt, post, postScene, postCam, focus = 0.5, keyLight;
   var plumb, fly;
   var pipCam;
   var wisps = [], wispI = 0, guide, person, danmuji = [], glassM, waterM;
@@ -88,7 +88,7 @@
     makeEnv();
 
     scene.add(new THREE.HemisphereLight(0xffe9cf, 0x2a1c12, 0.12));
-    var key = new THREE.DirectionalLight(0xfff1e0, C.ART.keyLight);
+    var key = keyLight = new THREE.DirectionalLight(0xfff1e0, C.ART.keyLight);
     key.position.set(0.25, 0.9, 0.35); key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0005; key.shadow.normalBias = 0.0025; key.shadow.radius = 5;
     var sc = key.shadow.camera; sc.left = sc.bottom = -0.42; sc.right = sc.top = 0.42; sc.near = 0.2; sc.far = 2;
@@ -265,6 +265,20 @@
 
     R.resize(); addEventListener('resize', R.resize);
     R.cam = cam;
+  };
+
+  // 화면 품질 단계. 0 높음(화소 최대 2배, 그림자 2048 부드럽게), 1 보통(화소 1배, 그림자 1024), 2 낮음(화소 0.7배, 그림자 끔).
+  // 느린 기기에서 게임이 버벅이면 game.js 가 한 단계씩 내린다(올리지는 않는다: 오르내림이 반복되면 더 거슬린다).
+  R.quality = 0;
+  R.setQuality = function (q) {
+    q = Math.max(0, Math.min(2, q | 0)); if (q === R.quality && R.qualitySet) return; R.qualitySet = true;
+    var was = renderer.shadowMap.enabled; R.quality = q;
+    renderer.setPixelRatio(q === 0 ? Math.min(devicePixelRatio, 2) : q === 1 ? 1 : 0.7);
+    renderer.shadowMap.enabled = q < 2; renderer.shadowMap.type = q === 0 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    var size = q === 0 ? 2048 : 1024;
+    if (keyLight.shadow.mapSize.x !== size) { keyLight.shadow.mapSize.set(size, size); if (keyLight.shadow.map) { keyLight.shadow.map.dispose(); keyLight.shadow.map = null; } }
+    if (was !== renderer.shadowMap.enabled || q > 0) scene.traverse(function (o) { if (o.material) [].concat(o.material).forEach(function (m) { m.needsUpdate = true; }); });
+    R.resize();
   };
 
   R.resize = function () {

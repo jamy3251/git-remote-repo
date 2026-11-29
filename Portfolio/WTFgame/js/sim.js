@@ -219,15 +219,20 @@
       var c = (cy * hz + cz) * hx + cx;
       cellOf[i] = c; next[i] = head[c]; if (head[c] < 0) touched[nt++] = c; head[c] = i;
     }
+    // 칸마다 목록은 번호가 큰 것부터 쌓인다(i 를 0 부터 넣으며 맨 앞에 끼우므로). 그래서 j > i 인 것만 보려면
+    // j 가 i 이하가 되는 순간 그 칸을 그만 보면 된다. 예전엔 끝까지 돌며 j < i 를 하나하나 버렸다. 계산 순서와 결과는 같다.
+    var sOf = S.strandOf;
+    if (!sOf) { sOf = S.strandOf = new Int32Array(n); for (i = 0; i < n; i++) sOf[i] = (i / nodes) | 0; }
     for (i = 0; i < n; i++) {
       var c0 = cellOf[i]; if (c0 < 0) continue;
       a = i * 3;
+      var si = sOf[i];
       for (var oy = -1; oy <= 1; oy++) for (var oz = -1; oz <= 1; oz++) {
         var base = c0 + (oy * hz + oz) * hx;
         for (var ox = -1; ox <= 1; ox++) {
           var j = head[base + ox];
-          while (j >= 0) {
-            if (j > i && !(j - i <= 2 && ((i / nodes) | 0) === ((j / nodes) | 0))) {
+          while (j > i) {
+            if (!(j - i <= 2 && sOf[j] === si)) {
               var b = j * 3, dx = x[b] - x[a], dy = x[b + 1] - x[a + 1], dz = x[b + 2] - x[a + 2];
               var d2 = dx * dx + dy * dy + dz * dz;
               if (d2 < d2min && d2 > 1e-12) {
