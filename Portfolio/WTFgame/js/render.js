@@ -8,7 +8,7 @@
   var tube, tubePos, tubeNor, tubeIdx, tubeGeo, tubeCol, tubeBase, topoSeen = -1, soupCol = new THREE.Color(), brothY = 0;
   var broth, soupTex, bumpTex, garnish, steam = [], cosT = [], sinT = [];
   var rt, post, postScene, postCam, focus = 0.5;
-  var plumb;
+  var plumb, fly;
   var pipCam;
   var wisps = [], wispI = 0, guide, person, danmuji = [], glassM, waterM;
   R.stickDbg = function () { return { pos: sticks[0].position.toArray(), vis: sticks[0].visible, scale: sticks[0].scale.toArray(), inScene: !!sticks[0].parent }; };
@@ -166,6 +166,12 @@
     part(new THREE.SphereGeometry(0.014, 14, 10), skin, 0, 0.352, 0.128).scale.set(0.9, 1, 1.25);
     part(new THREE.SphereGeometry(0.02, 16, 12), new THREE.MeshStandardMaterial({ color: 0x3a1512, roughness: 0.6 }), 0, 0.318, 0.139).scale.set(1.15, 0.8, 0.5);
     person.visible = false; scene.add(person);
+    // 파리(돌발 상황): 몸통과 날개 둘. 앉은 자리 둘레를 붕붕 돈다
+    fly = new THREE.Group();
+    var fb = new THREE.Mesh(new THREE.SphereGeometry(0.0022, 10, 8), new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4, metalness: 0.3 })); fb.scale.set(1, 0.8, 1.5); fly.add(fb);
+    var wm = new THREE.MeshBasicMaterial({ color: 0xd9e4ee, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+    [-1, 1].forEach(function (sg) { var w = new THREE.Mesh(new THREE.CircleGeometry(0.0026, 10), wm); w.position.set(sg * 0.0024, 0.0012, 0); w.rotation.set(-Math.PI / 2, 0, sg * 0.4); w.scale.set(1, 1.6, 1); fly.add(w); fly.userData['w' + sg] = w; });
+    fly.scale.setScalar(2.4); fly.visible = false; scene.add(fly);      // 실제보다 크게: 잘 보여야 웃기다
     pipCam = new THREE.PerspectiveCamera(30, 1.5, 0.05, 6); pipCam.position.set(0.80, 0.30, 0.17); pipCam.lookAt(0, 0.205, 0.15);
     stains = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 14), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), STAIN_MAX);
     stains.frustumCulled = false; stains.count = 0; scene.add(stains);
@@ -649,6 +655,7 @@
     for (var p = 0; p < PLY; p++) for (var s = 0; s < S.strands; s++) {       // 올마다 밝기와 색을 조금씩 다르게
       var v = 0.88 + r7() * 0.18, warm = (r7() - 0.5) * 0.05, per = S.nodes * SUB * RAD, st = (p * S.strands + s) * per;
       for (i = st; i < st + per; i++) {
+        if (T.rainbow && i === st) base.setHSL(((s * 0.137) % 1), 0.75, 0.6);      // 무지개 면: 가닥마다 다른 색
         j = i * 3; col[j] = Math.min(1, base.r * v + warm); col[j + 1] = base.g * v; col[j + 2] = Math.max(0, base.b * v - warm);
         if (i === st) { tubeBase[(p * S.strands + s) * 3] = col[j]; tubeBase[(p * S.strands + s) * 3 + 1] = col[j + 1]; tubeBase[(p * S.strands + s) * 3 + 2] = col[j + 2]; }
       }
@@ -799,6 +806,7 @@
         sticks[s].quaternion.setFromRotationMatrix(basis); sticks[s].scale.set(1, 1, R.wide || 1);
       }
     }
+    if (R.flyAt) { fly.visible = true; var ft = time * 9; fly.position.set(R.flyAt[0] + Math.sin(ft) * 0.012, R.flyAt[1] + 0.006 + Math.abs(Math.sin(ft * 1.7)) * 0.01, R.flyAt[2] + Math.cos(ft * 1.3) * 0.012); fly.rotation.y = ft; fly.userData.w1.rotation.z = Math.sin(time * 90) * 0.8; fly.userData['w-1'].rotation.z = -Math.sin(time * 90) * 0.8; } else fly.visible = false;
     // 고리가 곧 커서다: 가리키는 자리(면 높이)에 놓인다
     person.visible = (R.personK || 0) > 0.2;
     guide.visible = !!R.aim && !person.visible; if (R.aim) guide.position.set(R.aim[0], R.aim[1], R.aim[2]);

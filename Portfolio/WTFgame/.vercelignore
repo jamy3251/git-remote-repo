@@ -1,0 +1,5 @@
+spike/
+tools/
+.wtf_tmp/
+*.md
+!CREDITS.md

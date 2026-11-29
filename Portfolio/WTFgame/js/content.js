@@ -121,19 +121,19 @@
     // 앞의 일곱 가지만으로는 한 번에 두 가닥 분량(약 56마디)만 입에 들어갔다 → wide, span, power 를 추가.
     KINDS: [['tool', '도구'], ['body', '몸'], ['etc', '그 밖']],   // 가게에서 묶어 보여 주는 갈래
     ITEMS: [
-      { id: 'grip', kind: 'tool',  name: '홈 파인 젓가락', desc: '잘 안 미끄러진다',         price: 150, mod: { mu: 2.5 } },
-      { id: 'band', kind: 'body',  name: '손목 안정 밴드', desc: '손이 안 떨린다',               price: 120, mod: { tremor: 0.1 } },
-      { id: 'glove', kind: 'body', name: '가벼운 장갑',    desc: '손이 안 출렁인다', price: 180, mod: { steady: 1 } },
-      { id: 'tip', kind: 'tool',   name: '고무 손끝',      desc: '잘 안 끊어진다',           price: 130, mod: { breakN: 2.5 } },
-      { id: 'fan', kind: 'etc',   name: '탁상 선풍기',    desc: '빨리 식는다',     price: 140, mod: { air: 8 } },
-      { id: 'mouth', kind: 'body', name: '큰 입',          desc: '멀리서도 빨린다',          price: 200, mod: { mouth: 1.7 } },
-      { id: 'gulp', kind: 'body',  name: '빠른 목넘김',    desc: '빨리 삼킨다',                    price: 220, mod: { rate: 3 } },
-      { id: 'lungs', kind: 'body', name: '긴 숨',          desc: '숨이 덜 찬다',     price: 160, mod: { breath: 0.35 } },
-      { id: 'wide', kind: 'tool',  name: '넓적 도구',      desc: '넓게 집는다',        price: 240, mod: { wide: 2.5 } },
-      { id: 'span', kind: 'body',  name: '큰 손',          desc: '크게 벌린다',        price: 200, mod: { span: 1.75 } },
-      { id: 'power', kind: 'body', name: '악력기',         desc: '세게 쥔다',    price: 180, mod: { power: 2.5 } },
-      { id: 'water', kind: 'etc', name: '물 한 잔',   desc: '데거나 막히면 마신다 (3번)',  price: 90, mod: { water: 3 } },
-      { id: 'apron', kind: 'etc', name: '앞치마',         desc: '흘려도 버틴다',       price: 100, mod: { noSpill: 1 } }
+      { id: 'grip', at: 2, kind: 'tool',  name: '홈 파인 젓가락', desc: '잘 안 미끄러진다',         price: 150, mod: { mu: 2.5 } },
+      { id: 'band', at: 1, kind: 'body',  name: '손목 안정 밴드', desc: '손이 안 떨린다',               price: 120, mod: { tremor: 0.1 } },
+      { id: 'glove', at: 2, kind: 'body', name: '가벼운 장갑',    desc: '손이 안 출렁인다', price: 180, mod: { steady: 1 } },
+      { id: 'tip', at: 3, kind: 'tool',   name: '고무 손끝',      desc: '잘 안 끊어진다',           price: 130, mod: { breakN: 2.5 } },
+      { id: 'fan', at: 1, kind: 'etc',   name: '탁상 선풍기',    desc: '빨리 식는다',     price: 140, mod: { air: 8 } },
+      { id: 'mouth', at: 3, kind: 'body', name: '큰 입',          desc: '멀리서도 빨린다',          price: 200, mod: { mouth: 1.7 } },
+      { id: 'gulp', at: 5, kind: 'body',  name: '빠른 목넘김',    desc: '빨리 삼킨다',                    price: 220, mod: { rate: 3 } },
+      { id: 'lungs', at: 2, kind: 'body', name: '긴 숨',          desc: '숨이 덜 찬다',     price: 160, mod: { breath: 0.35 } },
+      { id: 'wide', at: 5, kind: 'tool',  name: '넓적 도구',      desc: '넓게 집는다',        price: 240, mod: { wide: 2.5 } },
+      { id: 'span', at: 5, kind: 'body',  name: '큰 손',          desc: '크게 벌린다',        price: 200, mod: { span: 1.75 } },
+      { id: 'power', at: 5, kind: 'body', name: '악력기',         desc: '세게 쥔다',    price: 180, mod: { power: 2.5 } },
+      { id: 'water', at: 3, kind: 'etc', name: '물 한 잔',   desc: '데거나 막히면 마신다 (3번)',  price: 90, mod: { water: 3 } },
+      { id: 'apron', at: 1, kind: 'etc', name: '앞치마',         desc: '흘려도 버틴다',       price: 100, mod: { noSpill: 1 } }
     ],
 
     PAY: { S: 130, A: 100, B: 70, C: 45, pure: 1.5 },   // 등급별 보수. pure: 아이템 없이 깼을 때 배수.
@@ -209,22 +209,135 @@
     // 한 입마다 평가한다. 완벽한 한 입 = 알맞은 온도(뜨거운 음식 perfectTemp 도 이상에 데지 않게, 찬 음식은 차갑게) + 넉넉한 양(전체의 biteBig) + 흘리지 않기.
     // 연달아 잘 먹으면 연속이 쌓이고, 완벽한 비율만큼 받는 돈이 는다(최대 payBonus). 도장 셋은 그릇마다의 숙련 목표다.
     BITE: { min: 8, biteBig: 0.03, perfectTemp: 48, okHeat: 0.3, perfectHeat: 0.08, payBonus: 0.4, starPerfect: 0.5 },
+    // ---------- 돌발 상황: 먹는 도중 어이없는 일이 끼어든다 ----------
+    // 한 판의 2번째 그릇부터, every[0]~every[1] 초마다 하나. 뒤 그릇일수록 자주(stage 마다 faster 초씩 당겨진다).
+    // 버티면 bonus 점. 각 상황의 dur 초 동안 효과가 이어진다.
+    CHAOS: { every: [16, 26], faster: 2, minGap: 9, bonus: 25,
+      list: [
+        { id: 'cat',     title: '고양이가 식탁에 뛰어올랐다!', say: '야옹', dur: 2.5 },
+        { id: 'boss',    title: '사장님: "많이 먹어!" (등짝 퍽)', say: '컥!', dur: 1.2 },
+        { id: 'sneeze',  title: '에, 에, 에취!!!',             say: '에취!', dur: 0.6 },
+        { id: 'quake',   title: '지진이다?!',                  say: '어어어', dur: 3.5 },
+        { id: 'blackout',title: '정전',                        say: '뭐야?', dur: 3.0 },
+        { id: 'phone',   title: '엄마한테 전화 왔다 (클릭해서 끊기)', say: '아 엄마...', dur: 6.0 },
+        { id: 'greasy',  title: '손에 기름이 묻었다',           say: '미끌', dur: 6.0 },
+        { id: 'alive',   title: '면이... 꿈틀거린다?',          say: '으악', dur: 4.0 },
+        { id: 'boil',    title: '국물이 다시 끓기 시작했다',     say: '보글보글', dur: 5.0 },
+        { id: 'fly',     title: '파리가 면에 앉았다! (F로 쫓기)', say: '저리 가!', dur: 4.0 },
+        { id: 'hiccup',  title: '딸꾹질이 시작됐다',             say: '딸꾹!', dur: 6.0 },
+        { id: 'mirror',  title: '젓가락을 거꾸로 쥐었다?! (좌우가 바뀐다)', say: '어라?', dur: 6.0 },
+        { id: 'tiny',    title: '젓가락이 줄어들었다',           say: '이게 뭐야', dur: 7.0 },
+        { id: 'wind',    title: '선풍기가 고개를 돌렸다',         say: '으으 시원', dur: 6.0 },
+        { id: 'flip',    title: '옆 손님이 테이블을 쳤다!',       say: '꺅!', dur: 0.8 }
+      ] },
+    // ---------- 변종 면: 같은 그릇이라도 판마다 면 자체가 다르게 나온다 ----------
+    // 2번째 그릇부터 chance 확률로 하나가 붙는다(카드에 금색으로 보인다). 눈에 띄게 다르고, 점수 배수가 붙는다.
+    // 바꾸는 값: drawW 굵기 배수, mass 무게, bend 뻣뻣함, mu 미끄러움(작을수록 미끄럽다), breakN 끊김 한계, strands 가닥 수, curl 곱슬,
+    //            rainbow 무지개 색, color 색, spicy 혀가 빨리 덴다(대신 뜨끈 점수 2배), score 점수 배수
+    MUTATE: { chance: 0.55, list: [
+      { id: 'giant',   name: '왕굵은 면',   desc: '한 가닥이 손가락만 하다',     m: { drawW: 2.6, mass: 3.2, strands: 0.45, bend: 1.6 }, score: 1.2 },
+      { id: 'thread',  name: '실국수',      desc: '머리카락처럼 가늘고 많다',     m: { drawW: 0.45, mass: 0.4, strands: 1.6, breakN: 0.55 }, score: 1.25 },
+      { id: 'bouncy',  name: '탱탱볼 면',   desc: '튕긴다. 아주 많이',            m: { bend: 3.0, mu: 0.75 }, score: 1.2 },
+      { id: 'rainbow', name: '무지개 면',   desc: '왜 무지개색인지는 모른다',     m: { rainbow: 1 }, score: 1.3 },
+      { id: 'spicy',   name: '불닭 면',     desc: '혀가 빨리 덴다. 뜨끈 점수 2배', m: { color: 0xd8502a, spicy: 1 }, score: 1.15 },
+      { id: 'curly',   name: '라면땅 면',   desc: '꼬불꼬불 서로 엉킨다',         m: { curl: 0.0018, mu: 1.25, mass: 1.3 }, score: 1.15 },
+      { id: 'slippery',name: '올리브유 면', desc: '미끌미끌 반짝반짝',            m: { mu: 0.5, gloss: 1 }, score: 1.35 },
+      { id: 'chewy',   name: '고무줄 면',   desc: '절대 안 끊긴다. 대신 무겁다',   m: { breakN: 4, mass: 1.8 }, score: 1.1 }
+    ] },
+    // ---------- 구경꾼: 옆 테이블 사람들이 한마디씩 던진다(방송 채팅처럼) ----------
+    CROWD: {
+      names: ['국물러버', '면치기장인', '단무지셔틀', '후루룩맨', '젓가락요정', '야식왕', '불닭중독', '사장님아들', '옆테이블', '배고픈학생', '칼국수할매', '라면박사', '흘림방지위원회', '면발수호자'],
+      lines: {
+        start:   ['오늘은 몇 그릇 가냐', '시작부터 긴장되네', '젓가락 잡는 법 보소', '배고파서 들어옴'],
+        burn:    ['ㅋㅋㅋㅋ 혀 데었다', '불어 먹으라고 했잖아', '아 뜨거 ㅋㅋㅋ', '물! 물 줘!'],
+        cough:   ['사레 ㅋㅋㅋㅋ', '천천히 좀 먹어', '켁켁 소리 리얼하네', '숨은 쉬면서 먹자'],
+        choke:   ['어어 목 막힘', '119 불러야 하나', '물 없음? 큰일났다'],
+        spill:   ['아까운 면 ㅠㅠ', '식탁이 먹고 있음', '흘림방지위원회 출동', '바닥이 배부르겠다'],
+        perfect: ['오 깔끔', '이게 면치기지', '장인이네', '와 완벽'],
+        combo:   ['멈추지 않는 젓가락', '폼 미쳤다', '연속 가즈아'],
+        chaos:   ['이게 뭔데 ㅋㅋㅋ', '하필 지금?', '방송사고 각', '아 이건 억까지'],
+        boss:    ['보스 왔다', '저걸 다 먹는다고?', '그릇 크기 실화냐'],
+        mut:     ['면 상태가 왜 저래', '저거 먹는 거 맞음?', '오늘 면 특이하네'],
+        clear:   ['다 먹었다!', 'GG', '배 안 터짐?'],
+        fail:    ['아이고...', '여기까지인가', '다음 판엔 간다', '수고했다 ㅠ'],
+        hot:     ['아슬아슬하다', '그걸 그냥 먹네', '혀 강철인가']
+      } },
+    // 판 칭호: 판이 끝나면 그 판에서 가장 눈에 띈 걸로 붙는다. 모은 칭호는 차림표에 쌓인다.
+    TITLES: [
+      { id: 'tongue',  name: '혀를 바친 자',     test: 'burns>=3' },
+      { id: 'cough',   name: '사레의 신',        test: 'coughs>=4' },
+      { id: 'flood',   name: '식탁에게 양보한 자', test: 'spillPct>=10' },
+      { id: 'chaos',   name: '억까를 버틴 자',    test: 'chaos>=4' },
+      { id: 'perfect', name: '면치기 장인',      test: 'perfect>=12' },
+      { id: 'hot',     name: '강철 혀',          test: 'hot>=400' },
+      { id: 'boss',    name: '보스 사냥꾼',      test: 'boss>=1' },
+      { id: 'lap',     name: '한 바퀴 더',       test: 'stage>=8' },
+      { id: 'mut',     name: '이상한 면 미식가', test: 'muts>=3' },
+      { id: 'speedy',  name: '광속 흡입',        test: 'avgTime<=35' },
+      { id: 'bare',    name: '맨손 고수',        test: 'bare&&stage>=4' },
+      { id: 'early',   name: '라면에서 끝난 자', test: 'stage<=1' },
+      { id: 'plain',   name: '평범한 손님',      test: 'true' }
+    ],
+    // ---------- 단골 혜택: 판이 끝나도 남는 영구 강화. 돈이 남아돌지 않게 하는 곳이자, 판마다 조금씩 더 멀리 가게 하는 사다리 ----------
+    // cost 첫 단계 값, grow 단계마다 곱해지는 배수, max 최대 단계, at 열리는 단계(가 본 가장 먼 그릇)
+    PERKS: [
+      { id: 'revive', name: '비상 물병',     desc: '한 판에 한 번, 끝날 위기에서 살아난다', cost: 400, grow: 2.2, max: 2, at: 2 },
+      { id: 'reroll', name: '다시 뽑기',     desc: '보상 고르기에서 한 번 더 뽑는다',       cost: 150, grow: 1.8, max: 3, at: 2 },
+      { id: 'cards',  name: '넓은 쟁반',     desc: '보상 카드가 한 장 더 나온다',          cost: 300, grow: 2.5, max: 1, at: 3 },
+      { id: 'pickle', name: '단무지 리필',   desc: '그릇마다 단무지 +1',                   cost: 80,  grow: 1.6, max: 4, at: 1 },
+      { id: 'soggy',  name: '덜 붇는 비법',  desc: '면이 6% 늦게 붇는다',                  cost: 120, grow: 1.6, max: 5, at: 2 },
+      { id: 'coin',   name: '단골 장부',     desc: '판 끝 돈 +10%',                        cost: 200, grow: 1.7, max: 5, at: 1 }
+    ],
     LOADOUT: 4,
+    // ---------- 해금: 처음엔 거의 아무것도 안 보인다 ----------
+    // 화면이 처음부터 다 보이면 부담스럽다는 말을 듣고, 판을 거듭하며 하나씩 열리게 했다.
+    // 기준은 '가 본 가장 먼 그릇'(bestRun.stage, 0 = 한 판도 안 함). 물건·보상의 at 이 그 값 이하이면 열린다.
+    //   1: 가게(물건 셋)와 도전 과제   2: 물건 셋 더, 대가 있는 보상   3: 연습, 물건 셋 더   5: 나머지 물건
+    // 한 번에 쓸 수 있는 물건 칸도 늘어난다: 1칸 → 3번째 그릇 2칸 → 5번째 3칸 → 완주 4칸.
+    UNLOCK: { shop: 1, goals: 1, practice: 3, slots: [[0, 1], [3, 2], [5, 3], [7, 4]] },
 
     // ---------- 한 판(로그라이크) ----------
     // 그릇 일곱 개를 차례로 먹는다. 목숨은 하나. 그릇마다 점수가 쌓이고, 누적 점수가 quota[n] 을 넘어야 다음 그릇으로 간다.
     // 그릇 사이에 셋 중 하나를 고른다(이번 판에만 쓰는 물건). 판이 끝나면 점수 coinPer 점마다 1냥, 완주하면 clearBonus 냥을 더 받는다.
     // 가게 물건은 계속 남는다: 돈을 모아 사면 다음 판을 더 멀리 간다. 이것이 계속할 이유다.
-    RUN: { quota: [140, 330, 570, 800, 1040, 1300, 1700], coinPer: 6, clearBonus: 300, choices: 3 },
+    RUN: { quota: [150, 350, 690, 1000, 1300, 1625, 2125], coinPer: 6, clearBonus: 300, choices: 3,
+           // 일곱 그릇을 비우면 끝나지 않고 '한 바퀴 더'로 이어진다: 그릇마다 목표가 lapStep 씩 더 오르고, 실패할 때까지 간다(점수 경쟁).
+           lapStep: 700,
+           // 보스 그릇: 4번째와 7번째(그 뒤로 매 3그릇). 양이 boss.portion 배, 돌발 상황이 boss.chaos 배 잦고, 점수는 boss.score 배.
+           boss: { at: [3, 6], every: 3, portion: 1.6, chaos: 2, score: 1.5, names: ['왕사발', '대왕 곱빼기', '사장님 특선', '산더미'] } },      // 뜨끈 점수(그릇당 봇 약 100점)를 넣으며 1.25배로
     // 목표는 봇(흘리지도 데지도 않는 맨손)의 누적 점수의 약 70%: 봇 그릇별 202 271 342 323 352 375 569 → 누적 202 473 815 1138 1490 1865 2434.
     //   사람은 처음에 두세 그릇에서 끝나고, 돈을 모아 물건을 사며 한 그릇씩 더 간다. 맨손 봇이 완주하면 705냥.
+    // 도전 과제: 언제 해도 남는 장기 목표. 이루면 돈을 준다. 차림표에 다음 셋이 보인다.
+    GOALS: [
+      { id: 'first',    text: '한 판을 끝낸다',                 coins: 30 },
+      { id: 'reach3',   text: '3번째 그릇까지 간다',             coins: 60 },
+      { id: 'perfect5', text: '한 그릇에서 완벽 5번',            coins: 60 },
+      { id: 'fast',     text: '라면을 40초 안에',                coins: 80 },
+      { id: 'combo6',   text: '6연속 좋은 한 입',                coins: 80 },
+      { id: 'risky',    text: '대가 있는 보상 둘을 들고 3번째 그릇', coins: 100 },
+      { id: 'reach5',   text: '5번째 그릇까지 간다',             coins: 120 },
+      { id: 'nodmg',    text: '한 번도 안 데고 4번째 그릇',       coins: 120 },
+      { id: 'bare3',    text: '물건 없이 3번째 그릇',            coins: 150 },
+      { id: 'clear',    text: '일곱 그릇을 다 비운다',           coins: 250 },
+      { id: 'clearbare',text: '물건 없이 완주',                  coins: 500 }
+    ],
     // 그릇 점수: base + perTier*단계 + 빠르기(A 기준보다 1초 빠를 때마다 speed) + 완벽한 한 입·좋은 한 입·최고 연속 + 맛
     SCORE: { base: 100, perTier: 40, speed: 2.5, perfect: 15, good: 5, combo: 6, taste: 60 },
+    // 뜨끈함: 데기 직전(HEAT.burnTemp)에 가까울수록 한 입에 점수를 더 준다. 식혀서 안전하게 먹으면 0, 아슬아슬하면 최대 max 점.
+    //   from 도 아래는 0, burnTemp 에서 최대. 넘으면 데는 게이지가 찬다(위험). 찬 음식은 거꾸로(차가울수록).
+    HOT: { from: 44, max: 30, curve: 1.6 },
     // 판 중에만 나오는 보상(가게 물건과 함께 후보가 된다)
     BOONS: [
-      { id: 'pickle3', name: '단무지 한 접시', desc: '단무지 +3', mod: { pickles: 3 } },
-      { id: 'slow',    name: '천천히 붇는 면', desc: '면이 늦게 붇는다', mod: { soggy: 1.3 } },
-      { id: 'cool',    name: '얼음 한 조각',   desc: '혀가 빨리 낫는다', mod: { heal: 2 } }
+      { id: 'pickle3', at: 0, name: '단무지 한 접시', desc: '단무지 +3', mod: { pickles: 3 } },
+      { id: 'slow', at: 0,    name: '천천히 붇는 면', desc: '면이 늦게 붇는다', mod: { soggy: 1.3 } },
+      { id: 'cool', at: 0,    name: '얼음 한 조각',   desc: '혀가 빨리 낫는다', mod: { heal: 2 } },
+      // 대가가 있는 보상: 판을 위험하게 만드는 대신 점수나 돈을 더 준다(cost 는 카드에 붉게 보인다)
+      { id: 'double', at: 2,  name: '곱빼기',         desc: '점수 1.3배',      cost: '양 1.3배',          mod: { portion: 1.3, scoreMul: 1.3 } },
+      { id: 'spicy', at: 2,   name: '불맛 추가',      desc: '점수 1.25배',     cost: '국물 +7도',         mod: { hot: 7, scoreMul: 1.25 } },
+      { id: 'rush', at: 4,    name: '빨리빨리',       desc: '빠르기 점수 2배', cost: '면이 빨리 붇는다',  mod: { soggy: 0.8, speedMul: 2 } },
+      { id: 'artisan', at: 4, name: '한 입 장인',     desc: '완벽 점수 2배',   cost: '좋다는 0점',        mod: { perfectMul: 2, goodMul: 0 } },
+      { id: 'regular', at: 3, name: '단골 할인',      desc: '판 끝 돈 1.5배',  cost: '점수 0.9배',        mod: { coinMul: 1.5, scoreMul: 0.9 } },
+      { id: 'lazy', at: 3,    name: '느긋하게',       desc: '면이 아주 늦게 붇는다', cost: '점수 0.85배', mod: { soggy: 1.5, scoreMul: 0.85 } }
     ],          // 한 번에 쓸 수 있는 물건 수. 그릇과 그날 상태를 보고 골라야 한다
 
     // ---------- 그날의 상태: 같은 음식도 시도마다 다르게 나온다 ----------

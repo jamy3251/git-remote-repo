@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>후루룩</title>
-<link rel="stylesheet" href="css/ui.css?v=68">
+<link rel="stylesheet" href="css/ui.css?v=88">
 </head>
 <body>
 
@@ -24,6 +24,7 @@
   <div class="pair"><span>혀</span><div class="bar"><i id="b-burn"></i></div></div>
 </div>
 <div id="race" class="hud"></div>
+<div id="runscore" class="hud"></div>
 <div id="h-temp" class="hud"></div>
 
 <div id="hud-grip" class="hud">
@@ -53,6 +54,9 @@
 <div id="bite" class="hud"></div>
 <div id="say"></div>
 <div id="coach"></div>
+<div id="chat" class="hud"></div>
+<div id="blackout"></div>
+<div id="phone"><b>엄마</b><span>전화 왔다... (클릭해서 끊기)</span></div>
 <div id="mouth"><i></i></div>
 <div id="toast"></div>
 
@@ -60,12 +64,12 @@
   <div class="sheet paper">
     <header>
       <div class="brand"><span class="seal">면</span><div><h1>후루룩</h1><p class="tag">한 그릇, 식기 전에</p></div></div>
-      <div class="purse"><span>가진 돈</span><b id="m-coins">0냥</b><button id="m-music">음악 켜짐</button><button id="m-voice">목소리 켜짐</button></div>
+      <div class="purse"><span>가진 돈</span><b id="m-coins">0냥</b><button id="m-music">음악 켜짐</button><button id="m-voice">목소리 켜짐</button><button id="m-crowd">구경꾼 있음</button></div>
     </header>
     <p class="how">WASD 이동 · Q 내리기 · 클릭 집기 · E 올리기 · F 불기 · Space 먹기 · 3 국물<br>데거나, 막히거나, 흘리거나, 불면 끝.</p>
     <div class="cols">
-      <section><button id="m-run" class="big">한 판 시작</button><p class="note" id="m-best"></p><h3>연습</h3><div id="m-levels"></div><p class="note" id="m-trophy"></p></section>
-      <section><h3>가게</h3><div id="m-shop"></div><p class="note" id="m-note"></p></section>
+      <section><button id="m-run" class="big">한 판 시작</button><p class="note" id="m-best"></p><div id="m-goals"></div><div class="practice"><h3>연습</h3><div id="m-levels"></div></div><p class="note" id="m-trophy"></p></section>
+      <section class="shop-col"><div id="m-perks"></div><h3>가게</h3><div id="m-shop"></div><p class="note" id="m-note"></p></section>
     </div>
   </div>
 </div>
@@ -84,21 +88,20 @@
 <div id="stage" class="overlay">
   <div class="note-card paper stage-card">
     <p class="keys-line" id="st-no"></p>
-    <h2 id="st-title"></h2>
-    <p class="gate-line" id="st-gate"></p>
     <p id="st-goal"></p>
+    <p class="boss-line" id="st-boss"></p>
+    <div id="st-opts"></div>
     <p class="keys-line" id="st-boons"></p>
-    <div class="acts"><button>먹는다 (Enter)</button></div>
   </div>
 </div>
 
 <div id="boon" class="overlay">
-  <div class="boon-wrap"><h2>하나 고른다</h2><div id="b-cards"></div></div>
+  <div class="boon-wrap"><h2>하나 고른다</h2><div id="b-cards"></div><button id="b-reroll"></button></div>
 </div>
 
 <div id="runend" class="overlay">
-  <div class="receipt paper"><p class="r-head" id="re-head"></p><div id="re-rows"></div>
-    <div class="acts"><button data-act="again">한 판 더</button><button data-act="menu">차림표</button></div></div>
+  <div class="receipt paper"><p class="r-head" id="re-head"></p><div id="re-title"></div><div id="re-rows"></div><div id="re-new"></div>
+    <div class="acts"><button data-act="again">한 판 더</button><button data-act="menu">차림표</button></div><button class="re-copy" data-act="copy">기록 복사</button></div>
 </div>
 
 <div id="pause" class="overlay">
@@ -120,12 +123,12 @@
 </div>
 
 <script src="js/vendor/three.min.js"></script>
-<script src="js/content.js?v=68"></script>
+<script src="js/content.js?v=88"></script>
 <script src="js/assets.js?v=1"></script>
 <script src="js/models.js?v=6"></script>
-<script src="js/sim.js?v=68"></script>
-<script src="js/render.js?v=68"></script>
-<script src="js/audio.js?v=68"></script>
-<script src="js/game.js?v=68"></script>
+<script src="js/sim.js?v=88"></script>
+<script src="js/render.js?v=88"></script>
+<script src="js/audio.js?v=88"></script>
+<script src="js/game.js?v=88"></script>
 </body>
 </html>
