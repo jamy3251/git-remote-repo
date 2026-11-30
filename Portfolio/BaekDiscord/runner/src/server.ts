@@ -39,6 +39,7 @@ import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWor
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
 import { buildCatchup } from "./catchup.js";
+import { McpKey, McpServer } from "./mcp.js";
 import { CrewManager } from "./crewmanager.js";
 import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
 import { WRITE_ROLES, buildRoster } from "./crew.js";
@@ -144,6 +145,19 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
   }
   const whereBook = new WhereBook(path.join(dataDir, "where.json"));
+  // MCP tools act through this runner's own API, on the local listener, with the admin token.
+  const loopHost = !cfg.host || cfg.host === "0.0.0.0" || cfg.host === "::" ? "127.0.0.1" : cfg.host.includes(":") ? `[${cfg.host}]` : cfg.host;
+  const mcp = new McpServer(async (method, route, body) => {
+    const r = await fetch(`http://${loopHost}:${boundPort || cfg.port}${API_PREFIX}${route}`, {
+      method,
+      headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const out = (await r.json().catch(() => ({}))) as { error?: string; message?: string };
+    if (!r.ok) throw new Error(out.message ?? out.error ?? `${r.status}`);
+    return out;
+  });
+  const mcpKey = new McpKey(path.join(dataDir, "mcp-key"));
   const sessions = new SessionManager({
     hooks: cfg.hooks
       ? {
@@ -892,6 +906,36 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const keyFor = (req: http.IncomingMessage, listener: Listener) =>
     clientKey(req.socket.remoteAddress, req.headers, listener, listener === "tunnel" ? tunnel.provider() : null);
 
+  /** Streamable HTTP: POST carries JSON-RPC and gets JSON back; no server stream (GET is 405). */
+  const handleMcp = async (req: http.IncomingMessage, res: http.ServerResponse, via: string) => {
+    const head = (status: number, extra: Record<string, string> = {}) => res.writeHead(status, { ...SECURITY_HEADERS, ...extra });
+    const sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].slice(0, 100) : null;
+    if (req.method === "DELETE") {
+      if (sid) mcp.forget(sid);
+      head(200);
+      return res.end();
+    }
+    if (req.method !== "POST") {
+      head(405, { allow: "POST, DELETE" });
+      return res.end();
+    }
+    let msg: unknown;
+    try {
+      msg = await readJson(req, MAX_WS_MESSAGE);
+    } catch {
+      head(400, { "content-type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }));
+    }
+    const r = await mcp.handle(msg, sid, via);
+    const extra: Record<string, string> = r.sessionId ? { "mcp-session-id": r.sessionId } : {};
+    if (r.body === null) {
+      head(202, extra);
+      return res.end();
+    }
+    head(200, { "content-type": "application/json; charset=utf-8", ...extra });
+    res.end(JSON.stringify(r.body));
+  };
+
   const handleHttp = (listener: Listener) => async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
@@ -991,6 +1035,18 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
 
     if (lockout.isLocked(client)) return fail("auth_locked", "too many failed logins; try again later", { retryAfterMs: lockout.lockedFor(client) });
+    // A connector URL carries its own key (no header possible): it opens the MCP tools only.
+    const keyed = /^\/mcp\/k\/([^/]+)$/.exec(route);
+    if (keyed) {
+      const k = mcpKey.get();
+      if (!k || !tokenMatches(decodeURIComponent(keyed[1]), k)) {
+        const f = authFailed(client);
+        if (f.locked) supervisor.log("warn", null, "system", `MCP 키 실패 반복으로 ${client} 잠금`);
+        return fail("auth_invalid", "invalid MCP key", { remainingAttempts: f.remaining });
+      }
+      lockout.recordSuccess(client);
+      return handleMcp(req, res, listener === "tunnel" ? "원격" : "");
+    }
     if (!tokenMatches(bearer(req, url), cfg.token)) {
       const f = authFailed(client);
       if (f.locked) supervisor.log("warn", null, "system", `인증 실패 반복으로 ${client} 잠금`);
@@ -999,6 +1055,18 @@ export function createRunnerServer(cfg: RunnerConfig) {
     lockout.recordSuccess(client);
 
     try {
+      if (route === "/mcp") return handleMcp(req, res, listener === "tunnel" ? "원격" : "");
+      if (route === "/mcp/key" && req.method === "GET") return json(200, { key: mcpKey.get(), path: mcpKey.get() ? `${API_PREFIX}/mcp/k/${mcpKey.get()}` : null });
+      if (route === "/mcp/key" && req.method === "POST") {
+        const key = mcpKey.rotate();
+        supervisor.log("info", null, "system", "MCP 연결 주소의 키를 새로 만들었습니다 (이전 주소는 더 이상 열리지 않음)");
+        return json(200, { key, path: `${API_PREFIX}/mcp/k/${key}` });
+      }
+      if (route === "/mcp/key/revoke" && req.method === "POST") {
+        mcpKey.revoke();
+        supervisor.log("info", null, "system", "MCP 연결 주소를 폐기했습니다");
+        return json(200, { key: null, path: null });
+      }
       if (route === "/languages" && req.method === "GET") return json(200, { languages: languageInfos() });
       if (route === "/presets" && req.method === "GET") return json(200, { presets: presetInfos() });
       if (route === "/sessions" && req.method === "GET") return json(200, { sessions: sessions.list() });

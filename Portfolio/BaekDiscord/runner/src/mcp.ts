@@ -1,0 +1,193 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * DevHub's MCP server, spoken over Streamable HTTP at `/runner/mcp` (and by the stdio bridge
+ * `bin/devhub-mcp.mjs`, which forwards each line here). Any MCP client joins a crew board with it:
+ * Claude Code, Codex, Cursor, Claude Desktop, and through the tunnel claude.ai connectors and
+ * ChatGPT developer mode.
+ *
+ * Tools act through the runner's own HTTP API (`api`), so they get the same checks as the dashboard.
+ * Responses are plain JSON (no SSE stream): the spec lets a server answer a POST that way.
+ */
+
+export const MCP_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+export type McpApi = (method: "GET" | "POST", route: string, body?: unknown) => Promise<any>;
+
+interface JsonRpc {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: any;
+}
+
+const ROLE: Record<string, string> = { code: "코드", test: "테스트", review: "검토", research: "조사", plan: "계획", docs: "문서", summarize: "요약", triage: "분류" };
+
+function boardText(b: any, members: any[]): string {
+  const name = (id: string | null) => members.find((m) => m.id === id)?.name ?? id ?? "담당 없음";
+  const lines = [`# ${b.name} — ${b.goal}`, `root: ${b.root}`, `추정 $${b.estUsd} · 쓴 $${b.spentUsd} · 모두 강한 모델이면 $${b.estTopUsd}`];
+  for (const t of b.tasks) {
+    const ready = b.ready.includes(t.id);
+    lines.push(`- ${t.id} [${t.status}${ready ? ", 차례" : ""}] ${ROLE[t.role] ?? t.role} · ${t.title} → ${name(t.by ?? t.assignee)}`);
+    if (ready) lines.push(`  할 일: ${String(t.detail).slice(0, 400)}${t.done ? ` / 완료 기준: ${t.done}` : ""}`);
+    if (t.result) lines.push(`  결과: ${String(t.result).split("\n").slice(0, 3).join(" ").slice(0, 300)}`);
+    for (const n of t.notes.slice(-3)) lines.push(`  메모(${n.who}): ${String(n.text).slice(0, 200)}`);
+  }
+  return lines.join("\n");
+}
+
+const str = { type: "string" };
+export const MCP_TOOLS = [
+  { name: "devhub_board", description: "DevHub 작업반 작업판 보기: 프로젝트 목표, 작업마다 역할·담당 AI·상태·결과·메모, 차례가 온 작업의 할 일. 작업을 맡기 전에 먼저 보세요.", inputSchema: { type: "object", properties: { cwd: { ...str, description: "프로젝트 폴더(생략하면 작업판이 있는 모든 프로젝트)" } } } },
+  { name: "devhub_claim", description: "차례가 온 작업을 내가 맡기. 맡은 뒤 그 작업의 할 일만 하고, devhub_finish로 결과를 남기세요.", inputSchema: { type: "object", properties: { root: str, task: str }, required: ["root", "task"] } },
+  { name: "devhub_note", description: "작업에 진행 상황이나 발견한 것을 메모로 남겨 다른 AI와 사람이 보게 하기.", inputSchema: { type: "object", properties: { root: str, task: str, text: str }, required: ["root", "task", "text"] } },
+  { name: "devhub_finish", description: "내가 맡은 작업을 끝내고 결과를 남기기. 결과는 다음 작업을 맡는 AI에게 그대로 전해집니다.", inputSchema: { type: "object", properties: { root: str, task: str, result: str, ok: { type: "boolean", description: "성공이면 true(기본)" } }, required: ["root", "task", "result"] } },
+  { name: "devhub_plan", description: "목표를 작업으로 나누고 역할마다 가장 싼 적합한 AI에 배정(약 1분 걸림). 사람이 원할 때만.", inputSchema: { type: "object", properties: { root: str, goal: str }, required: ["root", "goal"] } },
+  { name: "devhub_memory", description: "프로젝트 팀 기억 보기: 팀이 확정한 결정·사실·규칙·용어(지켜야 함)와 확인을 기다리는 제안.", inputSchema: { type: "object", properties: { cwd: str }, required: ["cwd"] } },
+  { name: "devhub_remember", description: "팀 기억으로 제안(다른 사람이 확인해야 확정). 앞으로 모든 AI가 알아야 할 규칙·사실만.", inputSchema: { type: "object", properties: { root: str, text: str, kind: { type: "string", enum: ["rule", "fact", "term", "decision"] }, topic: str }, required: ["root", "text"] } },
+  { name: "devhub_sessions", description: "DevHub가 돌리는 세션(Claude Code·Codex 등) 목록과 상태.", inputSchema: { type: "object", properties: {} } },
+];
+
+const INSTRUCTIONS = "DevHub 작업반: 여러 AI가 한 프로젝트를 나눠 맡습니다. devhub_board로 차례가 온 작업을 보고, 맡을 때는 devhub_claim, 진행은 devhub_note, 끝나면 devhub_finish. 팀 기억(devhub_memory)의 확정 항목은 지키세요.";
+
+async function callTool(api: McpApi, who: string, name: string, a: any): Promise<string> {
+  const enc = encodeURIComponent;
+  switch (name) {
+    case "devhub_board": {
+      const r = await api("GET", `/crew${a.cwd ? `?cwd=${enc(a.cwd)}` : ""}`);
+      const boards = r.boards.filter((b: any) => b.goal);
+      if (!boards.length) return "작업판이 없습니다. 관제 화면의 작업반 카드나 devhub_plan으로 목표를 나누세요.";
+      const avail = r.members.filter((m: any) => m.available).map((m: any) => m.name).join(", ");
+      return `${boards.map((b: any) => boardText(b, r.members)).join("\n\n")}\n\n참여 가능: ${avail}, 그리고 MCP로 들어온 도구`;
+    }
+    case "devhub_claim": {
+      const r = await api("POST", `/crew/tasks/${enc(a.task)}/claim`, { root: a.root, who });
+      const t = r.board.tasks.find((x: any) => x.id === a.task);
+      return `맡음(${who}): ${t.title}\n할 일: ${t.detail}\n완료 기준: ${t.done || "-"}\n끝나면 devhub_finish로 결과를 남기세요.`;
+    }
+    case "devhub_note":
+      await api("POST", `/crew/tasks/${enc(a.task)}/note`, { root: a.root, who, text: a.text });
+      return "메모를 남겼습니다";
+    case "devhub_finish":
+      await api("POST", `/crew/tasks/${enc(a.task)}/finish`, { root: a.root, who, text: a.result, ok: a.ok !== false });
+      return "결과를 남겼습니다. 다음 작업이 준비되면 담당에게 갑니다.";
+    case "devhub_plan":
+      await api("POST", "/crew/plan", { root: a.root, goal: a.goal });
+      return "목표를 나누는 중입니다. 1분쯤 뒤 devhub_board로 보세요.";
+    case "devhub_memory": {
+      const r = await api("GET", `/pm?cwd=${enc(a.cwd)}`);
+      const p = r.projects[0];
+      if (!p) return "PM(방향 문서)이 없는 프로젝트라 팀 기억이 없습니다";
+      const live = p.memory.filter((m: any) => m.state === "confirmed").map((m: any) => `- [${m.kind}] ${m.topic ? `${m.topic}: ` : ""}${m.text}`);
+      const wait = p.memory.filter((m: any) => m.state === "proposed").map((m: any) => `- (확인 기다림) ${m.text}`);
+      return [`# ${p.name} 팀 기억`, ...(live.length ? live : ["(확정된 것 없음)"]), ...wait].join("\n");
+    }
+    case "devhub_remember": {
+      const r = await api("POST", "/pm/memory", { root: a.root, text: a.text, kind: a.kind, topic: a.topic, source: `MCP · ${who}` });
+      return `제안했습니다. 다른 사람이 확인하면 확정됩니다 (${r.project.name})`;
+    }
+    case "devhub_sessions": {
+      const r = await api("GET", "/sessions");
+      return r.sessions.map((s: any) => `- ${s.id} ${s.name} · ${s.preset} · ${s.status}/${s.state} · ${s.cwd}`).join("\n") || "세션 없음";
+    }
+    default:
+      throw new Error(`모르는 도구: ${name}`);
+  }
+}
+
+export interface McpReply {
+  /** null: a notification or response from the client, answered with 202 and no body. */
+  body: unknown | null;
+  /** Set on initialize: the client sends it back as Mcp-Session-Id. */
+  sessionId?: string;
+}
+
+/**
+ * MCP sessions: which client (its clientInfo.name) a session id belongs to, so a task it claims
+ * says who took it. A request without a known id still works and is named "MCP".
+ */
+export class McpServer {
+  private names = new Map<string, { name: string; at: number }>();
+  constructor(private api: McpApi) {}
+
+  forget(sessionId: string): boolean {
+    return this.names.delete(sessionId);
+  }
+
+  async handle(msg: unknown, sessionId: string | null, via: string): Promise<McpReply> {
+    if (Array.isArray(msg)) {
+      // JSON-RPC batches were dropped from MCP in 2025-06-18; answer each so older clients still work.
+      const out = [];
+      let sid: string | undefined;
+      for (const m of msg.slice(0, 20)) {
+        const r = await this.handle(m, sessionId, via);
+        if (r.sessionId) sid = r.sessionId;
+        if (r.body) out.push(r.body);
+      }
+      return { body: out.length ? out : null, sessionId: sid };
+    }
+    const { id, method, params } = (msg ?? {}) as JsonRpc;
+    const ok = (result: unknown) => ({ body: { jsonrpc: "2.0", id, result } });
+    const err = (code: number, message: string) => ({ body: { jsonrpc: "2.0", id: id ?? null, error: { code, message } } });
+    if (typeof method !== "string") return id === undefined ? { body: null } : err(-32600, "invalid request");
+    const isNotice = id === undefined || id === null;
+    if (method === "initialize") {
+      const name = String(params?.clientInfo?.name ?? "MCP").replace(/[\r\n]/g, " ").slice(0, 40) || "MCP";
+      const sid = crypto.randomUUID();
+      this.names.set(sid, { name: via ? `${name} (${via})` : name, at: Date.now() });
+      // Old sessions are dropped first; a client that lost its id starts again with initialize.
+      if (this.names.size > 200) this.names.delete(this.names.keys().next().value!);
+      const asked = params?.protocolVersion;
+      return { ...ok({ protocolVersion: MCP_PROTOCOLS.includes(asked) ? asked : MCP_PROTOCOLS[1], capabilities: { tools: { listChanged: false } }, serverInfo: { name: "devhub", version: "0.2.0" }, instructions: INSTRUCTIONS }), sessionId: sid };
+    }
+    if (method.startsWith("notifications/") || isNotice) return { body: null };
+    if (method === "ping") return ok({});
+    if (method === "tools/list") return ok({ tools: MCP_TOOLS });
+    if (method === "tools/call") {
+      const who = (sessionId && this.names.get(sessionId)?.name) || (via ? `MCP (${via})` : "MCP");
+      try {
+        const text = await callTool(this.api, who, String(params?.name ?? ""), params?.arguments ?? {});
+        return ok({ content: [{ type: "text", text }] });
+      } catch (e) {
+        // A tool failure is a result the model can read and act on, not a protocol error.
+        return ok({ content: [{ type: "text", text: `오류: ${(e as Error).message}` }], isError: true });
+      }
+    }
+    return err(-32601, `method not found: ${method}`);
+  }
+}
+
+/**
+ * The key in the connector URL (`/runner/mcp/k/<key>`) for clients that cannot send a header, such as
+ * claude.ai custom connectors and ChatGPT developer mode. It only opens the MCP tools, not the rest of
+ * the API, and can be replaced at any time (the old URL then stops working).
+ */
+export class McpKey {
+  private key: string | null = null;
+  constructor(private file: string) {
+    try {
+      const k = fs.readFileSync(file, "utf8").trim();
+      if (/^[A-Za-z0-9_-]{32,}$/.test(k)) this.key = k;
+    } catch {
+      /* none yet */
+    }
+  }
+
+  get(): string | null {
+    return this.key;
+  }
+
+  rotate(): string {
+    this.key = crypto.randomBytes(24).toString("base64url");
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.writeFileSync(this.file, this.key, { mode: 0o600 });
+    return this.key;
+  }
+
+  revoke(): void {
+    this.key = null;
+    fs.rmSync(this.file, { force: true });
+  }
+}

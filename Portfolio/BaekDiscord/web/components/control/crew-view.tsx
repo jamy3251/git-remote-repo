@@ -382,7 +382,7 @@ function Roster({ members }: { members: Member[] }) {
         })}
       </ul>
       <p className="mt-2 text-[11px] text-muted">
-        Claude Desktop·Cursor·Gemini CLI 같은 MCP 도구는 <code className="font-mono">node runner/bin/devhub-mcp.mjs</code>를 MCP 서버로 등록하면 이 작업판을 보고, 차례가 온 작업을 맡고, 결과를 남깁니다.
+        Claude Desktop·Cursor·Gemini CLI 같은 MCP 도구는 <code className="font-mono">node runner/bin/devhub-mcp.mjs</code>를 MCP 서버로 등록하면 이 작업판을 보고, 차례가 온 작업을 맡고, 결과를 남깁니다. claude.ai·ChatGPT 같은 웹 AI는 &quot;원격 접속&quot;의 웹 AI 연결 주소로 들어옵니다.
       </p>
     </details>
   );

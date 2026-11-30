@@ -53,6 +53,20 @@ claude mcp add devhub -- node <repo>/runner/bin/devhub-mcp.mjs
 
 Claude Desktop·Cursor는 command `node`, args `["<repo>/runner/bin/devhub-mcp.mjs"]`로 등록합니다. 러너 주소와 토큰은 `DEVHUB_RUNNER_URL`, `DEVHUB_RUNNER_TOKEN`(없으면 `runner/.runner-token`). `devhubctl mcp`도 같습니다.
 
+이 명령은 받은 메시지를 러너의 `/runner/mcp`로 넘기는 다리입니다. 도구는 러너 안(`runner/src/mcp.ts`) 한 곳에 있습니다.
+
+### HTTP로 참여하기 (Streamable HTTP)
+
+- **헤더를 붙일 수 있는 클라이언트**(Claude Code, Codex 등): `http://127.0.0.1:7331/runner/mcp`, `Authorization: Bearer <러너 토큰>`.
+  예: `claude mcp add --transport http devhub http://127.0.0.1:7331/runner/mcp --header "Authorization: Bearer <토큰>"`
+- **웹 AI**(claude.ai 사용자 지정 커넥터, ChatGPT 개발자 모드): 헤더를 못 붙이므로 키가 든 주소를 씁니다. 관제 화면 "원격 접속" → "웹 AI 연결 (MCP)" → "연결 주소 만들기". 터널이 열려 있으면 `https://<터널 주소>/runner/mcp/k/<키>`가 나오고, 커넥터에 "인증 없음"으로 넣습니다.
+  - 이 키로는 MCP 도구만 열립니다. 세션 시작·설정 같은 다른 API는 열리지 않습니다.
+  - "새 주소로 바꾸기"를 누르면 이전 주소는 바로 막히고, "폐기"하면 키가 사라집니다(`POST /runner/mcp/key`, `/runner/mcp/key/revoke`). 키가 틀리면 토큰과 같이 잠금 횟수에 셉니다.
+  - 작업을 맡으면 클라이언트 이름 뒤에 "(원격)"이 붙어 기록됩니다.
+  - 터널은 원격 기기 연결이 없으면 일정 시간 뒤 저절로 닫힙니다. 웹 AI의 HTTP 요청은 연결로 치지 않으므로, 오래 쓰려면 `RUNNER_TUNNEL_IDLE_MIN`을 늘리세요.
+  - ngrok 무료 플랜의 경고 페이지가 커넥터 요청을 막을 수 있습니다. 막히면 cloudflared로 여세요.
+- 서버는 JSON으로만 답하고 SSE 흐름은 열지 않습니다(GET은 405). 세션 id는 `Mcp-Session-Id` 헤더로 주고받습니다.
+
 | 도구 | 하는 일 |
 |---|---|
 | `devhub_board` | 작업판: 목표, 작업마다 역할·담당·상태·결과·메모, 차례가 온 작업의 할 일 |

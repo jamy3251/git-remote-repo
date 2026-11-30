@@ -105,7 +105,7 @@
 ## 작업반 후속 (2026-11-29)
 - 완료(2026-11-29): 참여자 명부·역할/비용/실적 배정·다른 회사 검토 자동 추가·작업판·웹 LLM 꾸러미·로컬 모델·MCP 서버(stdio). 실물: Haiku·Codex·Claude 검토가 실제로 나눠 끝냄, 실제 Claude Code가 MCP로 작업판을 읽음.
 - 완료(2026-11-30) **Codex 비용 집계:** `~/.codex/sessions`의 토큰 기록을 작업 내역에 넣음. OpenAI 단가는 내장하지 않아, `DEVHUB_PRICES`가 없으면 토큰만 보이고 작업판은 추정치를 유지.
-- **원격 MCP(HTTP)로 웹 LLM 참여:** ChatGPT 개발자 모드·claude.ai 커넥터는 HTTPS와 인증(OAuth)이 필요. 터널 위에 Streamable HTTP MCP와 토큰 인증. **Priority:** P2.
+- 완료(2026-11-30) **원격 MCP(HTTP):** `/runner/mcp`(Streamable HTTP, 토큰) + 웹 커넥터용 키 주소 `/runner/mcp/k/<키>`(MCP만 열림, 바꾸기·폐기). stdio는 이 주소로 넘기는 다리. 실물: Claude Code가 HTTP 키 주소로 도구 호출 확인. 남은 것: claude.ai·ChatGPT 실제 커넥터 등록 확인(사용자, 터널 필요), 필요하면 OAuth. **Priority:** P2.
 - **A2A 에이전트 카드:** 참여자 명부를 `/.well-known/agent-card.json`(A2A v1.0)으로 내보내 다른 에이전트 시스템이 DevHub를 찾게. **Priority:** P3.
 - **작업반 세션에 MCP 붙이기:** DevHub가 띄우는 Claude 세션에 `--mcp-config`로 devhub MCP를 붙여, 일하는 중에도 메모를 남기게. **Priority:** P3.
 - **로컬 모델 실물 확인:** Ollama 설치 후 요약·분류 작업. **Priority:** P3.

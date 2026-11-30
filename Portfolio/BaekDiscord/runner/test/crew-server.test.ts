@@ -120,6 +120,35 @@ describe("crew on a running runner, and an MCP client joining it", () => {
     }
   });
 
+  it("a remote client joins over Streamable HTTP with a connector key that opens only MCP", async () => {
+    const mcpPost = (p: string, body: unknown, sid?: string) =>
+      fetch(`${base}${p}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(sid ? { "mcp-session-id": sid } : {}) }, body: JSON.stringify(body) });
+    // No key made yet: the connector path is closed.
+    expect((await mcpPost("/runner/mcp/k/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(401);
+    const made = (await (await post("/mcp/key", {})).json()) as { key: string; path: string };
+    expect(made.path).toBe(`/runner/mcp/k/${made.key}`);
+    const init = await mcpPost(made.path, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", clientInfo: { name: "claude.ai" }, capabilities: {} } });
+    expect(init.status).toBe(200);
+    const sid = init.headers.get("mcp-session-id")!;
+    expect(sid).toMatch(/^[0-9a-f-]{36}$/);
+    expect(((await init.json()) as { result: { protocolVersion: string } }).result.protocolVersion).toBe("2025-11-25");
+    expect((await mcpPost(made.path, { jsonrpc: "2.0", method: "notifications/initialized" }, sid)).status).toBe(202);
+    const claim = await mcpPost(made.path, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "devhub_claim", arguments: { root: proj, task: "t2" } } }, sid);
+    expect(((await claim.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text).toContain("맡음(claude.ai)");
+    // The key opens MCP only, not the rest of the API.
+    expect((await fetch(`${base}/runner/sessions?token=${made.key}`)).status).toBe(401);
+    expect((await fetch(`${base}${made.path}`)).status).toBe(405);
+    // A new key closes the old URL; revoking closes it too.
+    const again = (await (await post("/mcp/key", {})).json()) as { path: string };
+    expect((await mcpPost(made.path, { jsonrpc: "2.0", id: 3, method: "ping" })).status).toBe(401);
+    expect((await mcpPost(again.path, { jsonrpc: "2.0", id: 3, method: "ping" })).status).toBe(200);
+    await post("/mcp/key/revoke", {});
+    expect((await mcpPost(again.path, { jsonrpc: "2.0", id: 4, method: "ping" })).status).toBe(401);
+    // With the admin token, /runner/mcp itself works for header-capable clients.
+    const direct = await fetch(`${base}/runner/mcp`, { method: "POST", headers: auth, body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list" }) });
+    expect(((await direct.json()) as { result: { tools: unknown[] } }).result.tools.length).toBeGreaterThan(5);
+  });
+
   it("tells where the code is for a folder without code, and keeps a person's memo", async () => {
     fs.mkdirSync(path.join(proj, "api"), { recursive: true });
     fs.writeFileSync(path.join(proj, "api", "package.json"), "{}");
