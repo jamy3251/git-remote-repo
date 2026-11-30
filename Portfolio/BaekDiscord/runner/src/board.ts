@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { CrewBoard, CrewMember, CrewRole, CrewTask } from "./protocol.js";
+import type { CrewBoard, CrewMember, CrewRole, CrewTask, RoomMessage } from "./protocol.js";
 import { ROLES, ROLE_LABEL, route, topEstimate, type RecordBook } from "./crew.js";
 import { cleanAllowCommands } from "./supervisor/allowlist.js";
 import { redactSecrets } from "./security.js";
@@ -16,7 +16,8 @@ export const BOARD_FILE = path.join(".devhub", "board.json");
 export const MAX_TASKS = 8;
 export const RESULT_MAX = 1500;
 
-type Stored = Omit<CrewBoard, "root" | "name" | "estUsd" | "estTopUsd" | "spentUsd" | "ready" | "planning" | "error">;
+export type Stored = Omit<CrewBoard, "root" | "name" | "estUsd" | "estTopUsd" | "spentUsd" | "ready" | "planning" | "error" | "thread" | "auto"> & { thread?: RoomMessage[]; auto?: boolean };
+export const MAX_THREAD = 300;
 
 export function readBoard(root: string): Stored | null {
   try {
@@ -32,7 +33,7 @@ export function writeBoard(root: string, b: Stored): void {
   const file = path.join(root, BOARD_FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ goal: b.goal, createdAt: b.createdAt, tasks: b.tasks }, null, 2)}\n`, "utf8");
+  fs.writeFileSync(tmp, `${JSON.stringify({ goal: b.goal, createdAt: b.createdAt, auto: b.auto === true, tasks: b.tasks, thread: (b.thread ?? []).slice(-MAX_THREAD) }, null, 2)}\n`, "utf8");
   fs.renameSync(tmp, file);
 }
 
@@ -56,6 +57,8 @@ export function viewBoard(root: string, b: Stored, roster: CrewMember[], book: R
     ready: readyTasks(b.tasks).map((t) => t.id),
     planning: extra.planning ?? false,
     error: extra.error ?? null,
+    thread: Array.isArray(b.thread) ? b.thread : [],
+    auto: b.auto === true,
   };
 }
 
@@ -177,12 +180,13 @@ export const PICKED = "사람이 고름";
 export const RESULT_TAG = "RESULT:";
 export const VERDICT_TAG = "VERDICT:";
 
-export function taskPrompt(goal: string, t: CrewTask, tasks: CrewTask[], roster: CrewMember[], forWeb = false): string {
+export function taskPrompt(goal: string, t: CrewTask, tasks: CrewTask[], roster: CrewMember[], forWeb = false, said: string[] = []): string {
   const name = (id: string | null) => roster.find((m) => m.id === id)?.name ?? id ?? "?";
   const before = t.deps.map((d) => tasks.find((x) => x.id === d)).filter((x): x is CrewTask => !!x && x.status === "done");
   const others = tasks.filter((x) => x.id !== t.id && !t.deps.includes(x.id) && x.status !== "skipped");
   const lines = ["## 작업반 공동 목표", goal, "", `## 당신이 맡은 일 (${ROLE_LABEL[t.role]})`, t.title, t.detail];
   if (t.done) lines.push(`완료 기준: ${t.done}`);
+  if (said.length) lines.push("", "## 사람이 대화방에서 한 말 (최근, 지켜야 함)", ...said.map((x) => `- ${x.slice(0, 400)}`));
   if (before.length) lines.push("", "## 앞 작업 결과 (다른 참여자가 한 일, 그대로 믿지 말고 필요하면 확인)", ...before.map((x) => `- [${name(x.by ?? x.assignee)}] ${x.title}: ${x.result.slice(0, 600) || "(결과 없음)"}`));
   if (others.length) lines.push("", "## 다른 참여자가 맡은 일 (손대지 마세요)", ...others.slice(0, 8).map((x) => `- ${x.title} (${name(x.assignee)}, ${x.status})`));
   lines.push("", "## 함께 일하는 방식", "- 맡은 범위만 합니다. 다른 일은 다른 참여자가 맡았습니다.");

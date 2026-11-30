@@ -219,6 +219,61 @@ describe("crew manager", () => {
     expect(readBoard(root)?.tasks).toHaveLength(6);
   });
 
+  it("the room: a person's words become the goal, then reach every task's instruction; the planner answers", async () => {
+    const root = project();
+    const { m, started } = setup({ tasks: [{ title: "고치기", role: "code", detail: "고쳐", done: "됨", deps: [], risk: "low" }, { title: "문서", role: "docs", detail: "써", done: "됨", deps: [0], risk: "low" }] });
+    // The fake brain answers a plan to everything; the planner's reply is that text too.
+    expect(m.say(root, "환불 회차 제한 넣기")).toBe("planning");
+    await settle();
+    let b = m.view(root)!;
+    expect(b.goal).toBe("환불 회차 제한 넣기");
+    expect(b.thread.map((x) => [x.who, x.kind])).toEqual([["사람", "person"], ["반장", "ai"]]);
+    expect(b.thread[1].text).toContain("작업 2개로 나눴습니다");
+    expect(m.say(root, "기존 API 응답 형식은 바꾸지 마")).toBe("noted");
+    await settle();
+    b = m.view(root)!;
+    expect(b.thread.slice(-2).map((x) => x.who)).toEqual(["사람", "반장"]);
+    m.start(root, b.tasks[0].id);
+    expect(started[0].prompt).toContain("## 사람이 대화방에서 한 말");
+    expect(started[0].prompt).toContain("기존 API 응답 형식은 바꾸지 마");
+    m.sessionEnded(entry("s1", ["RESULT: 회차 검사 추가"]));
+    b = m.view(root)!;
+    expect(b.thread.some((x) => x.kind === "ai" && x.who === "Codex" && x.text === "회차 검사 추가")).toBe(true);
+    expect(b.thread.some((x) => x.kind === "system" && x.text.includes('"고치기"을 맡았습니다'))).toBe(true);
+  });
+
+  it("auto mode: writing work starts by itself and a failed review goes back to the author, three rounds at most", async () => {
+    const root = project();
+    const { m, started, notes } = setup({ tasks: [{ title: "결제 고치기", role: "code", detail: "고쳐", done: "됨", deps: [], risk: "high" }] });
+    await m.plan(root, "결제 버그");
+    let b = m.view(root)!;
+    expect(b.ready).toEqual([b.tasks[0].id]);
+    expect(started).toHaveLength(0);
+    m.setAuto(root, true);
+    b = m.view(root)!;
+    expect(b.auto).toBe(true);
+    expect(started.map((s) => s.member)).toEqual(["codex"]);
+    m.sessionEnded(entry("s1", ["RESULT: 고침"]));
+    // Review, fail → fix → review, fail → … each fix by the same author, then it stops for a person.
+    for (let round = 1; round <= 4; round++) {
+      const review = started[started.length - 1];
+      expect(review.member).toBe("claude-reviewer");
+      m.sessionEnded(entry(review.id, [`VERDICT: fail ${round}번째 문제`, "RESULT: 아직 틀림"]));
+      if (round <= 3) {
+        const fix = started[started.length - 1];
+        expect(fix).toMatchObject({ member: "codex" });
+        expect(fix.prompt).toContain(`${round}번째 문제`);
+        m.sessionEnded(entry(fix.id, ["RESULT: 다시 고침"]));
+      }
+    }
+    b = m.view(root)!;
+    expect(b.tasks.filter((t) => t.title.startsWith("고치기:"))).toHaveLength(3);
+    expect(b.tasks[b.tasks.length - 1].status).toBe("failed");
+    expect(b.thread.some((x) => x.text.includes("3번 했는데도"))).toBe(true);
+    expect(notes.some((x) => x.includes("자동 고치기 3번 뒤에도"))).toBe(true);
+    expect(readBoard(root)?.auto).toBe(true);
+  });
+
   it("a web LLM task waits for a paste; an MCP tool can claim, note and finish a task", async () => {
     const root = project();
     const { m, notes } = setup({ tasks: [{ title: "시장 조사", role: "research", detail: "경쟁 서비스", done: "표", deps: [], risk: "low" }, { title: "정리", role: "plan", detail: "선택지", done: "추천", deps: [], risk: "low" }] }, false);

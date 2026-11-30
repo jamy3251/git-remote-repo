@@ -790,6 +790,8 @@ export interface CrewNote {
 }
 
 export interface CrewTask {
+  /** A fix: how many times this work has gone back to its author after a review or test (1 = first fix). */
+  round?: number;
   id: string;
   title: string;
   role: CrewRole;
@@ -837,6 +839,21 @@ export interface CrewBoard {
   ready: string[];
   planning: boolean;
   error: string | null;
+  /** The board's conversation: what people said and what each AI did, oldest first. */
+  thread: RoomMessage[];
+  /** On: work that changes files also starts by itself, and a failed review goes to a fix by itself. */
+  auto: boolean;
+}
+
+/** One line of a board's conversation. */
+export interface RoomMessage {
+  at: number;
+  /** "사람", a member's name, "반장" (the planner) or "DevHub". */
+  who: string;
+  kind: "person" | "ai" | "system";
+  text: string;
+  taskId?: string | null;
+  verdict?: "pass" | "fail" | null;
 }
 
 /** What a member has done per role: used to route, shown as "good at". Never a ranking. */

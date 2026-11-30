@@ -35,6 +35,9 @@ function boardText(b: any, members: any[]): string {
     if (t.result) lines.push(`  결과: ${String(t.result).split("\n").slice(0, 3).join(" ").slice(0, 300)}`);
     for (const n of t.notes.slice(-3)) lines.push(`  메모(${n.who}): ${String(n.text).slice(0, 200)}`);
   }
+  const room = (b.thread ?? []).slice(-8);
+  if (room.length) lines.push("", "## 대화방 (최근)", ...room.map((m: any) => `- ${m.who}: ${String(m.text).split("\n")[0].slice(0, 200)}`));
+  if (b.auto) lines.push("(자동 진행 켜짐)");
   return lines.join("\n");
 }
 
@@ -47,6 +50,7 @@ export const MCP_TOOLS = [
   { name: "devhub_plan", description: "목표를 작업으로 나누고 역할마다 가장 싼 적합한 AI에 배정(약 1분 걸림). 사람이 원할 때만.", inputSchema: { type: "object", properties: { root: str, goal: str }, required: ["root", "goal"] } },
   { name: "devhub_memory", description: "프로젝트 팀 기억 보기: 팀이 확정한 결정·사실·규칙·용어(지켜야 함)와 확인을 기다리는 제안.", inputSchema: { type: "object", properties: { cwd: str }, required: ["cwd"] } },
   { name: "devhub_remember", description: "팀 기억으로 제안(다른 사람이 확인해야 확정). 앞으로 모든 AI가 알아야 할 규칙·사실만.", inputSchema: { type: "object", properties: { root: str, text: str, kind: { type: "string", enum: ["rule", "fact", "term", "decision"] }, topic: str }, required: ["root", "text"] } },
+  { name: "devhub_say", description: "작업반 대화방에 한마디 남기기: 다른 AI의 결과에 대한 의견·반박·질문, 사람에게 알릴 것. 사람과 다른 AI가 봅니다. 작업 결과는 devhub_finish로.", inputSchema: { type: "object", properties: { root: str, text: str }, required: ["root", "text"] } },
   { name: "devhub_sessions", description: "DevHub가 돌리는 세션(Claude Code·Codex 등) 목록과 상태.", inputSchema: { type: "object", properties: {} } },
 ];
 
@@ -88,6 +92,9 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
       const r = await api("POST", "/pm/memory", { root: a.root, text: a.text, kind: a.kind, topic: a.topic, source: `MCP · ${who}` });
       return `제안했습니다. 다른 사람이 확인하면 확정됩니다 (${r.project.name})`;
     }
+    case "devhub_say":
+      await api("POST", "/crew/say", { root: a.root, text: a.text, who });
+      return "대화방에 남겼습니다";
     case "devhub_sessions": {
       const r = await api("GET", "/sessions");
       return r.sessions.map((s: any) => `- ${s.id} ${s.name} · ${s.preset} · ${s.status}/${s.state} · ${s.cwd}`).join("\n") || "세션 없음";

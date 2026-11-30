@@ -1110,6 +1110,21 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const roots = cwd ? [crewRoot(cwd)] : crew.knownRoots();
         return json(200, { boards: roots.map((r) => crew.view(r)).filter(Boolean), members: crew.roster() });
       }
+      if (route === "/crew/say" && req.method === "POST") {
+        const body = (await readJson(req, 16000)) as { root?: string; text?: string; who?: string };
+        const root = crewRoot(body.root);
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "crew room rate limit");
+        // `who` is set by an AI client (MCP): its words are an AI's, not a person's.
+        const who = typeof body.who === "string" ? body.who.trim().slice(0, 40) : "";
+        const outcome = who ? crew.say(root, String(body.text ?? ""), who, true) : crew.say(root, String(body.text ?? ""));
+        return json(outcome === "planning" ? 202 : 200, { outcome, board: crew.view(root) });
+      }
+      if (route === "/crew/auto" && req.method === "POST") {
+        const body = (await readJson(req, 4000)) as { root?: string; on?: boolean };
+        const root = crewRoot(body.root);
+        crew.setAuto(root, body.on === true);
+        return json(200, { board: crew.view(root) });
+      }
       if (route === "/crew/plan" && req.method === "POST") {
         const body = (await readJson(req, 8000)) as { root?: string; goal?: string };
         const root = crewRoot(body.root);

@@ -1,17 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { CrewBoard, CrewMember, CrewPacket, CrewRecord, CrewTask, WorkLogEntry } from "./protocol.js";
+import type { CrewBoard, CrewMember, CrewPacket, CrewRecord, CrewTask, RoomMessage, WorkLogEntry } from "./protocol.js";
 import type { Brain } from "./supervisor/brain.js";
 import { RunnerError } from "./errors.js";
 import { writeJsonAtomic } from "./store/files.js";
 import { redactSecrets } from "./security.js";
 import { ROLE_LABEL, WRITE_ROLES, addRecord, flipRecord, route, type RecordBook } from "./crew.js";
-import { PICKED, PLAN_SYSTEM, RESULT_TAG, assign, extractResult, newTask, parsePlan, planPrompt, readBoard, readyTasks, reviewTask, taskPrompt, viewBoard, withReviews, writeBoard } from "./board.js";
+import { MAX_THREAD, PICKED, PLAN_SYSTEM, RESULT_TAG, type Stored, assign, extractResult, newTask, parsePlan, planPrompt, readBoard, readyTasks, reviewTask, taskPrompt, viewBoard, withReviews, writeBoard } from "./board.js";
 import { LOCAL_SYSTEM } from "./localmodel.js";
 
 /** Work that never changes files may go on by itself when its turn comes; the rest waits for a tap. */
 const AUTO_ROLES = new Set(["review", "research", "summarize", "triage", "plan"]);
 const MAX_NOTES = 60;
+/** A code task goes back to its author at most this many times by itself (auto mode), then waits for a person. */
+const MAX_AUTO_FIXES = 3;
+
+const REPLY_SYSTEM = `당신은 여러 AI가 함께 일하는 작업반의 반장입니다. 사람이 작업반 대화방에서 말했습니다. 작업판 상태와 최근 대화를 보고 한국어로 3문장 안에 답합니다.
+- 사람이 조건을 더하거나 방향을 바꿨으면, 그 말이 앞으로 시작하는 작업 지시에 붙는다고 알립니다. 이미 끝난 작업이 영향을 받으면 어떤 작업을 다시 해야 하는지 말합니다.
+- 질문이면 작업판에 있는 사실로만 답합니다. 모르는 것은 모른다고 씁니다.
+- 작업을 직접 시작했다고 하거나 결과를 지어내지 않습니다.`;
 
 export interface CrewDeps {
   brain: Brain;
@@ -36,6 +43,9 @@ export class CrewManager {
   private errors = new Map<string, string>();
   /** CLI session id → the task it works on. */
   private sessions = new Map<string, { root: string; taskId: string }>();
+  /** What people said while a project had no board yet: it goes into the board planning makes. */
+  private pending = new Map<string, RoomMessage[]>();
+  private replying = new Set<string>();
 
   constructor(private deps: CrewDeps) {
     if (!deps.file) return;
@@ -72,7 +82,7 @@ export class CrewManager {
 
   view(root: string): CrewBoard | null {
     const b = readBoard(root);
-    if (!b) return this.planning.has(root) || this.errors.has(root) ? { root, name: path.basename(root), goal: "", createdAt: 0, tasks: [], estUsd: 0, estTopUsd: 0, spentUsd: 0, ready: [], planning: this.planning.has(root), error: this.errors.get(root) ?? null } : null;
+    if (!b) return this.planning.has(root) || this.errors.has(root) ? { root, name: path.basename(root), goal: "", createdAt: 0, tasks: [], estUsd: 0, estTopUsd: 0, spentUsd: 0, ready: [], planning: this.planning.has(root), error: this.errors.get(root) ?? null, thread: this.pending.get(root) ?? [], auto: false } : null;
     return viewBoard(root, b, this.deps.roster(), this.book, { planning: this.planning.has(root), error: this.errors.get(root) ?? null });
   }
 
@@ -107,6 +117,16 @@ export class CrewManager {
     return t.deps.map((d) => tasks.find((x) => x.id === d)).map((x) => roster.find((m) => m.id === (x?.by ?? x?.assignee))?.vendor).filter((v): v is CrewMember["vendor"] => !!v);
   }
 
+  /** Add a line to a board's conversation (saved with the board). */
+  private post(b: Stored, m: Omit<RoomMessage, "at">): void {
+    const line: RoomMessage = { at: this.now(), ...m, who: m.who.slice(0, 40) || "?", text: redactSecrets(m.text).slice(0, 2000) };
+    b.thread = [...(b.thread ?? []), line].slice(-MAX_THREAD);
+  }
+
+  private nameOf(id: string | null): string {
+    return this.deps.roster().find((m) => m.id === id)?.name ?? id ?? "?";
+  }
+
   private save(root: string, b: ReturnType<CrewManager["board"]>): void {
     writeBoard(root, b);
     this.roots.add(root);
@@ -132,10 +152,16 @@ export class CrewManager {
       const parsed = answer ? parsePlan(answer) : null;
       if (!parsed) {
         this.errors.set(root, "반장이 작업을 나누지 못했습니다(답을 읽지 못함). 다시 해 보세요");
+        this.pending.delete(root);
         return;
       }
       const tasks = assign(withReviews(parsed.map((p) => newTask(p)), (code) => reviewTask(code)), roster, this.book);
-      this.save(root, { goal: text, createdAt: this.now(), tasks });
+      // The room goes on across goals: what was said before (and while planning) stays.
+      const before = readBoard(root);
+      const next: Stored = { goal: text, createdAt: this.now(), tasks, thread: [...(before?.thread ?? []), ...(this.pending.get(root) ?? [])], auto: before?.auto === true };
+      this.pending.delete(root);
+      this.post(next, { who: "반장", kind: "ai", text: `"${text.slice(0, 120)}"을 작업 ${tasks.length}개로 나눴습니다.\n${tasks.map((t) => `- ${ROLE_LABEL[t.role]} · ${t.title} → ${this.nameOf(t.assignee)}`).join("\n")}` });
+      this.save(root, next);
       const b = this.view(root)!;
       this.deps.log("action", `작업반(${path.basename(root)}): "${text.slice(0, 60)}" → 작업 ${tasks.length}개, 추정 $${b.estUsd.toFixed(2)} (모두 강한 모델이면 $${b.estTopUsd.toFixed(2)})`);
       this.advance(root);
@@ -168,8 +194,11 @@ export class CrewManager {
     if (!readyTasks(b.tasks).some((x) => x.id === t.id)) throw new RunnerError("bad_request", t.status === "todo" ? "앞 작업이 아직 끝나지 않았습니다" : "이미 시작했거나 끝난 작업입니다");
     const m = this.member(t.assignee);
     const roster = this.deps.roster();
-    const prompt = taskPrompt(b.goal, t, b.tasks, roster, m.kind === "web");
+    // What people said in the room since this goal was set goes in front of every task's instruction.
+    const said = (b.thread ?? []).filter((x) => x.kind === "person" && x.at >= b.createdAt).slice(-5).map((x) => x.text);
+    const prompt = taskPrompt(b.goal, t, b.tasks, roster, m.kind === "web", said);
     t.startedAt = this.now();
+    this.post(b, { who: "DevHub", kind: "system", text: m.kind === "web" ? `${m.name}: "${t.title}" 꾸러미를 만들었습니다. 웹 AI에 붙이고 답을 넣어 주세요` : `${m.name}가 "${t.title}"을 맡았습니다 (${who})`, taskId: t.id });
     if (m.kind === "web") {
       t.status = "paste";
       t.by = m.id;
@@ -230,13 +259,14 @@ export class CrewManager {
     if (!b) return;
     const roster = this.deps.roster();
     const waiting: string[] = [];
+    const auto = b.auto === true;
     // Free local work starting on its own does not count as a person having started the board.
     const personStarted = b.tasks.some((t) => t.startedAt && roster.find((m) => m.id === t.by)?.kind !== "local");
     for (const t of readyTasks(b.tasks)) {
       const m = roster.find((x) => x.id === t.assignee);
       const free = m?.kind === "local";
       const readOnly = !WRITE_ROLES.has(t.role) && AUTO_ROLES.has(t.role) && personStarted;
-      if (m && m.available && m.kind !== "web" && (free || readOnly || t.go)) {
+      if (m && m.available && m.kind !== "web" && (free || readOnly || t.go || auto)) {
         try {
           this.start(root, t.id, "자동");
           continue;
@@ -300,6 +330,8 @@ export class CrewManager {
       const w = nearestCode(b.tasks, t);
       if (w && w.by && roster.some((m) => m.id === w.by)) flipRecord(this.book, w.by, w.role);
     }
+    const said = verdict === "fail" ? `고칠 점: ${result}` : verdict === "pass" ? `통과: ${result}` : ok ? result : `실패: ${result}`;
+    this.post(b, { who: this.nameOf(t.by), kind: "ai", text: said || "(결과 없음)", taskId: t.id, verdict });
     this.save(root, b);
     const tag = verdict === "fail" ? "검토에서 고칠 점" : ok ? "끝" : "실패";
     this.deps.log(ok ? "info" : "warn", `작업반(${path.basename(root)}): ${t.title} ${tag}`);
@@ -311,6 +343,26 @@ export class CrewManager {
       const v = this.view(root)!;
       this.deps.notify(root, `작업반 목표 완료: ${b.goal.slice(0, 80)}\n쓴 비용 약 $${v.spentUsd.toFixed(2)} (모두 강한 모델이었다면 약 $${v.estTopUsd.toFixed(2)})`);
     } else if (!ok) this.deps.notify(root, `${tag}: ${t.title}\n${result.slice(0, 300)}`);
+    // Auto mode: what a review or test found goes back to the author by itself, a few rounds at most.
+    if (fresh.auto && verdict === "fail") {
+      const code = nearestCode(fresh.tasks, t);
+      const rounds = code?.round ?? 0;
+      if (code && rounds < MAX_AUTO_FIXES) {
+        try {
+          this.retry(root, t.id);
+          const again = readBoard(root)!;
+          this.post(again, { who: "DevHub", kind: "system", text: `자동 진행: 고칠 점을 ${this.nameOf(code.by ?? code.assignee)}에게 넘겼습니다 (${rounds + 1}/${MAX_AUTO_FIXES}번째)`, taskId: t.id });
+          this.save(root, again);
+        } catch {
+          /* stays failed for a person */
+        }
+      } else if (code) {
+        const again = readBoard(root)!;
+        this.post(again, { who: "DevHub", kind: "system", text: `고치기를 ${MAX_AUTO_FIXES}번 했는데도 검토를 통과하지 못했습니다. 사람이 보고 정해 주세요`, taskId: t.id });
+        this.save(root, again);
+        this.deps.notify(root, `자동 고치기 ${MAX_AUTO_FIXES}번 뒤에도 통과 못함: ${t.title}`);
+      }
+    }
     this.advance(root);
   }
 
@@ -341,6 +393,7 @@ export class CrewManager {
     const body = text.trim();
     if (!body) throw new RunnerError("bad_request", "메모를 쓰세요");
     this.addNote(t, who, body);
+    this.post(b, { who, kind: who === "사람" ? "person" : "ai", text: body, taskId: t.id });
     this.save(root, b);
   }
 
@@ -359,6 +412,7 @@ export class CrewManager {
     t.by = name;
     t.startedAt = this.now();
     this.addNote(t, name, "맡음");
+    this.post(b, { who: "DevHub", kind: "system", text: `${name}가 "${t.title}"을 맡았습니다 (MCP)`, taskId: t.id });
     this.save(root, b);
     this.deps.log("action", `작업반(${path.basename(root)}): ${t.title} → ${name} (MCP)`);
     return t;
@@ -398,6 +452,7 @@ export class CrewManager {
       fix.assignee = reviewed.by ?? reviewed.assignee;
       fix.why = `처음 작업한 참여자가 ${from}대로 고침`;
       fix.estUsd = reviewed.costUsd ?? reviewed.estUsd;
+      fix.round = (reviewed.round ?? 0) + 1;
       const again = reviewTask(fix);
       if (t.role === "test") {
         // The same test runs again once the fix has passed its review.
@@ -416,6 +471,76 @@ export class CrewManager {
       Object.assign(t, { status: "todo", sessionId: null, result: "", costUsd: null, by: null, startedAt: null, endedAt: null });
     }
     this.save(root, b);
+  }
+
+  /**
+   * A person says something in the room. With no board (or a finished one) it becomes the next goal
+   * and planning starts (not awaited); while work goes on it is kept, put in front of every task that
+   * starts from now, and the planner answers when there is a judgment engine.
+   */
+  say(root: string, text: string, who = "사람", ai = false): "planning" | "noted" {
+    const body = text.trim().slice(0, 4000);
+    if (!body) throw new RunnerError("bad_request", "할 말을 쓰세요");
+    const b = readBoard(root);
+    // Another AI (over MCP) speaks in the room: kept and shown, but it neither plans nor gets a reply,
+    // so two AIs cannot keep each other talking.
+    if (ai) {
+      if (!b) throw new RunnerError("not_found", "이 프로젝트에는 작업판이 없습니다");
+      this.post(b, { who, kind: "ai", text: body });
+      this.save(root, b);
+      return "noted";
+    }
+    const line: RoomMessage = { at: this.now(), who, kind: "person", text: redactSecrets(body) };
+    const live = !!b && b.tasks.some((t) => !["done", "skipped"].includes(t.status));
+    if (live || this.planning.has(root)) {
+      if (b) {
+        this.post(b, line);
+        this.save(root, b);
+      } else this.pending.set(root, [...(this.pending.get(root) ?? []), line]);
+      void this.reply(root);
+      return "noted";
+    }
+    if (this.deps.brain.kind === "heuristic") throw new RunnerError("bad_request", "목표를 나누려면 판단 엔진(API 키 또는 Claude Code CLI)이 필요합니다");
+    if (b) {
+      this.post(b, line);
+      this.save(root, b);
+    } else {
+      this.pending.set(root, [line]);
+      this.roots.add(root);
+    }
+    void this.plan(root, body).catch((e) => this.deps.log("error", `작업반 나누기: ${(e as Error).message}`));
+    return "planning";
+  }
+
+  /** The planner answers what a person said, from the board and the recent conversation. */
+  private async reply(root: string): Promise<void> {
+    if (this.deps.brain.kind === "heuristic" || this.replying.has(root)) return;
+    this.replying.add(root);
+    try {
+      const b = readBoard(root);
+      if (!b) return;
+      const recent = (b.thread ?? []).slice(-12).map((m) => `${m.who}: ${m.text.slice(0, 300)}`).join("\n");
+      const answer = await this.deps.brain.complete(REPLY_SYSTEM, [{ role: "user", content: `${this.summary(root)}\n\n## 최근 대화\n${recent}` }]);
+      if (!answer?.trim()) return;
+      const fresh = readBoard(root);
+      if (!fresh) return;
+      this.post(fresh, { who: "반장", kind: "ai", text: answer.trim().slice(0, 1200) });
+      this.save(root, fresh);
+    } catch (e) {
+      this.deps.log("warn", `작업반 반장 답: ${(e as Error).message.slice(0, 200)}`);
+    } finally {
+      this.replying.delete(root);
+    }
+  }
+
+  /** Auto mode on or off (a person's choice, kept in the room). */
+  setAuto(root: string, on: boolean, who = "사람"): void {
+    const b = this.board(root);
+    if ((b.auto === true) === on) return;
+    b.auto = on;
+    this.post(b, { who, kind: "person", text: on ? "자동 진행을 켰습니다. 파일을 고치는 작업도 차례가 오면 바로 시작하고, 검토에서 나온 고칠 점은 작성한 AI에게 바로 돌아갑니다" : "자동 진행을 껐습니다. 파일을 고치는 작업은 승인을 기다립니다" });
+    this.save(root, b);
+    if (on) this.advance(root);
   }
 
   /** The members, each with what it has done per role ("good at"). */

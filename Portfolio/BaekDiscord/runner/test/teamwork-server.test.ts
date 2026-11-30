@@ -73,7 +73,7 @@ describe("queue, time limit and worktree on a running runner", () => {
   afterAll(async () => {
     await runner.close();
     vi.restoreAllMocks();
-    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
   });
 
   it("a session over its time limit is stopped and says why; the queued one then starts", async () => {
