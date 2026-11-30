@@ -109,3 +109,7 @@
 - **A2A 에이전트 카드:** 참여자 명부를 `/.well-known/agent-card.json`(A2A v1.0)으로 내보내 다른 에이전트 시스템이 DevHub를 찾게. **Priority:** P3.
 - **작업반 세션에 MCP 붙이기:** DevHub가 띄우는 Claude 세션에 `--mcp-config`로 devhub MCP를 붙여, 일하는 중에도 메모를 남기게. **Priority:** P3.
 - **로컬 모델 실물 확인:** Ollama 설치 후 요약·분류 작업. **Priority:** P3.
+
+## 단순화 (2026-11-30, docs/designs/devhub-simple.md)
+- 완료: 1단계 작업반 대화방(사람·반장·AI 말풍선, 사람 말은 이후 작업 지시에, 자동 진행·자동 고치기 3번, MCP devhub_say), 2단계 세 구역 화면(대화·작업·더보기, 폰·PC 같은 구조), 3단계 ngrok 고정 도메인(`RUNNER_NGROK_DOMAIN`)·터널 열림을 메신저로.
+- 남은 것: 실폰에서 대화방으로 실제 작업 한 번 돌려 보기(사용자), 안드로이드 앱 셸이 새 화면을 그대로 담는지 확인, 반장 답의 실물 품질 확인(판단 엔진 켠 상태). **Priority:** P1.

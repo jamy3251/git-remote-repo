@@ -16,6 +16,22 @@ export interface TunnelOptions {
   token: string;
   /** Dashboard path opened by the QR code, e.g. /control */
   dashboardPath: string;
+  /**
+   * An ngrok static domain (one comes free with an ngrok account). The address then stays the same
+   * every time, so a phone that added the dashboard to its home screen keeps working without a new QR.
+   */
+  ngrokDomain?: string | null;
+}
+
+/** How the public address is found in the tunnel's log: the fixed domain, or the providers' random ones. */
+export function tunnelUrlPattern(domain: string | null): RegExp {
+  return domain ? new RegExp(String.raw`https://${domain.replace(/[.]/g, String.raw`\.`)}\b|${URL_RE.source}`, "i") : URL_RE;
+}
+
+/** A host name only: it goes on a command line (cmd.exe on Windows), so nothing else may pass. */
+export function cleanDomain(v: string | null | undefined): string | null {
+  const d = (v ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
+  return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d) && d.length <= 200 ? d : null;
 }
 
 const URL_RE = /https:\/\/[a-z0-9.-]+\.(?:ngrok(?:-free)?\.(?:app|dev)|ngrok\.io|trycloudflare\.com)\b/i;
@@ -81,9 +97,11 @@ export class TunnelManager extends EventEmitter {
       return this.status();
     }
     const target = `http://127.0.0.1:${port}`;
+    const domain = chosen === "ngrok" ? cleanDomain(this.opts.ngrokDomain) : null;
+    const urlRe = tunnelUrlPattern(domain);
     const args =
       chosen === "ngrok"
-        ? ["http", target, "--log", "stdout", "--log-format", "json"]
+        ? ["http", target, ...(domain ? ["--url", domain] : []), "--log", "stdout", "--log-format", "json"]
         : ["tunnel", "--url", target, "--no-autoupdate"];
     const file = isWindows ? "cmd.exe" : chosen;
     const fileArgs = isWindows ? ["/d", "/s", "/c", `${chosen} ${args.join(" ")}`] : args;
@@ -97,7 +115,7 @@ export class TunnelManager extends EventEmitter {
       buffer += d;
       if (buffer.length > 20_000) buffer = buffer.slice(-10_000);
       if (this.current.url) return;
-      const m = buffer.match(URL_RE);
+      const m = buffer.match(urlRe);
       if (m) void this.announce(m[0], gen);
     };
     proc.stdout?.setEncoding("utf8");

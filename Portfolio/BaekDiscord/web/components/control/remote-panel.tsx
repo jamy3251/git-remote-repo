@@ -96,7 +96,7 @@ export function RemotePanel({ tunnel, runner, defaultOpen = true }: Props) {
           )}
           {t?.state === "stopped" && (
             <p className="mt-2 text-xs text-muted">
-              터널을 열면 관제 화면과 러너 API가 임시 공개 주소로 열립니다(다른 페이지는 원격으로 열리지 않습니다). 토큰 없이는 아무것도 할 수 없고, 연결된 기기 없이 일정 시간이 지나면 자동으로 닫힙니다. 다 쓰면 닫아 두세요.
+              터널을 열면 관제 화면과 러너 API가 임시 공개 주소로 열립니다(다른 페이지는 원격으로 열리지 않습니다). 토큰 없이는 아무것도 할 수 없고, 연결된 기기 없이 일정 시간이 지나면 자동으로 닫힙니다. 다 쓰면 닫아 두세요. 주소를 고정하려면 ngrok 무료 고정 도메인을 RUNNER_NGROK_DOMAIN에 넣으세요. 홈 화면 앱이 QR 없이 이어집니다.
             </p>
           )}
           <McpConnect tunnel={t} runner={runner} />

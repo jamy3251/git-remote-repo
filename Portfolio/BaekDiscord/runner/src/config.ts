@@ -19,6 +19,8 @@ export interface RunnerConfig {
   tunnelIdleMs: number;
   /** Close the tunnel this long after it opened, devices or not; 0 means no cap. */
   tunnelMaxMs: number;
+  /** ngrok static domain (RUNNER_NGROK_DOMAIN): the remote address stays the same every time. */
+  ngrokDomain?: string | null;
   token: string;
   /** Sessions may only start inside this directory tree. */
   cwdRoot: string;
@@ -75,6 +77,7 @@ export function loadConfig(): RunnerConfig {
     tunnelPort: Number.isFinite(tunnelPort) && tunnelPort >= 0 ? tunnelPort : 0,
     tunnelIdleMs: nonNegative(process.env.RUNNER_TUNNEL_IDLE_MIN, 60) * 60_000,
     tunnelMaxMs: nonNegative(process.env.RUNNER_TUNNEL_MAX_HOURS, 24) * 3_600_000,
+    ngrokDomain: process.env.RUNNER_NGROK_DOMAIN?.trim() || null,
     token: loadToken(),
     cwdRoot,
     maxSessions: Number(process.env.RUNNER_MAX_SESSIONS ?? 12),

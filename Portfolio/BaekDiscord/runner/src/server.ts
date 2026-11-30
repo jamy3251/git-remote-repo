@@ -304,7 +304,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     overlaps: (cwd) => findOverlaps(cwd, sessions.list(), cfg.cwdRoot),
   });
   let boundTunnelPort = 0;
-  const tunnel = new TunnelManager({ port: () => boundTunnelPort, token: cfg.token, dashboardPath: cfg.dashboardPath });
+  const tunnel = new TunnelManager({ port: () => boundTunnelPort, token: cfg.token, dashboardPath: cfg.dashboardPath, ngrokDomain: cfg.ngrokDomain ?? null });
   const compileGate = new Semaphore(2);
   const clients = new Set<ClientState>();
   const lockout = new AuthLockout();
@@ -820,6 +820,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
     idle = freshIdleState(Date.now());
     refreshTunnel();
     supervisor.log("action", null, "system", `원격 터널 열림: ${url}`);
+    // The phone learns the address from its messenger. No token in it: a phone that already added a
+    // fixed address (RUNNER_NGROK_DOMAIN) to its home screen still has its token; otherwise scan the QR.
+    if (notifier.enabled) {
+      const fixed = !!cfg.ngrokDomain && url.toLowerCase().includes(cfg.ngrokDomain.toLowerCase());
+      const how = fixed ? "고정 주소입니다. 홈 화면에 추가한 앱을 그대로 여세요." : "주소가 바뀌었습니다. PC 화면의 QR로 다시 연결하세요.";
+      void notifier.send(["[DevHub] 원격 접속이 열렸습니다", `${url}${cfg.dashboardPath}`, how].join("\n"), "tunnel");
+    }
   });
 
   // ---- remote presence and forgotten-tunnel auto-close -------------------------------------
