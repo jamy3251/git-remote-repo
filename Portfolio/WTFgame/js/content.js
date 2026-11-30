@@ -294,6 +294,9 @@
       { id: 'coin',   name: '단골 장부',     desc: '판 끝 돈 +10%',                        cost: 200, grow: 1.7, max: 5, at: 1 }
     ],
     LOADOUT: 4,
+    // 시작 도구(판을 시작하기 전에 차림표에서 고른다). 첫 시험판은 무는 폭만 바꾼다. 대가(판 끝 보상)는 아직 없다.
+    TOOLS: { sticks: { name: '쇠젓가락', zone: 1 }, tongs: { name: '집게', zone: 2 } },
+    ICE: { drop: 20, reach: 1.3 },     // 얼음: 입 앞(빨려 오는 범위의 reach 배) 면 온도를 drop 도 낮춘다
     MAX_STRANDS: 72,          // 한 그릇 가닥 수 상한. 72 x 48마디에서 물리 약 9ms(이 데스크톱 CPU), 84 는 11ms. 보스 라면(64)은 그대로 들어간다
     // ---------- 해금: 처음엔 거의 아무것도 안 보인다 ----------
     // 화면이 처음부터 다 보이면 부담스럽다는 말을 듣고, 판을 거듭하며 하나씩 열리게 했다.
@@ -336,13 +339,17 @@
     BOONS: [
       { id: 'pickle3', at: 0, name: '단무지 한 접시', desc: '단무지 +3', mod: { pickles: 3 } },
       { id: 'slow', at: 0,    name: '천천히 붇는 면', desc: '면이 늦게 붇는다', mod: { soggy: 1.3 } },
-      { id: 'cool', at: 0,    name: '얼음 한 조각',   desc: '혀가 빨리 낫는다', mod: { heal: 2 } },
+      // 2026-12-01 첫 아이템 묶음(두 번째 AI 안): 뜨거움 계열 하나를 끝까지 + 사용형 하나. 첫 시험판은 후보마다 변수 하나만 바꾼다.
+      { id: 'ice', at: 0,     name: '얼음 한 조각',   desc: '4: 입 앞의 면을 한 번에 식힌다 (그릇마다 2번)', mod: { ice: 2 } },
+      { id: 'sauce', at: 1,   name: '불닭 소스',      desc: '면이 10도 더 뜨겁다', mod: { hot: 10 } },
+      { id: 'pickler', at: 1, name: '단무지 장인',    desc: '단무지를 먹은 다음 한 입은 뜨끈 점수 2배', mod: { pickleHot: 1 } },
       // 대가가 있는 보상: 판을 위험하게 만드는 대신 점수나 돈을 더 준다(cost 는 카드에 붉게 보인다)
       { id: 'double', at: 2,  name: '곱빼기',         desc: '점수 1.3배',      cost: '양 1.3배',          mod: { portion: 1.3, scoreMul: 1.3 } },
       { id: 'spicy', at: 2,   name: '불맛 추가',      desc: '점수 1.25배',     cost: '국물 +7도',         mod: { hot: 7, scoreMul: 1.25 } },
       { id: 'rush', at: 4,    name: '빨리빨리',       desc: '빠르기 점수 2배', cost: '면이 빨리 붇는다',  mod: { soggy: 0.8, speedMul: 2 } },
       { id: 'artisan', at: 4, name: '한 입 장인',     desc: '완벽 점수 2배',   cost: '좋다는 0점',        mod: { perfectMul: 2, goodMul: 0 } },
       { id: 'regular', at: 3, name: '단골 할인',      desc: '판 끝 돈 1.5배',  cost: '점수 0.9배',        mod: { coinMul: 1.5, scoreMul: 0.9 } },
+      { id: 'lava', at: 2,    name: '용암 면치기',    desc: '데도록 뜨겁게 먹어도 뜨끈 점수를 2배로 준다', cost: '혀는 그대로 찬다', mod: { lava: 1 } },
       { id: 'lazy', at: 3,    name: '느긋하게',       desc: '면이 아주 늦게 붇는다', cost: '점수 0.85배', mod: { soggy: 1.5, scoreMul: 0.85 } }
     ],          // 한 번에 쓸 수 있는 물건 수. 그릇과 그날 상태를 보고 골라야 한다
 

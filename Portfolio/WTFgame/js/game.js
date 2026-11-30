@@ -22,10 +22,12 @@
   function boonById(id) { return C.ITEMS.concat(C.BOONS).filter(function (x) { return x.id === id; })[0]; }
   function calcMods() {
     var m = { mu: 1, tremor: 1, steady: 0, breakN: 1, air: 1, mouth: 1, rate: 1, breath: 1, noSpill: 0, wide: 1, span: 1, power: 1, water: 0, count: 0 };
+    m.ice = 0; m.pickleHot = 0; m.lava = 0;
     m.pickles = 0; m.soggy = 1; m.heal = 1; m.portion = 1; m.hot = 0; m.scoreMul = 1; m.speedMul = 1; m.perfectMul = 1; m.goodMul = 1; m.coinMul = 1;
-    function use(it) { for (var k in it.mod) { if (k === 'steady' || k === 'noSpill') m[k] = 1; else if (k === 'water') m[k] = Math.max(m[k], it.mod[k]); else if (k === 'pickles' || k === 'hot') m[k] += it.mod[k]; else m[k] *= it.mod[k]; } }
+    function use(it) { for (var k in it.mod) { if (k === 'steady' || k === 'noSpill') m[k] = 1; else if (k === 'water') m[k] = Math.max(m[k], it.mod[k]); else if (k === 'pickles' || k === 'hot' || k === 'ice' || k === 'pickleHot' || k === 'lava') m[k] += it.mod[k]; else m[k] *= it.mod[k]; } }
     C.ITEMS.forEach(function (it) { if (save.on[it.id] && m.count < slots()) { m.count++; use(it); } });
     if (run) run.boons.forEach(function (id) { var it = boonById(id); if (it && !save.on[id]) use(it); });      // 이번 판에 고른 보상
+    if ((DEMO || TEST) && q.get('boons')) q.get('boons').split(',').forEach(function (id) { var it = boonById(id); if (it) use(it); });      // 시험용: ?boons=sauce,pickler
     return m;
   }
 
@@ -79,7 +81,8 @@
                      strands: level.strands, nodes: level.nodes, substeps: 8,
                      startTemp: level.brothTemp, burnTemp: C.HEAT.burnTemp, eatRate: C.MOUTH.rate * mods.rate * (isB ? C.SLURP.rateK : 1) });
     S.pinLen = tool === 'fork' ? 0 : C.HAND.pinLen;
-    S.muMul = mods.mu; S.zoneMul = mods.wide * C.HAND.catchZone; S.gapMax = C.HAND.gapOpen * mods.span * 1.5;   // 다발은 손 너비의 1.5배까지 밀어 벌린다 R.wide = mods.wide; R.span = tool === 'fork' ? mods.span : 1;
+    toolKey = (TEST || DEMO) && q.get('tool') ? q.get('tool') : save.tool || 'sticks'; if (!C.TOOLS[toolKey]) toolKey = 'sticks';
+    S.muMul = mods.mu; S.zoneMul = zoneBase(); iceLeft = mods.ice; pickleBoost = false; S.gapMax = C.HAND.gapOpen * mods.span * 1.5;   // 다발은 손 너비의 1.5배까지 밀어 벌린다 R.wide = mods.wide; R.span = tool === 'fork' ? mods.span : 1;
     gapOpen = C.HAND.gapOpen * mods.span; forceMax = C.HAND.forceMax * mods.power;
     S.mouth.pullR = C.MOUTH.pullR * mods.mouth; S.mouth.eatR = C.MOUTH.eatR * mods.mouth; S.mouth.pull = C.MOUTH.pull;
     Sim.dropIntoBowl(S, 7);
@@ -412,13 +415,13 @@
     if (E.id === 'phone') document.body.classList.add('phone');
     if (E.id === 'greasy') S.muMul = mods.mu * 0.45;
     if (E.id === 'fly') chaos.ok = false;
-    if (E.id === 'tiny') { S.pinLen = C.HAND.pinLen * 0.45; S.zoneMul = mods.wide * C.HAND.catchZone * 0.6; }
+    if (E.id === 'tiny') { S.pinLen = C.HAND.pinLen * 0.45; S.zoneMul = zoneBase() * 0.6; }
     if (E.id === 'flip') { kick(0, 0, 0.1, 1.1, 1.4); hand.vy = 0; }
   }
   function endChaos() {
     var c = chaos; chaos = null;
     document.body.classList.remove('blackout'); document.body.classList.remove('phone'); S.muMul = mods.mu; R.flyAt = null;
-    S.pinLen = tool === 'fork' ? 0 : C.HAND.pinLen; S.zoneMul = mods.wide * C.HAND.catchZone;
+    S.pinLen = tool === 'fork' ? 0 : C.HAND.pinLen; S.zoneMul = zoneBase();
     if (c.id === 'fly' && !c.ok) { tasteSum -= 30; toast('파리 앉은 면을 먹었다... 맛 감점'); }
     else if (!danger && !failWhy) { chaosPts += C.CHAOS.bonus; hotPts += C.CHAOS.bonus; }
     var ev2 = C.CHAOS; nextChaos = time + Math.max(ev2.minGap, ev2.every[0] + Math.random() * (ev2.every[1] - ev2.every[0]) - ((run && run.stage) || 0) * ev2.faster) / (run && isBoss(run.stage) ? C.RUN.boss.chaos : 1);
@@ -446,8 +449,9 @@
       var okT = level.cold ? avg <= C.TASTE.chill[0] + 4 : avg >= C.TASTE.warm[1], perfT = level.cold ? avg <= C.TASTE.chill[0] : avg >= B.perfectTemp && bite.heat < B.perfectHeat;
       r = (perfT && n >= S.n * B.biteBig && spilled === bite.sp) ? 2 : (okT && bite.heat < B.okHeat) ? 1 : 0;
       bites[r]++; combo = r ? combo + 1 : 0; if (combo > bestCombo) bestCombo = combo;
-      var hk = hotK(avg), hp = Math.round(C.HOT.max * hk * Math.min(1, n / (S.n * B.biteBig)));   // 아슬아슬하게 먹은 만큼
-      if (bite.heat >= B.okHeat) hp = 0;                                                        // 데었으면 없다
+      var hk = hotK(avg), size = Math.min(1, n / (S.n * B.biteBig)), hp = Math.round(C.HOT.max * hk * size);   // 아슬아슬하게 먹은 만큼
+      if (bite.heat >= B.okHeat) hp = mods.lava ? Math.round(C.HOT.max * 2 * size) : 0;           // 데었으면 없다(용암 면치기면 2배)
+      if (pickleBoost) { hp *= 2; pickleBoost = false; }                                           // 단무지 장인: 단무지 다음 한 입
       hotPts += hp;
       var why = r === 2 ? '' : bite.heat >= B.okHeat ? ' (뜨거웠다)' : !okT ? (level.cold ? ' (미지근했다)' : ' (식었다)') : spilled !== bite.sp ? ' (흘렸다)' : n < S.n * B.biteBig ? ' (적었다)' : bite.heat >= B.perfectHeat ? ' (조금 뜨거웠다)' : '';
       if (!DEMO && !isB) { var be = el('bite'); be.textContent = ['아쉽다', '좋다', '완벽'][r] + why + (hp > 0 ? '  +' + hp + ' 뜨끈' : '') + (combo > 1 ? '  ' + combo + '연속' : ''); be.className = 'hud r' + r + ' show'; biteT = 1.3; if (r === 2) { A.play('perfect'); say('perfect'); crowd('perfect', 0.45); } else if (combo >= 3) { say('combo'); crowd('combo', 0.5); } if (hp >= 20) crowd('hot', 0.6); }
@@ -581,6 +585,7 @@
     document.body.classList.toggle('no-practice', r < C.UNLOCK.practice);
     el('m-coins').textContent = save.coins + '냥';
     el('m-music').textContent = save.music ? '음악 켜짐' : '음악 꺼짐';
+    el('m-tool').textContent = '도구: ' + C.TOOLS[save.tool && C.TOOLS[save.tool] ? save.tool : 'sticks'].name;
     el('m-voice').textContent = save.voice ? '목소리 켜짐' : '목소리 꺼짐';
     el('m-levels').innerHTML = C.ORDER.map(function (k, i) {
       var L = C.LEVELS[k], open = unlocked(i), b = save.best[k], p = save.pure[k];
@@ -626,6 +631,7 @@
       if (perk(P.id) < P.max && save.coins >= c2) { save.coins -= c2; save.perks = save.perks || {}; save.perks[P.id] = perk(P.id) + 1; A.init(); A.play('buy'); persist(); }
       drawMenu(); return;
     }
+    if (b.id === 'm-tool') { var tk = Object.keys(C.TOOLS), ti = tk.indexOf(save.tool || 'sticks'); save.tool = tk[(ti + 1) % tk.length]; persist(); drawMenu(); return; }
     if (b.id === 'm-crowd') { save.crowd = save.crowd ? 0 : 1; persist(); drawMenu(); return; }
     if (b.id === 'm-music') { save.music = save.music ? 0 : 1; A.setMusic(!!save.music); persist(); drawMenu(); return; }
     if (b.id === 'm-run') { startRun(); return; }
@@ -665,7 +671,7 @@
     el('h-pinned').textContent = S.pinned ? '문 면 ' + S.pinned + '마디' : '문 면 없음';
     setBar('b-breath', isB ? Math.min(1, lung) : breath, isB ? lung > 0.8 : breath < 0.25); setBar('b-throat', throat, throat > 0.7);
     if (danger) { var te = el('toast'); te.textContent = (danger.kind === 'burn' ? '데었다! 1 · 2' : '막혔다! 2') + '  ' + Math.max(0, danger.t).toFixed(1); te.classList.add('show'); toastT = 0.25; }
-    el('h-roll').textContent = roll && roll.tags.length ? roll.tags.join(' · ') : '';
+    el('h-roll').textContent = [roll && roll.tags.length ? roll.tags.join(' · ') : '', toolKey !== 'sticks' && tool !== 'fork' ? C.TOOLS[toolKey].name : '', mods.ice ? '얼음 ' + iceLeft + ' (4)' : '', pickleBoost ? '다음 한 입 뜨끈 2배' : ''].filter(Boolean).join(' · ');
     var ce = el('coach'); ce.textContent = coach >= 0 ? (isB ? COACH_B : COACH)[coach] : ''; ce.classList.toggle('show', coach >= 0);
     var rs = el('runscore');
     if (run) {             // 한 판: 이번 그릇 점수(지금 끝나면)와 목표까지 남은 점수를 늘 보여 준다
@@ -690,7 +696,7 @@
     var m = el('mouth'); m.style.left = ((tmp.x * 0.5 + 0.5) * 100).toFixed(2) + '%'; m.style.top = ((-tmp.y * 0.5 + 0.5) * 100).toFixed(2) + '%';
     ht.style.left = m.style.left; ht.style.top = m.style.top;
     var se = el('slurp');
-    if (isB) { se.innerHTML = '<div class="lung' + (lung > 0.8 ? ' warn' : '') + '"><i style="width:' + (Math.min(1, lung) * 100).toFixed(0) + '%"></i></div>' + (slurp.cm ? '<b>+' + slurpPts(slurp) + '</b> ' + slurp.cm.toFixed(0) + 'cm · 남은 ' + tailCm().toFixed(0) + 'cm' : '<span>폐</span>'); se.style.left = m.style.left; se.style.top = m.style.top; } var sy = el('say'); sy.style.left = m.style.left; sy.style.top = m.style.top;
+    if (isB) { se.innerHTML = '<div class="lung' + (lung > 0.8 ? ' warn' : '') + '"><i style="width:' + (Math.min(1, lung) * 100).toFixed(0) + '%"></i></div>' + (slurp.cm ? '<b>+' + slurpPts(slurp, pickleBoost) + '</b> ' + slurp.cm.toFixed(0) + 'cm · 남은 ' + tailCm().toFixed(0) + 'cm' : '<span>폐</span>'); se.style.left = m.style.left; se.style.top = m.style.top; } var sy = el('say'); sy.style.left = m.style.left; sy.style.top = m.style.top;
     m.classList.toggle('suck', S.mouth.suck); m.classList.toggle('blow', S.mouth.blow > 0);
     // 입의 색이 온도다: 뜨거우면 붉고 떨리고, 먹기 좋으면 연두, 식으면 푸르다. 삼키는 동안은 오물거린다.
     m.style.color = m.style.borderColor = mouthTemp ? (hot ? '#e2553c' : cold ? '#9fc3e6' : '#b9e08e') : 'rgba(241,233,218,.55)';
@@ -873,6 +879,7 @@
     if (pickles <= 0) { if (!DEMO) toast('단무지 없음'); return; }
     var P = C.SIDE.pickle; pickles--; burn = Math.max(0, burn - P.burn);
     R.pickles(pickles); A.play('crunch'); toast('아삭'); say('pickle');
+    if (mods.pickleHot) { pickleBoost = true; bubble('다음 한 입 뜨끈 2배'); }
   }
   // 국물 한 모금(3): 목이 풀리고 맛이 오른다. 뜨거우면 덴다.
   function sipBroth() {
@@ -890,6 +897,21 @@
     R.brothLevel((C.BROTH.sips - sipsLeft) * B.drop);
     if (!DEMO) { toast(brothNow > B.burnFrom ? '앗, 국물 뜨거!' : '캬아'); say(brothNow > B.burnFrom ? 'brothHot' : 'broth'); }
   }
+  // 얼음 한 조각(4): 입 앞 면을 한 번에 식힌다. 입 앞에 면이 없으면 쓰지 않은 것으로 친다.
+  function useIce() {
+    if (!mods.ice) return;
+    if (iceLeft <= 0) { toast('얼음 다 썼다'); return; }
+    var M = S.mouth, r = M.pullR * C.ICE.reach, n = 0;
+    for (var i = 0; i < S.n; i++) {
+      if (!S.active[i]) continue;
+      var a = i * 3, dx = S.x[a] - M.x, dy = S.x[a + 1] - M.y, dz = S.x[a + 2] - M.z;
+      if (dx * dx + dy * dy + dz * dz < r * r) { S.temp[i] = Math.max(C.HEAT.ambient, S.temp[i] - C.ICE.drop); n++; }
+    }
+    if (!n) { toast('입 앞에 면이 없다'); return; }
+    iceLeft--; A.play('crunch'); toast('얼음! ' + iceLeft + '개 남음');
+  }
+  function zoneBase() { return mods.wide * C.HAND.catchZone * (tool === 'fork' ? 1 : C.TOOLS[toolKey].zone); }
+  var iceLeft = 0, pickleBoost = false, toolKey = 'sticks';
   function drink() {
     if (!mods.water) { if (!DEMO) toast('물 없음'); return; }
     if (sips <= 0) { if (!DEMO) toast('물 다 마심'); return; }
@@ -920,7 +942,7 @@
     if (e.code === 'KeyR' && state === 'result') leaveResult(true); else if (e.code === 'KeyR' && state === 'pause' && !run) start(levelKey, !!ev);
     if (e.code === 'KeyM' && state === 'result') leaveResult(false); else if (e.code === 'KeyM' && state === 'pause') { if (run) { run.why = '그만뒀다'; endRun(false); } else menu(); }
     if ((e.code === 'Enter' || e.code === 'Space' || e.code === 'Digit1') && state === 'stage') beginStage(0); else if (e.code === 'Digit2' && state === 'stage') beginStage(1);
-    if (e.code === 'Digit1' && state === 'play') eatPickle(); if (e.code === 'Digit2' && state === 'play') drink(); if (e.code === 'Digit3' && state === 'play') sipBroth();
+    if (e.code === 'Digit1' && state === 'play') eatPickle(); if (e.code === 'Digit2' && state === 'play') drink(); if (e.code === 'Digit3' && state === 'play') sipBroth(); if (e.code === 'Digit4' && state === 'play') useIce();
   });
   addEventListener('keyup', function (e) { keys[e.code] = false; });
   el('result').addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; if (TEST && b.dataset.act === 'copy') { testCopy(b); return; } leaveResult(b.dataset.act === 'again'); });
@@ -994,7 +1016,7 @@
   var hist = [], plopT = 0, caught = false, introT = 0, brothNow = 0, tasteSum = 0, tasteN = 0, locked = false, aim = [0, 0, 0];
   // ---------- B: 후~ 후루룩 끊기 ----------
   var lung = 0.5, slurp = { cm: 0, h: 0, n: 0, idle: 0 }, slurpStats = { n: 0, cuts: 0, over: 0, best: 0, full: 0, lungSum: 0, score: 0 };
-  function slurpPts(s) { var heat = s.n ? s.h / s.n : 0; return Math.round(s.cm * (1 + heat) * (1 + s.cm / C.SLURP.lenK)); }
+  function slurpPts(s, boost) { var heat = (s.n ? s.h / s.n : 0) * (boost ? 2 : 1); return Math.round(s.cm * (1 + heat) * (1 + s.cm / C.SLURP.lenK)); }
   // 입에 들어가고 있는 면 토막의 남은 길이(cm): 마지막으로 먹은 마디 옆에 붙어 있는 마디 수
   function tailCm() {
     var i = S.lastEat, best = 0, k, c, st;
@@ -1005,7 +1027,8 @@
   }
   function slurpStep(ate, avgT, M) {
     var SL = C.SLURP;
-    if (ate > 0 && M.suck) { slurp.cm += ate * SL.segCm; slurp.h += hotK(avgT) * ate; slurp.n += ate; slurp.idle = 0; }
+    var hk = hotK(avgT); if (mods.lava && avgT > C.HEAT.burnTemp) hk = 2;      // 용암 면치기: 데는 온도 위도 점수
+    if (ate > 0 && M.suck) { slurp.cm += ate * SL.segCm; slurp.h += hk * ate; slurp.n += ate; slurp.idle = 0; }
     if (M.suck) lung += (mouthTemp > 0 ? SL.suck : SL.idle) * DT + (ate > 0 ? ate * SL.segCm * SL.perCm : 0);
     else if (M.blow && stun <= 0) lung = Math.max(0, lung - SL.blow * DT);
     else if (!slurp.cm) lung += (SL.lungStart - lung) * SL.rest * DT;          // 가만있으면 보통 숨으로 돌아온다
@@ -1021,7 +1044,7 @@
     if (!DEMO) { toast('콜록! ' + Math.round(lost) + 'cm 날아갔다'); A.play('cough'); say('cough'); }
   }
   function bankSlurp(full) {
-    var pts = slurpPts(slurp); if (full) pts = Math.round(pts * (1 + C.SLURP.fullBonus));
+    var pts = slurpPts(slurp, pickleBoost); pickleBoost = false; if (full) pts = Math.round(pts * (1 + C.SLURP.fullBonus));
     slurpStats.score += pts; slurpStats.n++; if (full) slurpStats.full++; if (slurp.cm > slurpStats.best) slurpStats.best = slurp.cm;
     if (!DEMO) { var be = el('bite'); be.textContent = (full ? '완면! ' : '') + '+' + pts + ' · ' + slurp.cm.toFixed(0) + 'cm'; be.className = 'hud r' + (full ? 2 : 1) + ' show'; biteT = 1.3; if (full) A.play('perfect'); }
     slurp = { cm: 0, h: 0, n: 0, idle: 0 };
@@ -1035,11 +1058,11 @@
   var testN = 0, testT = { grip: null, eat: null }, testShown = 0;
   function testLoad() { try { return JSON.parse(localStorage.getItem('wtf.test') || '[]'); } catch (e) { return []; } }
   function testSave(L) { try { localStorage.setItem('wtf.test', JSON.stringify(L)); } catch (e) {} }
-  var TEST_COLS = ['p', 'v', 'n', 'at', 'grip', 'eat', 'end', 'dur', 'eaten', 'spill', 'burns', 'coughs', 'chokes', 'restart', 'perfect', 'good', 'meh', 'score', 'slurps', 'cuts', 'over', 'full', 'best', 'lungCut'];
+  var TEST_COLS = ['p', 'v', 'tool', 'boons', 'n', 'at', 'grip', 'eat', 'end', 'dur', 'eaten', 'spill', 'burns', 'coughs', 'chokes', 'restart', 'perfect', 'good', 'meh', 'score', 'slurps', 'cuts', 'over', 'full', 'best', 'lungCut'];
   function testEnd(sc) {
     var L = testLoad(), f1 = function (v) { return v == null ? null : +v.toFixed(1); };
     testN++;
-    var r = { p: q.get('p') || '-', v: TEST, n: testN, at: new Date().toISOString().slice(0, 19), grip: f1(testT.grip), eat: f1(testT.eat), end: sc.fail ? failWhy : 'clear',
+    var r = { p: q.get('p') || '-', v: TEST, tool: toolKey + (q.get('hand') === 'steady' ? '+steady' : ''), boons: q.get('boons') || '', n: testN, at: new Date().toISOString().slice(0, 19), grip: f1(testT.grip), eat: f1(testT.eat), end: sc.fail ? failWhy : 'clear',
               dur: f1(time), eaten: Math.round(S.eaten / S.n * 100), spill: Math.round(sc.spillPct), burns: burns, coughs: coughs, chokes: chokes, restart: null };
     if (isB) Object.assign(r, { score: slurpStats.score, slurps: slurpStats.n, cuts: slurpStats.cuts, over: slurpStats.over, full: slurpStats.full, best: f1(slurpStats.best), lungCut: slurpStats.cuts ? +(slurpStats.lungSum / slurpStats.cuts).toFixed(2) : null });
     else Object.assign(r, { perfect: bites[2], good: bites[1], meh: bites[0] });
