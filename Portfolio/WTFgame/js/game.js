@@ -73,7 +73,7 @@
     // 가닥 수 상한: 보스(1.6배)·실국수(1.6배)·곱빼기(1.3배)가 겹치면 130가닥을 넘어 물리만 한 프레임 25ms(데스크톱 기준)가 걸렸다
     if (level.strands > C.MAX_STRANDS) level = Object.assign({}, level, { strands: C.MAX_STRANDS });
     chaos = null; chaosN = 0; chaosPts = 0; boilAdd = 0; R.flyAt = null; document.body.classList.remove('blackout'); document.body.classList.remove('phone'); nextChaos = (run && run.stage >= 1 && !q.has('nochaos')) || q.has('chaos') ? (q.has('chaos') ? 6 : 6 + Math.random() * 6) : 1e9;
-    hotPts = 0; danger = null; failWhy = null; bite = { n: 0, tsum: 0, heat: 0, idle: 0, sp: 0 }; bites = [0, 0, 0]; combo = 0; bestCombo = 0;
+    hotPts = 0; danger = null; failWhy = null; endWhy = null; bite = { n: 0, tsum: 0, heat: 0, idle: 0, sp: 0 }; bites = [0, 0, 0]; combo = 0; bestCombo = 0;
     coach = TEST ? (testN === 0 ? 0 : -1) : (!DEMO && !q.has('auto') && key === 'ramen' && !save.runs && !save.cleared.ramen && !ev) ? 0 : -1; coachT = 0;
     lung = C.SLURP.lungStart; slurp = { cm: 0, h: 0, n: 0, idle: 0 }; slurpStats = { n: 0, cuts: 0, over: 0, best: 0, full: 0, lungSum: 0, score: 0 }; testT = { grip: null, eat: null };     // 첫 라면은 한 단계씩 알려 준다
     var T = tool === 'fork' ? C.FORK : C.STICK;
@@ -361,12 +361,18 @@
       danger.t -= DT; stun = Math.max(stun, 0.15); stunKind = danger.kind === 'burn' ? 'burn' : 'cough';
       if (DEMO) { if (danger.kind === 'burn') eatPickle(); else drink(); }
       if (danger.kind === 'burn' ? burn < 0.8 : throat < 0.6) { if (!DEMO) toast(danger.kind === 'burn' ? '살았다. 혀가 얼얼하다' : '살았다. 목이 따갑다'); danger = null; stun = 0.3; }
-      else if (danger.t <= 0) { if (!revive(danger.kind)) { failWhy = danger.kind; finish(); return; } }
+      else if (danger.t <= 0) {      // 일상에서는 데거나 목이 막혀도 식사가 끝나지 않는다. 아파서(켁켁거려서) 한동안 못 먹을 뿐이다
+        var dk = danger.kind; danger = null; stun = FL.hurtStun; stunKind = dk === 'burn' ? 'burn' : 'cough';
+        if (dk === 'burn') burn = FL.hurtAfter; else throat = FL.hurtAfter;
+        if (!DEMO) toast(dk === 'burn' ? '아파서 잠깐 못 먹는다' : '켁켁... 잠깐 쉰다');
+      }
     }
     if (q.has('forcespill') && time > (+q.get('forcespill') || 5) && !forced) { forced = true; spilled = Math.ceil(S.n * 0.2); }      // 시험용: 흘림 실패를 일부러 낸다
-    if (spilled / S.n * 100 > (mods.noSpill ? FL.apronPct : FL.spillPct)) { if (!revive('spill')) { failWhy = 'spill'; finish(); return; } }
-    if (time > level.soggy[1] * FL.soggyOver) { if (!revive('soggy')) { failWhy = 'soggy'; finish(); return; } }
-    if (FL.warmFail && brothNow > FL.warmFail) { if (!revive('warm')) { failWhy = 'warm'; finish(); return; } }
+    // 흘림은 식사를 끝내지 않는다(창피하고 덜 먹을 뿐). 흘린 만큼 먹은 양이 줄어 점수로 갚는다.
+    // 그릇의 시계: 면이 다 불어 터지면(냉면은 얼음이 다 녹으면) 더는 못 먹고 그릇을 내려놓는다.
+    // 한 판에서는 그것만으로 지지 않는다. 그때까지 먹은 만큼 점수를 받고, 누적이 목표에 못 미칠 때만 진다(D-002 첫째 안).
+    // 한 그릇 도전(연습·시험)에서는 다 못 먹고 남긴 것이니 실패다.
+    if (time > level.soggy[1] * FL.soggyOver || (FL.warmFail && brothNow > FL.warmFail)) { endWhy = time > level.soggy[1] * FL.soggyOver ? 'soggy' : 'warm'; if (!run) failWhy = endWhy; finish(); return; }
 
     time += DT;
     if ((S.eaten + spilled + S.lost) / S.n >= level.done) finish();      // 그릇이 비면 끝난다. 흘려서 비운 것은 finish 에서 실패로 가른다
@@ -376,7 +382,8 @@
   // 그릇 점수. 먹는 중에도 같은 식으로 보여 준다(지금 끝나면 몇 점인지)
   function bowlScore(total, taste) {
     var SC = C.SCORE;
-    return Math.round((SC.base + SC.perTier * level.tier + Math.max(0, level.grades[1][1] - total) * SC.speed * mods.speedMul + bites[2] * SC.perfect * mods.perfectMul + bites[1] * SC.good * mods.goodMul + bestCombo * SC.combo + taste * SC.taste + hotPts * (type.spicy ? 2 : 1)) * mods.scoreMul * (mut ? mut.score : 1) * (run && isBoss(run.stage) ? C.RUN.boss.score : 1));
+    var ateK = Math.min(1, S.eaten / S.n / level.done);      // 다 못 먹고 내려놓았으면 먹은 만큼만
+    return Math.round(((SC.base + SC.perTier * level.tier) * ateK + Math.max(0, level.grades[1][1] - total) * SC.speed * mods.speedMul + bites[2] * SC.perfect * mods.perfectMul + bites[1] * SC.good * mods.goodMul + bestCombo * SC.combo + taste * SC.taste + hotPts * (type.spicy ? 2 : 1)) * mods.scoreMul * (mut ? mut.score : 1) * (run && isBoss(run.stage) ? C.RUN.boss.score : 1));
   }
   // 뜨끈함(0~1): 데기 직전에 가까울수록 크다. 찬 음식은 차가울수록.
   // ---------- 돌발 상황 ----------
@@ -483,7 +490,6 @@
     var P = C.PENALTY, spillPct = spilled / S.n * 100;
     var pen = (mods.noSpill ? 0 : spillPct * P.spillPct) + burns * P.burn + coughs * P.cough + chokes * P.choke, total = time + pen, grade = 'C';
     for (var i = 0; i < level.grades.length; i++) if (total <= level.grades[i][1]) { grade = level.grades[i][0]; break; }
-    if (!failWhy && state === 'result' && S.eaten / S.n < C.SPILL.failBelow) failWhy = 'half';
     var taste = tasteN ? tasteSum / tasteN : 1, fail = !!failWhy, bn = bites[0] + bites[1] + bites[2], perfect = bn ? bites[2] / bn : 0;
     var hardN = roll ? roll.hard : 0;
     if (fail) grade = '꽝';
@@ -494,7 +500,7 @@
 
   function finish() {
     if (chaos) { document.body.classList.remove('blackout'); document.body.classList.remove('phone'); chaos = null; R.flyAt = null; }
-    state = 'result'; keys = {}; btnL = btnR = false; var bad = failWhy || S.eaten / S.n < C.SPILL.failBelow; A.play(bad ? 'cough' : 'done'); if (!DEMO) say(bad ? 'fail' : 'done');
+    state = 'result'; keys = {}; btnL = btnR = false; var bad = failWhy || endWhy; A.play(bad ? 'cough' : 'done'); if (!DEMO) say(bad ? 'fail' : 'done');
     var sc = score(), pure = mods.count === 0, best = save.best[levelKey], isBest = !(best <= sc.total);
     if (bite.n > 0) rateBite();
     if (TEST) { if (isB && slurp.cm && !sc.fail) bankSlurp(false); testEnd(sc); return; }
@@ -521,7 +527,7 @@
         var SC = C.SCORE;
         bowlPts = bowlScore(sc.total, sc.taste);
       }
-      run.total += bowlPts; run.passed = !sc.fail && run.total >= quota(run.stage); run.why = sc.fail ? WHY[failWhy][0] : run.passed ? '' : '목표 점수 미달';
+      run.total += bowlPts; run.passed = !sc.fail && run.total >= quota(run.stage); run.why = sc.fail ? WHY[failWhy][0] : run.passed ? '' : '시청자가 떠났다 (목표 점수 미달' + (endWhy ? ', ' + WHY[endWhy][0] : '') + ')';
       run.log.push(levelKey + ':' + bowlPts);
       var rs2 = run.stats = run.stats || { burns: 0, coughs: 0, spill: 0, n: 0, chaos: 0, perfect: 0, hot: 0, boss: 0, muts: 0, time: 0, bowls: 0 };
       rs2.burns += burns; rs2.coughs += coughs + chokes; rs2.spill += spilled; rs2.n += S.n; rs2.chaos += chaosN; rs2.perfect += bites[2]; rs2.hot += hotPts - chaosPts;
@@ -1011,7 +1017,7 @@
   }
   var hotPts = 0, chaos = null, nextChaos = 1e9, chaosN = 0, chaosPts = 0;
   var bite = null, bites = [0, 0, 0], combo = 0, bestCombo = 0, coach = -1, coachT = 0, coachX = 0, coachE = 0;
-  var danger = null, failWhy = null, roll = null, FL = C.FAIL;
+  var danger = null, failWhy = null, endWhy = null, roll = null, FL = C.FAIL;
   var idleSuck = 0, ev = null, throat = 0, chokes = 0, timedOut = false;
   var hist = [], plopT = 0, caught = false, introT = 0, brothNow = 0, tasteSum = 0, tasteN = 0, locked = false, aim = [0, 0, 0];
   // ---------- B: 후~ 후루룩 끊기 ----------
@@ -1062,7 +1068,7 @@
   function testEnd(sc) {
     var L = testLoad(), f1 = function (v) { return v == null ? null : +v.toFixed(1); };
     testN++;
-    var r = { p: q.get('p') || '-', v: TEST, tool: toolKey + (q.get('hand') === 'steady' ? '+steady' : ''), boons: q.get('boons') || '', n: testN, at: new Date().toISOString().slice(0, 19), grip: f1(testT.grip), eat: f1(testT.eat), end: sc.fail ? failWhy : 'clear',
+    var r = { p: q.get('p') || '-', v: TEST, tool: toolKey + (q.get('hand') === 'steady' ? '+steady' : ''), boons: q.get('boons') || '', n: testN, at: new Date().toISOString().slice(0, 19), grip: f1(testT.grip), eat: f1(testT.eat), end: failWhy || endWhy || 'clear',
               dur: f1(time), eaten: Math.round(S.eaten / S.n * 100), spill: Math.round(sc.spillPct), burns: burns, coughs: coughs, chokes: chokes, restart: null };
     if (isB) Object.assign(r, { score: slurpStats.score, slurps: slurpStats.n, cuts: slurpStats.cuts, over: slurpStats.over, full: slurpStats.full, best: f1(slurpStats.best), lungCut: slurpStats.cuts ? +(slurpStats.lungSum / slurpStats.cuts).toFixed(2) : null });
     else Object.assign(r, { perfect: bites[2], good: bites[1], meh: bites[0] });
