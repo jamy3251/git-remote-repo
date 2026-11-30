@@ -31,7 +31,7 @@
 
 ## 비용 대시보드 (C17)
 - 완료(2026-11-28): Claude 세션별 토큰과 추정 비용(대화 기록에서 계산, `--session-id`로 기록 찾기), 작업 내역의 오늘·7일·사람별 합계, 완료 알림의 추정 금액.
-- 남은 것: Codex 세션 비용, 기간별 추이 그래프, 가격표 갱신(`runner/src/usage.ts`, 2026-11-03 기준).
+- 완료(2026-11-30): Codex 세션 토큰(`~/.codex/sessions` 기록, 단가는 `DEVHUB_PRICES`로 직접 입력). 남은 것: 기간별 추이 그래프, 가격표 갱신(`runner/src/usage.ts`, 2026-11-03 기준).
 - **Effort:** 사람 M / CC S. **Priority:** P3.
 
 ## worktree 격리 (C12)
@@ -63,7 +63,7 @@
 - **Effort:** 사람 S / CC S. **Priority:** P3.
 
 ## Codex 세션의 구조화 신호
-- 완료(2026-11-28): Codex 0.15x hook(SessionStart·UserPromptSubmit·PermissionRequest·PostToolUse·Stop)을 실행별 `-c`로 붙여 확정 신호와 인계 기록 맥락을 받음. 실물 확인(0.154). 남은 것: Codex 권한 요청 자율 승인(Codex 승인 키 확인 필요, hook의 PermissionRequest decision 응답 활용 검토), Codex 세션 비용(대화 기록 token_count). **Priority:** P2.
+- 완료(2026-11-28): Codex 0.15x hook(SessionStart·UserPromptSubmit·PermissionRequest·PostToolUse·Stop)을 실행별 `-c`로 붙여 확정 신호와 인계 기록 맥락을 받음. 실물 확인(0.154). 남은 것: Codex 권한 요청 자율 승인(Codex 승인 키 확인 필요, hook의 PermissionRequest decision 응답 활용 검토) **Priority:** P2. (Codex 세션 비용은 2026-11-30 완료)
 
 ## 자율 정책 허용 목록
 - 완료(2026-11-28): hook 권한 요청은 허용 목록(읽기 전용 도구, 세션 폴더 안 편집, 프로젝트 `.claude/settings.json`의 allow, deny 우선)에 있을 때만 자율 승인. 완료(2026-11-28): 승인 카드의 "승인하고 허용 목록에 추가"(가장 좁은 규칙을 저장소 `.claude/settings.json`에). 남은 것: hook 없는 세션(화면 판정)의 권한 메뉴는 여전히 엔진 제안 기준. **Priority:** P2.
@@ -104,7 +104,7 @@
 
 ## 작업반 후속 (2026-11-29)
 - 완료(2026-11-29): 참여자 명부·역할/비용/실적 배정·다른 회사 검토 자동 추가·작업판·웹 LLM 꾸러미·로컬 모델·MCP 서버(stdio). 실물: Haiku·Codex·Claude 검토가 실제로 나눠 끝냄, 실제 Claude Code가 MCP로 작업판을 읽음.
-- **Codex 비용 집계:** `~/.codex/sessions`의 토큰 기록을 읽어 작업판·작업 내역에 넣기. 지금은 추정치만. **Priority:** P2.
+- 완료(2026-11-30) **Codex 비용 집계:** `~/.codex/sessions`의 토큰 기록을 작업 내역에 넣음. OpenAI 단가는 내장하지 않아, `DEVHUB_PRICES`가 없으면 토큰만 보이고 작업판은 추정치를 유지.
 - **원격 MCP(HTTP)로 웹 LLM 참여:** ChatGPT 개발자 모드·claude.ai 커넥터는 HTTPS와 인증(OAuth)이 필요. 터널 위에 Streamable HTTP MCP와 토큰 인증. **Priority:** P2.
 - **A2A 에이전트 카드:** 참여자 명부를 `/.well-known/agent-card.json`(A2A v1.0)으로 내보내 다른 에이전트 시스템이 DevHub를 찾게. **Priority:** P3.
 - **작업반 세션에 MCP 붙이기:** DevHub가 띄우는 Claude 세션에 `--mcp-config`로 devhub MCP를 붙여, 일하는 중에도 메모를 남기게. **Priority:** P3.

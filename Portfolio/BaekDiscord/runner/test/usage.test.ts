@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { addUsage, findTranscript, priceOf, sessionUsage, usageFromTranscript } from "../src/usage.js";
+import { addUsage, codexSessionUsage, findCodexRollout, findTranscript, priceOf, sessionUsage, usageFromCodexRollout, usageFromTranscript } from "../src/usage.js";
 import { withClaudeSessionId } from "../src/sessions.js";
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-usage-"));
@@ -64,5 +64,55 @@ describe("own Claude session id", () => {
     expect(withClaudeSessionId("claude --session-id x", "claude")).toBeNull();
     expect(withClaudeSessionId("claude | tee log", "claude")).toBeNull();
     expect(withClaudeSessionId("codex", "codex")).toBeNull();
+  });
+});
+
+describe("Codex session usage from its rollout", () => {
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-codex-"));
+  afterAll(() => fs.rmSync(codexHome, { recursive: true, force: true }));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-codex-work-"));
+  afterAll(() => fs.rmSync(work, { recursive: true, force: true }));
+  const tc = (input: number, cached: number, output: number) =>
+    JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: 0, output_tokens: output } } } });
+  const rollout = (cwd: string, at: number, model: string, lines: string[]) =>
+    [JSON.stringify({ type: "session_meta", payload: { cwd, timestamp: new Date(at).toISOString(), base_instructions: { text: "x".repeat(5000) } } }), JSON.stringify({ type: "turn_context", payload: { model, cwd } }), ...lines].join("\n");
+  const write = (at: number, name: string, body: string) => {
+    const d = new Date(at);
+    const dir = path.join(codexHome, "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `rollout-${name}.jsonl`), body);
+  };
+
+  it("takes the last running total and splits cached input out", () => {
+    const u = usageFromCodexRollout(rollout(work, Date.now(), "gpt-test", [tc(100, 50, 10), "{bad", tc(1000, 800, 40)]))!;
+    expect(u).toMatchObject({ inputTokens: 200, cacheReadTokens: 800, outputTokens: 40, costUsd: 0, models: ["gpt-test"], priced: false });
+    expect(usageFromCodexRollout(rollout(work, Date.now(), "gpt-test", []))).toBeNull();
+  });
+
+  it("prices a model only when DEVHUB_PRICES names it", () => {
+    const before = process.env.DEVHUB_PRICES;
+    process.env.DEVHUB_PRICES = JSON.stringify([{ match: "^gpt-test$", input: 2, output: 8, cacheRead: 0.5 }, { match: "(", input: 1, output: 1 }]);
+    try {
+      const u = usageFromCodexRollout(rollout(work, Date.now(), "gpt-test", [tc(1_000_000, 800_000, 100_000)]))!;
+      // 200k*2 + 800k*0.5 + 100k*8 = 1.6M per million
+      expect(u).toMatchObject({ priced: true });
+      expect(u.costUsd).toBeCloseTo(1.6, 4);
+    } finally {
+      if (before === undefined) delete process.env.DEVHUB_PRICES;
+      else process.env.DEVHUB_PRICES = before;
+    }
+  });
+
+  it("finds the rollout that started in the session's folder during the session", () => {
+    const start = new Date(2026, 10, 29, 23, 59, 50).getTime();
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-codex-other-"));
+    write(start + 2_000, "other-folder", rollout(other, start + 2_000, "gpt-test", [tc(9, 0, 9)]));
+    write(start - 3_600_000, "too-early", rollout(work, start - 3_600_000, "gpt-test", [tc(8, 0, 8)]));
+    // Crosses midnight: the day folder is the next day's.
+    write(start + 20_000, "mine", rollout(process.platform === "win32" ? work.toUpperCase() : work, start + 20_000, "gpt-test", [tc(300, 100, 30)]));
+    const u = codexSessionUsage(work, start, start + 60_000, codexHome)!;
+    expect(u).toMatchObject({ inputTokens: 200, cacheReadTokens: 100, outputTokens: 30 });
+    expect(findCodexRollout(work, start + 120_000, start + 180_000, codexHome)).toBeNull();
+    fs.rmSync(other, { recursive: true, force: true });
   });
 });

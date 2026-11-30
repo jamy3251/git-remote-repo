@@ -34,7 +34,7 @@ import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js"
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
 import { findPmRoot, initBrief, readBrief } from "./pm.js";
-import { sessionUsage } from "./usage.js";
+import { codexSessionUsage, sessionUsage } from "./usage.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
@@ -630,7 +630,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const landed = !wtOf && git && entry.git?.files.length ? commonFolder(git.repoRoot, entry.git.files.filter((f) => !/(^|\/)\.devhub\//.test(f))) : null;
     if (landed) whereBook.learn(s.cwd, landed);
     // Claude writes its transcript as it goes; the last lines may land just after the process exits.
-    entry.usage = sessionUsage(s.claudeSessionId);
+    entry.usage = s.agent === "codex" ? codexSessionUsage(s.cwd, s.createdAt, entry.endedAt) : sessionUsage(s.claudeSessionId);
     const wt = worktrees.get(id);
     if (wt) {
       entry.worktree = wt;
