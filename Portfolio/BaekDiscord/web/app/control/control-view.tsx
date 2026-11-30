@@ -13,14 +13,13 @@ import { PmView } from "@/components/control/pm-view";
 import { CatchupBar } from "@/components/control/catchup-bar";
 import { CrewView } from "@/components/control/crew-view";
 import { RunnerSettingsBar } from "@/components/runner-settings-bar";
-import { Overview } from "@/components/control/overview";
 import { RemotePanel } from "@/components/control/remote-panel";
 import { TunnelBanner } from "@/components/control/tunnel-banner";
 import { DemoBanner } from "@/components/control/demo-banner";
 import { NewTaskForm, type TaskDraft } from "@/components/control/new-task-form";
 import { SessionCard } from "@/components/control/session-card";
 import { OverlapDialog } from "@/components/control/overlap-dialog";
-import { Feed } from "@/components/control/feed";
+import { RoomView } from "@/components/control/room-view";
 import { WorkLogView, type DraftRequest } from "@/components/control/worklog-view";
 import { TerminalScreen } from "@/components/control/terminal-screen";
 import { EventLog } from "@/components/control/event-log";
@@ -30,7 +29,9 @@ import { ProductsView, type ProductDraft } from "@/components/products/products-
 import { needsAttention, policyLabel, policyOptions } from "@/components/control/labels";
 
 type Filter = "all" | "running" | "attention";
-type Tab = "chat" | "sessions" | "new" | "products" | "log" | "playbook";
+/** Three places, the same on a phone and a PC: talk, watch the work, everything else. */
+type Tab = "chat" | "work" | "more";
+type Section = "new" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -50,7 +51,9 @@ export function ControlView() {
   const runner = useRunner();
   const attention = useAttention(runner);
   const desktop = useIsDesktop();
-  const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(window.location.search).get("cwd") ? "new" : "chat"));
+  const fromUrl = typeof window !== "undefined" && !!new URLSearchParams(window.location.search).get("cwd");
+  const [tab, setTab] = useState<Tab>(fromUrl ? "more" : "chat");
+  const [section, setSection] = useState<Section | null>(fromUrl ? "new" : null);
   const [termId, setTermId] = useState<string | null>(null);
   // `/control?cwd=...` (from the products page) opens the new-task form on that folder.
   const [draft, setDraft] = useState<TaskDraft | null>(() => {
@@ -60,139 +63,97 @@ export function ControlView() {
   const [playbookDraft, setPlaybookDraft] = useState<PlaybookInput | null>(null);
   const termSession = termId ? runner.sessions.find((s) => s.id === termId) : undefined;
 
+  const openSection = (s: Section) => {
+    setTab("more");
+    setSection(s);
+  };
   const fromProduct = (d: ProductDraft) => {
     setDraft({ ...d, nonce: Date.now() });
-    setTab("new");
+    openSection("new");
   };
   const reuse = (d: DraftRequest) => {
     setDraft({ ...d, nonce: Date.now() });
-    setTab("new");
-    if (desktop) window.scrollTo({ top: 0, behavior: "smooth" });
+    openSection("new");
   };
-
   const toPlaybook = (d: PlaybookInput) => {
     setPlaybookDraft(d);
-    setTab("playbook");
+    openSection("playbook");
   };
 
-  const terminal = (
+  const sections: Array<{ id: Section; title: string; hint: string; body: React.ReactNode }> = [
+    { id: "new", title: "새 작업", hint: "세션 하나를 세부 설정으로 시작", body: <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => setTab("work")} /> },
+    {
+      id: "log",
+      title: "작업 내역",
+      hint: "끝난 세션·인계 기록",
+      body: (
+        <div className="space-y-3">
+          <WorkLogView runner={runner} onDraft={reuse} onPlaybook={toPlaybook} />
+          <HandoffView runner={runner} onDraft={reuse} />
+        </div>
+      ),
+    },
+    { id: "playbook", title: "난제 해결 사전", hint: "겪은 문제와 푼 방법", body: <PlaybookView key={playbookDraft ? "draft" : "list"} runner={runner} draft={playbookDraft} onDraftConsumed={() => setPlaybookDraft(null)} /> },
+    { id: "products", title: "제품", hint: "이 PC의 프로젝트", body: <ProductsView runner={runner} onDraft={fromProduct} /> },
+    { id: "pm", title: "방향과 팀 기억", hint: "프로젝트 PM", body: <PmView runner={runner} /> },
+    { id: "remote", title: "원격 접속", hint: "폰 연결 QR · 웹 AI 연결", body: <RemotePanel tunnel={runner.tunnel} runner={runner} /> },
+    {
+      id: "notify",
+      title: "알림",
+      hint: "브라우저 알림 · 메신저",
+      body: (
+        <div className="space-y-3">
+          <NotifyBar attention={attention} />
+          <MessengerBar runner={runner} />
+        </div>
+      ),
+    },
+    { id: "supervisor", title: "관제 AI", hint: "슈퍼바이저 · 판단 엔진", body: <SupervisorBar runner={runner} /> },
+    { id: "connection", title: "러너 연결", hint: "주소 · 토큰", body: <RunnerSettingsBar settings={runner.settings} status={runner.status} nextRetryAt={runner.nextRetryAt} rttMs={runner.rttMs} onSave={runner.updateSettings} onConnect={runner.connect} error={runner.lastError} /> },
+    { id: "events", title: "이벤트 기록", hint: "러너가 한 일", body: <EventLog events={runner.events} sessions={runner.sessions} /> },
+    { id: "app", title: "앱 설치", hint: "홈 화면에 추가", body: <AppPanel /> },
+  ];
+
+  const content = (
     <>
-      {termSession ? <TerminalScreen session={termSession} runner={runner} onClose={() => setTermId(null)} /> : null}
-      <OverlapDialog runner={runner} onOpenSession={() => setTab("sessions")} />
+      {tab === "chat" && <RoomView runner={runner} onOpenTerminal={setTermId} onOpenLog={() => openSection("log")} />}
+      {tab === "work" && (
+        <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
+          <CatchupBar runner={runner} />
+          <QueueBar runner={runner} />
+          <SessionsSection runner={runner} />
+          <CrewView runner={runner} />
+        </div>
+      )}
+      {tab === "more" && (
+        <div className="h-full space-y-2 overflow-y-auto px-3 py-3">
+          {sections.map((s) => (
+            <section key={s.id} className="card">
+              <button className="flex min-h-12 w-full items-center gap-2 px-3 text-left" aria-expanded={section === s.id} onClick={() => setSection(section === s.id ? null : s.id)}>
+                <span className="font-medium">{s.title}</span>
+                <span className="truncate text-xs text-muted">{s.hint}</span>
+                <span className="ml-auto text-xs text-muted">{section === s.id ? "접기" : "열기"}</span>
+              </button>
+              {section === s.id && <div className="border-t border-border p-3">{s.body}</div>}
+            </section>
+          ))}
+        </div>
+      )}
     </>
   );
 
-  if (!desktop) {
-    return (
-      <>
-        <MobileShell runner={runner} tab={tab} setTab={setTab}>
-          {tab === "chat" && <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => setTab("log")} className="h-full" />}
-          {tab === "sessions" && (
-            <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
-              <CatchupBar runner={runner} />
-              <CrewView runner={runner} />
-              <PmView runner={runner} />
-              <QueueBar runner={runner} />
-              <SessionsSection runner={runner} />
-              <AppPanel />
-              <SupervisorBar runner={runner} />
-              <NotifyBar attention={attention} />
-              <MessengerBar runner={runner} />
-              <RemotePanel tunnel={runner.tunnel} runner={runner} defaultOpen={false} />
-              <RunnerSettingsBar settings={runner.settings} status={runner.status} nextRetryAt={runner.nextRetryAt} rttMs={runner.rttMs} onSave={runner.updateSettings} onConnect={runner.connect} error={runner.lastError} />
-              <EventLog events={runner.events} sessions={runner.sessions} />
-            </div>
-          )}
-          {tab === "new" && (
-            <div className="h-full overflow-y-auto px-3 py-3">
-              <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => setTab("sessions")} />
-            </div>
-          )}
-          {tab === "products" && (
-            <div className="h-full overflow-y-auto px-3 py-3">
-              <ProductsView runner={runner} onDraft={fromProduct} />
-            </div>
-          )}
-          {tab === "log" && (
-            <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
-              <WorkLogView runner={runner} onDraft={reuse} onPlaybook={toPlaybook} />
-              <HandoffView runner={runner} onDraft={reuse} />
-            </div>
-          )}
-          {tab === "playbook" && (
-            <div className="h-full overflow-y-auto px-3 py-3">
-              <PlaybookView key={playbookDraft ? "draft" : "list"} runner={runner} draft={playbookDraft} onDraftConsumed={() => setPlaybookDraft(null)} />
-            </div>
-          )}
-        </MobileShell>
-        {terminal}
-      </>
-    );
-  }
-
   return (
-    <div className="space-y-3 pb-6">
-      {runner.info?.demo && (
-        <div className="card overflow-hidden">
-          <DemoBanner demo />
-        </div>
-      )}
-      {runner.tunnel?.state === "running" && (
-        <div className="card overflow-hidden">
-          <TunnelBanner tunnel={runner.tunnel} runner={runner} />
-        </div>
-      )}
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-semibold">관제</h1>
-          <p className="text-sm text-muted">에이전트 세션을 한눈에 보고, 대화로 지시하고, 끝난 작업을 돌아봅니다.</p>
-        </div>
-      </div>
-
-      <RunnerSettingsBar settings={runner.settings} status={runner.status} nextRetryAt={runner.nextRetryAt} rttMs={runner.rttMs} onSave={runner.updateSettings} onConnect={runner.connect} error={runner.lastError} />
-      <Overview sessions={runner.sessions} workspaces={runner.workspaces} />
-      <SupervisorBar runner={runner} />
-      <div className="grid gap-3 xl:flex xl:[&>*]:flex-1">
-        <NotifyBar attention={attention} />
-        <MessengerBar runner={runner} />
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <div className="space-y-3">
-          <CatchupBar runner={runner} />
-          <CrewView runner={runner} />
-          <PmView runner={runner} />
-          <NewTaskForm runner={runner} draft={draft} />
-          <RemotePanel tunnel={runner.tunnel} runner={runner} />
-          <QueueBar runner={runner} />
-          <SessionsSection runner={runner} />
-          <EventLog events={runner.events} sessions={runner.sessions} />
-        </div>
-        <div className="space-y-3 lg:sticky lg:top-4 lg:self-start">
-          <div className="card flex h-[min(640px,calc(100vh-7rem))] flex-col overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-sm">
-              <span className="font-medium">대화</span>
-              <span className="text-xs text-muted">
-                관제 AI · {runner.supervisor?.brain ?? "-"}
-                {runner.supervisor?.brainModel ? ` · ${runner.supervisor.brainModel}` : ""}
-              </span>
-            </div>
-            <Feed runner={runner} onOpenTerminal={setTermId} className="min-h-0 flex-1" />
-          </div>
-          <WorkLogView runner={runner} onDraft={reuse} onPlaybook={(d) => setPlaybookDraft(d)} className="max-h-[70vh] overflow-y-auto" />
-          <HandoffView runner={runner} onDraft={reuse} className="max-h-[70vh] overflow-y-auto" />
-          <div className="card space-y-2 p-3">
-            <h2 className="text-sm font-medium">난제 해결 사전</h2>
-            <PlaybookView key={playbookDraft ? "draft" : "list"} runner={runner} draft={playbookDraft} onDraftConsumed={() => setPlaybookDraft(null)} />
-          </div>
-        </div>
-      </div>
-      {terminal}
-    </div>
+    <>
+      <Shell runner={runner} tab={tab} setTab={setTab} desktop={desktop}>
+        {content}
+      </Shell>
+      {termSession ? <TerminalScreen session={termSession} runner={runner} onClose={() => setTermId(null)} /> : null}
+      <OverlapDialog runner={runner} onOpenSession={() => setTab("work")} />
+    </>
   );
 }
 
-function MobileShell({ runner, tab, setTab, children }: { runner: RunnerApi; tab: Tab; setTab: (t: Tab) => void; children: React.ReactNode }) {
+function Shell({ runner, tab, setTab, desktop, children }: { runner: RunnerApi; tab: Tab; setTab: (t: Tab) => void; desktop: boolean; children: React.ReactNode }) {
   const attention = runner.sessions.filter((s) => s.status === "running" && needsAttention(s)).length;
   const running = runner.sessions.filter((s) => s.status === "running").length;
   const conn =
@@ -207,40 +168,64 @@ function MobileShell({ runner, tab, setTab, children }: { runner: RunnerApi; tab
             : { text: "끊김", cls: "bg-danger" };
   const tabs: Array<{ id: Tab; label: string; badge?: number; warn?: boolean }> = [
     { id: "chat", label: "대화" },
-    { id: "sessions", label: "세션", badge: attention || running || undefined, warn: attention > 0 },
-    { id: "new", label: "새 작업" },
-    { id: "products", label: "제품" },
-    { id: "log", label: "내역" },
-    { id: "playbook", label: "난제" },
+    { id: "work", label: "작업", badge: attention || running || undefined, warn: attention > 0 },
+    { id: "more", label: "더보기" },
   ];
-  const titles: Record<Tab, string> = { chat: "관제", sessions: "세션", new: "새 작업", products: "프로덕트", log: "작업 내역", playbook: "난제 해결 사전" };
+  const header = (
+    <header className="flex items-center gap-2 border-b border-border px-4 py-2.5">
+      <span className="text-base font-semibold">DevHub</span>
+      <span className="ml-auto flex items-center gap-1.5 text-xs text-muted">
+        <span className={`inline-block h-2 w-2 rounded-full ${conn.cls}`} />
+        {conn.text}
+        {runner.status === "open" && running > 0 && <span>· 실행 {running}</span>}
+      </span>
+      {runner.status !== "open" && runner.status !== "connecting" && (
+        <button className="btn min-h-9 px-2 text-xs" onClick={runner.connect}>
+          {runner.status === "reconnecting" ? "지금 연결" : "다시 연결"}
+        </button>
+      )}
+    </header>
+  );
+  const tabButton = (t: (typeof tabs)[number], vertical: boolean) => (
+    <button
+      key={t.id}
+      className={`relative flex min-h-14 items-center justify-center gap-1.5 text-[14px] ${vertical ? "justify-start rounded-md px-3" : "flex-col"} ${tab === t.id ? "text-foreground" : "text-muted"} ${vertical && tab === t.id ? "bg-surface-2" : ""}`}
+      onClick={() => setTab(t.id)}
+      aria-current={tab === t.id ? "page" : undefined}
+    >
+      {!vertical && tab === t.id && <span className="absolute inset-x-8 top-0 h-0.5 rounded-full bg-accent" />}
+      <span className="font-medium">{t.label}</span>
+      {t.badge ? <span className={`min-w-4 rounded-full px-1 text-center text-[10px] leading-4 ${vertical ? "" : "absolute right-[30%] top-2"} ${t.warn ? "bg-warn text-black" : "bg-surface-2 text-muted"}`}>{t.badge}</span> : null}
+    </button>
+  );
 
+  if (desktop) {
+    return (
+      <div className="card grid h-[calc(100vh-6rem)] min-h-[560px] grid-cols-[11rem_minmax(0,1fr)] overflow-hidden">
+        <nav className="flex flex-col gap-1 border-r border-border p-2" aria-label="관제 메뉴">
+          <span className="px-3 py-2 text-base font-semibold">DevHub</span>
+          {tabs.map((t) => tabButton(t, true))}
+          <span className="mt-auto flex items-center gap-1.5 px-3 py-2 text-xs text-muted">
+            <span className={`inline-block h-2 w-2 rounded-full ${conn.cls}`} />
+            {conn.text}
+          </span>
+        </nav>
+        <div className="flex min-h-0 flex-col">
+          <DemoBanner demo={runner.info?.demo} />
+          <TunnelBanner tunnel={runner.tunnel} runner={runner} />
+          <div className="min-h-0 flex-1">{children}</div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-background" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-      <header className="flex items-center gap-2 border-b border-border px-4 py-2.5">
-        <span className="text-base font-semibold">{titles[tab]}</span>
-        <span className="ml-auto flex items-center gap-1.5 text-xs text-muted">
-          <span className={`inline-block h-2 w-2 rounded-full ${conn.cls}`} />
-          {conn.text}
-          {runner.status === "open" && running > 0 && <span>· 실행 {running}</span>}
-        </span>
-        {runner.status !== "open" && runner.status !== "connecting" && (
-          <button className="btn min-h-9 px-2 text-xs" onClick={runner.connect}>
-            {runner.status === "reconnecting" ? "지금 연결" : "다시 연결"}
-          </button>
-        )}
-      </header>
+      {header}
       <DemoBanner demo={runner.info?.demo} />
       <TunnelBanner tunnel={runner.tunnel} runner={runner} />
       <div className="min-h-0 flex-1">{children}</div>
-      <nav className="grid grid-cols-6 border-t border-border bg-surface" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} aria-label="관제 메뉴">
-        {tabs.map((t) => (
-          <button key={t.id} className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[13px] ${tab === t.id ? "text-foreground" : "text-muted"}`} onClick={() => setTab(t.id)} aria-current={tab === t.id ? "page" : undefined}>
-            {tab === t.id && <span className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-accent" />}
-            <span className="font-medium">{t.label}</span>
-            {t.badge ? <span className={`absolute right-[22%] top-2 min-w-4 rounded-full px-1 text-center text-[10px] leading-4 ${t.warn ? "bg-warn text-black" : "bg-surface-2 text-muted"}`}>{t.badge}</span> : null}
-          </button>
-        ))}
+      <nav className="grid grid-cols-3 border-t border-border bg-surface" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} aria-label="관제 메뉴">
+        {tabs.map((t) => tabButton(t, false))}
       </nav>
     </div>
   );
