@@ -34,7 +34,7 @@ import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js"
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
 import { findPmRoot, initBrief, readBrief } from "./pm.js";
-import { codexSessionUsage, sessionUsage } from "./usage.js";
+import { codexRolloutUsage, codexSessionUsage, findCodexRollout, sessionUsage } from "./usage.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
@@ -764,6 +764,29 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (!used || used.costUsd < budget) return;
         stopReasons.set(session.id, `비용 상한 $${budget} 초과로 중단 (추정 $${used.costUsd.toFixed(2)})`);
         supervisor.log("warn", session.id, "system", `추정 비용 $${used.costUsd.toFixed(2)}가 상한 $${budget}를 넘어 세션을 멈췄습니다`);
+        sessions.kill(session.id);
+      }, budgetCheckMs);
+      t.unref?.();
+      budgetTimers.set(session.id, t);
+    }
+    // Codex writes its running token total to a rollout file: watch it for a token cap, or a cost cap
+    // when the model has a price (DEVHUB_PRICES). The file is found once, then re-read on the timer.
+    const maxTokens = sessions.maxTokensOf(session.id);
+    if (session.agent === "codex" && (maxTokens || budget)) {
+      let file: string | null = null;
+      const t = setInterval(() => {
+        const s = sessions.get(session.id);
+        if (s?.status !== "running") return;
+        file ??= findCodexRollout(s.cwd, s.createdAt, Date.now());
+        const used = file ? codexRolloutUsage(file) : null;
+        if (!used) return;
+        const tokens = used.inputTokens + used.cacheReadTokens + used.cacheWriteTokens + used.outputTokens;
+        let why: string | null = null;
+        if (maxTokens && tokens >= maxTokens) why = `토큰 상한 ${maxTokens.toLocaleString()} 초과로 중단 (${tokens.toLocaleString()} 토큰)`;
+        else if (budget && used.priced && used.costUsd >= budget) why = `비용 상한 $${budget} 초과로 중단 (추정 $${used.costUsd.toFixed(2)})`;
+        if (!why) return;
+        stopReasons.set(session.id, why);
+        supervisor.log("warn", session.id, "system", why);
         sessions.kill(session.id);
       }, budgetCheckMs);
       t.unref?.();

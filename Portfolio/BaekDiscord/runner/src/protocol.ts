@@ -118,8 +118,10 @@ export interface CreateSessionRequest {
   worktree?: boolean;
   /** Stop the session after this many minutes. */
   maxMinutes?: number;
-  /** Run-once Claude only: passed as `--max-budget-usd`. */
+  /** Claude: passed as `--max-budget-usd` (run-once) or watched by the runner. Codex: watched, when its model has a price. */
   budgetUsd?: number;
+  /** Codex sessions: stop when the tokens it used (input with cached input, plus output) pass this. */
+  maxTokens?: number;
   /** When the session limit is reached, wait in the queue instead of failing. */
   queue?: boolean;
   /** Claude sessions: exact shell commands this session may run without asking (`--allowedTools "Bash(cmd)"`). */

@@ -30,6 +30,7 @@ interface Props {
 
 /** Claude presets whose cost the runner can cap: the CLI flag for run-once, the transcript for a conversation. */
 const BUDGET_PRESETS = new Set(["claude-print", "claude"]);
+const CODEX_PRESETS = new Set(["codex", "codex-exec", "codex-write", "codex-review"]);
 export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Props) {
   const { presets, status } = runner;
   const [open, setOpen] = useState(true);
@@ -51,6 +52,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
   const [maxMinutes, setMaxMinutes] = useState("");
   const [allowText, setAllowText] = useState("");
   const [budgetUsd, setBudgetUsd] = useState("");
+  const [maxTokens, setMaxTokens] = useState("");
 
   // Apply a draft handed over from the work log.
   const [appliedNonce, setAppliedNonce] = useState<number | null>(null);
@@ -108,6 +110,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       queue: waitInQueue || undefined,
       maxMinutes: Number(maxMinutes) > 0 ? Number(maxMinutes) : undefined,
       budgetUsd: BUDGET_PRESETS.has(preset.id) && Number(budgetUsd) > 0 ? Number(budgetUsd) : undefined,
+      maxTokens: CODEX_PRESETS.has(preset.id) && Number(maxTokens) >= 1000 ? Number(maxTokens) : undefined,
       allowCommands: BUDGET_PRESETS.has(preset.id) ? allowText.split("\n").map((l) => l.trim()).filter(Boolean) : undefined,
     });
     setPrompt("");
@@ -273,6 +276,13 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
                   <label>
                     <span className="label">{preset.id === "claude-print" ? "비용 상한 (달러, API 과금일 때)" : "추정 비용 상한 (달러, 넘으면 멈춤)"}</span>
                     <input className="input min-h-11" type="number" inputMode="decimal" min={0.1} step={0.5} value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} placeholder="예: 2" />
+                  </label>
+                )}
+                {preset && CODEX_PRESETS.has(preset.id) && (
+                  <label>
+                    <span className="label">토큰 상한 (넘으면 멈춤, 비우면 없음)</span>
+                    <input className="input min-h-11" type="number" inputMode="numeric" min={1000} step={100000} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="예: 2000000" />
+                    <span className="mt-1 block text-[11px] text-muted">캐시에서 읽은 입력까지 셉니다. 30초마다 확인해서 조금 넘은 뒤에 멈출 수 있습니다.</span>
                   </label>
                 )}
                 <div className="grid content-start gap-2 pt-1 text-sm sm:col-span-full">

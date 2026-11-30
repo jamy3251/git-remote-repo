@@ -166,6 +166,50 @@ describe("queue, time limit and worktree on a running runner", () => {
     }
   });
 
+  it("stops a Codex session whose tokens pass its cap and records them", async () => {
+    const isWin = process.platform === "win32";
+    const bin = path.join(scratch, "fakebin-codex");
+    fs.mkdirSync(bin, { recursive: true });
+    if (isWin) fs.writeFileSync(path.join(bin, "codex.cmd"), "@echo off\r\necho fake-codex\r\nset /p x=\r\n");
+    else fs.writeFileSync(path.join(bin, "codex"), '#!/bin/sh\necho fake-codex\nread x\n', { mode: 0o755 });
+    const codexHome = path.join(scratch, "codex-home");
+    const old = { path: process.env.PATH, home: process.env.CODEX_HOME, check: process.env.RUNNER_BUDGET_CHECK_MS };
+    process.env.PATH = `${bin}${path.delimiter}${old.path}`;
+    process.env.CODEX_HOME = codexHome;
+    process.env.RUNNER_BUDGET_CHECK_MS = "150";
+    const capped = createRunnerServer({ ...config, dataDir: path.join(scratch, "codex-budget-data"), maxSessions: 2 });
+    const url = `http://127.0.0.1:${await capped.listen()}/runner`;
+    try {
+      const r = await fetch(`${url}/sessions`, { method: "POST", headers: auth, body: JSON.stringify({ preset: "codex", cwd: scratch, allowOverlap: true, maxTokens: 10_000, handoff: false }) });
+      expect(r.status).toBe(201);
+      const { session } = (await r.json()) as { session: SessionInfo };
+      const d = new Date();
+      const dir = path.join(codexHome, "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, "rollout-test.jsonl");
+      const tc = (input: number, output: number) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } } } });
+      fs.writeFileSync(file, [JSON.stringify({ type: "session_meta", payload: { cwd: scratch, timestamp: new Date().toISOString() } }), JSON.stringify({ type: "turn_context", payload: { model: "gpt-test" } }), tc(4000, 1000)].join("\n") + "\n");
+      await new Promise((res) => setTimeout(res, 600));
+      const live = (await (await fetch(`${url}/sessions`, { headers: auth })).json()) as { sessions: SessionInfo[] };
+      expect(live.sessions.find((s) => s.id === session.id)?.status).toBe("running");
+      fs.appendFileSync(file, `${tc(9000, 2000)}\n`);
+      const entry = await until(async () => {
+        const res = (await (await fetch(`${url}/worklog`, { headers: auth })).json()) as { entries: WorkLogEntry[] };
+        return res.entries.find((e) => e.id === session.id);
+      });
+      expect(entry.status).toBe("killed");
+      expect(entry.stopReason).toBe(`토큰 상한 ${(10_000).toLocaleString()} 초과로 중단 (${(11_000).toLocaleString()} 토큰)`);
+      expect(entry.usage).toMatchObject({ inputTokens: 9000, outputTokens: 2000, priced: false });
+    } finally {
+      process.env.PATH = old.path;
+      if (old.home === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = old.home;
+      if (old.check === undefined) delete process.env.RUNNER_BUDGET_CHECK_MS;
+      else process.env.RUNNER_BUDGET_CHECK_MS = old.check;
+      await capped.close();
+    }
+  });
+
   it("lets a run-once Claude session run only the commands a person allowed", async () => {
     const isWin = process.platform === "win32";
     const bin = path.join(scratch, "argsbin");

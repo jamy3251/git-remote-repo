@@ -27,6 +27,8 @@ interface Session {
   maxMinutes: number | null;
   /** Cost cap in USD (run-once Claude: passed to the CLI; interactive Claude: watched by the runner). */
   budgetUsd: number | null;
+  /** Token cap of a Codex session (watched by the runner), or null. */
+  maxTokens: number | null;
   /** Set when Claude Code hooks were attached: what the hook script must present, and its settings file. */
   hook: { secret: string; settingsFile: string } | null;
 }
@@ -187,7 +189,7 @@ export class SessionManager extends EventEmitter {
       claudeSessionId: null,
       promptLine: prompt ? prompt.split("\n")[0].trim().slice(0, 120) || null : null,
     };
-    const session: Session = { info, proc: null, history: [], historyBytes: 0, prompt: prompt || null, crossReview: req.crossReview ?? null, handoff: req.handoff !== false, maxMinutes: typeof req.maxMinutes === "number" && req.maxMinutes > 0 ? Math.min(req.maxMinutes, 24 * 60) : null, budgetUsd: null, hook: null };
+    const session: Session = { info, proc: null, history: [], historyBytes: 0, prompt: prompt || null, crossReview: req.crossReview ?? null, handoff: req.handoff !== false, maxMinutes: typeof req.maxMinutes === "number" && req.maxMinutes > 0 ? Math.min(req.maxMinutes, 24 * 60) : null, budgetUsd: null, maxTokens: null, hook: null };
     this.sessions.set(id, session);
 
     const env = sessionEnv(process.env, id);
@@ -228,6 +230,7 @@ export class SessionManager extends EventEmitter {
     // A spending cap only a run-once Claude understands.
     const budget = typeof req.budgetUsd === "number" && Number.isFinite(req.budgetUsd) && req.budgetUsd > 0 ? Math.min(req.budgetUsd, 1000) : null;
     session.budgetUsd = budget;
+    session.maxTokens = info.agent === "codex" && typeof req.maxTokens === "number" && Number.isFinite(req.maxTokens) && req.maxTokens >= 1000 ? Math.min(Math.round(req.maxTokens), 1_000_000_000) : null;
     if (budget && info.agent === "claude" && !info.interactive && !/--max-budget-usd/.test(spawnCommand)) spawnCommand = `${spawnCommand} --max-budget-usd ${budget}`;
     // Commands a person allowed for this session only (a one-off "프롬프트 1회" cannot run a shell otherwise).
     const allowed = info.agent === "claude" ? cleanAllowCommands(req.allowCommands) : [];
@@ -388,6 +391,10 @@ export class SessionManager extends EventEmitter {
 
   budgetOf(id: string): number | null {
     return this.sessions.get(id)?.budgetUsd ?? null;
+  }
+
+  maxTokensOf(id: string): number | null {
+    return this.sessions.get(id)?.maxTokens ?? null;
   }
 
   maxMinutesOf(id: string): number | null {

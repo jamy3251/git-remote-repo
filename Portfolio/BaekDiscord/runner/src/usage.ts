@@ -238,7 +238,11 @@ export function findCodexRollout(cwd: string, startedAt: number, endedAt: number
 /** Usage of a finished Codex run, or null when its rollout is not found. */
 export function codexSessionUsage(cwd: string, startedAt: number, endedAt: number, home?: string): SessionUsage | null {
   const f = findCodexRollout(cwd, startedAt, endedAt, home);
-  if (!f) return null;
+  return f ? codexRolloutUsage(f) : null;
+}
+
+/** Usage in a rollout file, or null when it cannot be read (or has no token count yet). */
+export function codexRolloutUsage(f: string): SessionUsage | null {
   try {
     if (fs.statSync(f).size > 200 * 1024 * 1024) return null;
     return usageFromCodexRollout(fs.readFileSync(f, "utf8"));
