@@ -364,7 +364,7 @@
   function eat(S, i) {
     var prev = i > 0 && S.seg[i - 1], next = S.seg[i];
     S.active[i] = 0; S.pin[i] = 0; S.seg[i] = 0; if (i > 0) S.seg[i - 1] = 0;
-    S.x[i * 3 + 1] = -10; S.eaten++; S.topo++; S.eatCount++; S.eatTemp = (S.eatTemp || 0) + S.temp[i];
+    S.x[i * 3 + 1] = -10; S.eaten++; S.topo++; S.eatCount++; S.eatTemp = (S.eatTemp || 0) + S.temp[i]; S.lastEat = i;     // lastEat: 남은 면 길이를 재는 데 쓴다(물리에는 안 쓴다)
     if (S.temp[i] > S.burnTemp) S.eatHeat += (S.temp[i] - S.burnTemp);
     // 가운데를 먹어 남은 서너 마디짜리 토막은 같이 삼킨다: 그릇에 도로 떨어지면 짧은 토막이 콩알처럼 쌓였다.
     if (prev) crumb(S, i - 1, -1, 3, true);

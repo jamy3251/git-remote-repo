@@ -28,7 +28,16 @@ body.playing .hud { opacity: 1; }
 #body { left: 30px; top: 112px; }
 #body .pair { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--dim); }
 #body .bar { width: 104px; }
+#body .pair em { font-style: normal; font-size: 12px; line-height: 16px; color: #fff; background: var(--warn); padding: 0 5px; border-radius: 2px; white-space: nowrap; }
+#body .pair em:empty { display: none; }   /* 이번 판 상처 수: 많을수록 같은 위기가 빨리, 촉박하게 온다 */
 #h-temp { transform: translate(-50%, -46px); font-size: 15px; white-space: nowrap; }
+/* 시험 B: 입 아래에 폐(차는 막대)와 이번 면치기 점수·길이·남은 면 */
+#slurp { transform: translate(-50%, 34px); font-size: 14px; white-space: nowrap; text-align: center; display: none; }
+body.test #slurp { display: block; }
+#slurp .lung { width: 120px; height: 7px; margin: 0 auto 4px; border-radius: 4px; background: rgba(241,233,218,.18); overflow: hidden; }
+#slurp .lung i { display: block; height: 100%; background: #b9e08e; }
+#slurp .lung.warn i { background: var(--warn); }
+#slurp b { font-family: var(--serif); font-size: 17px; margin-right: 4px; } #slurp span { font-size: 11px; color: var(--dim); }
 #h-temp.hot { color: var(--warn); } #h-temp.good { color: #b9e08e; } #h-temp.cold { color: #9fc3e6; }
 #race { right: 30px; top: 24px; width: 230px; }
 #race .rv { display: grid; grid-template-columns: 16px 76px 1fr; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--dim); }

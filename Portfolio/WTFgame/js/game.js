@@ -4,6 +4,8 @@
   var WTF = root.WTF, C = WTF.Content, Sim = WTF.Sim, R = WTF.Render, A = WTF.Audio;
   var q = new URLSearchParams(location.search), DEMO = q.has('demo'), FAST = q.get('demo') === 'fast';
   var DT = 1 / 60;
+  // 사람 시험(?test=A|B, &p=참가자): 같은 라면에서 한 입 방식 둘을 비교한다. 돌발·변종·가게·혜택·상처·구경꾼은 끈다.
+  var TEST = /^[AB]$/.test(q.get('test') || '') ? q.get('test') : null, isB = TEST === 'B';
   function el(id) { return document.getElementById(id); }
 
   var state = 'boot', S, levelKey, level, type, tool, mods, gapOpen, forceMax, time = 0, t = 0, frames = 0;
@@ -14,7 +16,7 @@
   // ---------- 저장 ----------
   var save = { crowd: 1, voice: 1, coins: 0, owned: {}, on: {}, best: {}, pure: {}, cleared: {}, trophy: {}, invited: {}, stars: {}, tries: {}, bowls: 0, music: 1 };
   function load() { try { var j = JSON.parse(localStorage.getItem('wtf.save') || 'null'); if (j) for (var k in save) if (j[k] != null) save[k] = j[k]; } catch (e) {} }
-  function persist() { if (DEMO) return; try { localStorage.setItem('wtf.save', JSON.stringify(save)); } catch (e) {} }
+  function persist() { if (DEMO || TEST) return; try { localStorage.setItem('wtf.save', JSON.stringify(save)); } catch (e) {} }
 
   var run = null;
   function boonById(id) { return C.ITEMS.concat(C.BOONS).filter(function (x) { return x.id === id; })[0]; }
@@ -48,7 +50,7 @@
     mods = calcMods(); tool = level.tool;
     type = Object.assign({}, C.NOODLES[level.type]); type.breakN *= mods.breakN;
     // 그날의 상태: 같은 음식도 매번 다르게 나온다(봇과 자체 시험에서는 ?roll=씨앗 을 줄 때만)
-    roll = rollVariant(level, run && run.rollSeed ? run.rollSeed : (DEMO || q.has('auto')) ? (q.get('roll') ? +q.get('roll') : 0) : (Date.now() % 100000) + 1);
+    roll = rollVariant(level, run && run.rollSeed ? run.rollSeed : (DEMO || q.has('auto') || TEST) ? (q.get('roll') ? +q.get('roll') : 0) : (Date.now() % 100000) + 1);
     type.mu *= roll.mu; type.mass *= roll.mass; type.breakN *= roll.breakN;
     mut = run ? run.mut : null;
     if (!run && q.get('mut')) mut = C.MUTATE.list.filter(function (x) { return x.id === q.get('mut'); })[0] || null;
@@ -68,11 +70,12 @@
     if (level.strands > C.MAX_STRANDS) level = Object.assign({}, level, { strands: C.MAX_STRANDS });
     chaos = null; chaosN = 0; chaosPts = 0; boilAdd = 0; R.flyAt = null; document.body.classList.remove('blackout'); document.body.classList.remove('phone'); nextChaos = (run && run.stage >= 1 && !q.has('nochaos')) || q.has('chaos') ? (q.has('chaos') ? 6 : 6 + Math.random() * 6) : 1e9;
     hotPts = 0; danger = null; failWhy = null; bite = { n: 0, tsum: 0, heat: 0, idle: 0, sp: 0 }; bites = [0, 0, 0]; combo = 0; bestCombo = 0;
-    coach = (!DEMO && !q.has('auto') && key === 'ramen' && !save.runs && !save.cleared.ramen && !ev) ? 0 : -1; coachT = 0;     // 첫 라면은 한 단계씩 알려 준다
+    coach = TEST ? (testN === 0 ? 0 : -1) : (!DEMO && !q.has('auto') && key === 'ramen' && !save.runs && !save.cleared.ramen && !ev) ? 0 : -1; coachT = 0;
+    lung = C.SLURP.lungStart; slurp = { cm: 0, h: 0, n: 0, idle: 0 }; slurpStats = { n: 0, cuts: 0, over: 0, best: 0, full: 0, lungSum: 0, score: 0 }; testT = { grip: null, eat: null };     // 첫 라면은 한 단계씩 알려 준다
     var T = tool === 'fork' ? C.FORK : C.STICK;
     S = Sim.create({ type: type, bowl: { R: C.BOWL.R, rim: C.BOWL.rim, broth: level.broth }, stick: { len: T.len, r: T.r },
                      strands: level.strands, nodes: level.nodes, substeps: 8,
-                     startTemp: level.brothTemp, burnTemp: C.HEAT.burnTemp, eatRate: C.MOUTH.rate * mods.rate });
+                     startTemp: level.brothTemp, burnTemp: C.HEAT.burnTemp, eatRate: C.MOUTH.rate * mods.rate * (isB ? C.SLURP.rateK : 1) });
     S.pinLen = tool === 'fork' ? 0 : C.HAND.pinLen;
     S.muMul = mods.mu; S.zoneMul = mods.wide * C.HAND.catchZone; S.gapMax = C.HAND.gapOpen * mods.span * 1.5;   // 다발은 손 너비의 1.5배까지 밀어 벌린다 R.wide = mods.wide; R.span = tool === 'fork' ? mods.span : 1;
     gapOpen = C.HAND.gapOpen * mods.span; forceMax = C.HAND.forceMax * mods.power;
@@ -88,15 +91,15 @@
     soggyWarned = false; sip = null; sipsLeft = level.type === 'pasta' ? 0 : C.BROTH.sips; R.brothLevel(0);
     pickles = C.SIDE.pickle.n + mods.pickles + perk('pickle'); var sgk = mods.soggy * (1 + 0.06 * perk('soggy')); level.soggy = [level.soggy[0] * sgk, level.soggy[1] * sgk]; sips = mods.water; R.pickles(pickles); R.water(mods.water ? 1 : -1);
     spillT = new Float32Array(S.n); time = 0; frames = 0; tasteSum = 0; tasteN = 0; brothNow = level.brothTemp; S.eatTemp = 0;
-    introT = ((DEMO || q.has('auto')) && !q.has('intro')) ? 0 : C.HEAD.intro.hold + C.HEAD.intro.fly; S.handPrev = null; btnL = btnR = false;
+    introT = ((DEMO || q.has('auto') || TEST) && !q.has('intro')) ? 0 : C.HEAD.intro.hold + C.HEAD.intro.fly; S.handPrev = null; btnL = btnR = false;
     bot.ph = 0; bot.f = 0; bot.x = 0; bot.z = 0; bot.tries = 0;
     lastHand = driveTool(DT, false, false, 0);
     var fk = tool === 'fork';
     el('l-force').textContent = fk ? '감은 힘' : '쥐는 힘';
-    el('k-strip').textContent = 'WASD 이동 · Q 내리기 · ' + (fk ? '클릭 감기' : '클릭 집기') + ' · E 올리기 · F 불기 · Space 먹기 · 3 국물';
+    el('k-strip').textContent = isB ? 'WASD 이동 · Q 내리기 · 클릭 집기 · E 올리기 · F 불기(폐 비우기) · Space 후루룩 · 오른쪽 클릭 끊기' : 'WASD 이동 · Q 내리기 · ' + (fk ? '클릭 감기' : '클릭 집기') + ' · E 올리기 · F 불기 · Space 먹기 · 3 국물';
 
     el('k-l').textContent = fk ? '누르는 동안 감기' : '집기 / 놓기';
-    el('k-r').textContent = fk ? '털어내기' : '꽉 쥐기 (끊어질 수 있다)';
+    el('k-r').textContent = isB ? '끊기 (점수 확정)' : fk ? '털어내기' : '꽉 쥐기 (끊어질 수 있다)';
   }
 
   // ---------- 머리와 입 ----------
@@ -291,12 +294,12 @@
     }
     lastHand = h;
     var M = S.mouth, Hh = C.HEAT, Br = C.BREATH;
-    M.suck = !!keys.Space && stun <= 0 && breath > 0 && !sip;
+    M.suck = !!keys.Space && stun <= 0 && (isB || breath > 0) && !sip;
     if (sip) {             // 국물을 마시는 중: 그릇을 들어 입에 댄다
       sip.t += DT;
       if (sip.t >= C.BROTH.dur) endSip();
     }
-    M.blow = stun > 0 && stunKind === 'cough' ? 1 : (keys.KeyF && stun <= 0 && !M.suck && breath > 0 && !(ev && ev.noBlow) ? 1 : 0);
+    M.blow = stun > 0 && stunKind === 'cough' ? 1 : (keys.KeyF && stun <= 0 && !M.suck && (isB ? lung > 0 && !slurp.cm : breath > 0) && !(ev && ev.noBlow) ? 1 : 0);      // B: 면을 문 채로는 못 분다
     if (keys.KeyF && ev && ev.noBlow && !DEMO && idleSuck >= 0) { toast('불기 금지'); idleSuck = -3; }
 
     var before = S.eatCount;
@@ -306,24 +309,27 @@
     mouthTemp = Sim.thermal(S, DT, { broth: brothNow, ambient: Hh.ambient, air: Hh.air * mods.air, blowK: Hh.blowK, suckCool: Hh.suckCool });
     R.steamK = level.cold ? 0 : Math.max(0.06, (brothNow - 42) / 40);       // 식을수록 김이 잦아든다
     var ate = S.eatCount - before;
+    if (TEST) { if (testT.grip == null && S.pinned >= 3) testT.grip = time; if (testT.eat == null && ate > 0) testT.eat = time; }
+    if (isB) slurpStep(ate, ate ? S.eatTemp / ate : 0, M);
     if (ate > 0) {
       tasteSum += ate * tasteOf(S.eatTemp / ate); tasteN += ate;
       if (bite.n === 0) bite.sp = spilled;
       bite.n += ate; bite.tsum += S.eatTemp; bite.heat += S.eatHeat * Hh.perDegree; bite.idle = 0; S.eatTemp = 0;
     } else if (bite.n > 0) { bite.idle += DT; if (bite.idle > 0.45) rateBite(); }
     // 목: 쉬지 않고 삼키면 차오른다. 가득 차면 목에 걸린다.
-    throat = Math.max(0, throat + ate * C.THROAT.perNode / mods.rate - (danger ? 0 : C.THROAT.decay * DT));
-    if (throat >= 1 && !danger) { danger = { kind: 'choke', t: FL.chokeWindow }; chokes++; A.play('cough'); say('choke'); crowd('choke', 1); }       // 목이 막혔다: 물을 못 마시면 끝
+    throat = Math.max(0, throat + ate * C.THROAT.perNode / mods.rate * scarMul('choke') - (danger ? 0 : C.THROAT.decay * DT));
+    if (throat >= 1 && !danger) { danger = { kind: 'choke', t: scarWindow('choke', FL.chokeWindow) }; chokes++; A.play('cough'); say('choke'); crowd('choke', 1); }       // 목이 막혔다: 물을 못 마시면 끝
     if (ev && ev.limit && time > ev.limit) { timedOut = true; finish(); return; }
     eatSmooth += ((S.eatCount - before > 0 ? 1 : (M.suck ? 0.25 : 0)) - eatSmooth) * 0.2;
 
-    burn = Math.max(0, burn + S.eatHeat * Hh.perDegree * (type.spicy ? 1.7 : 1) - (danger ? 0 : Hh.decay * mods.heal * DT)); S.eatHeat = 0;
+    burn = Math.max(0, burn + S.eatHeat * Hh.perDegree * (type.spicy ? 1.7 : 1) * scarMul('burn') - (danger ? 0 : Hh.decay * mods.heal * DT)); S.eatHeat = 0;
     if (stun > 0) stun -= DT;
     else if (M.suck) breath -= Br.suck * mods.breath * DT * (mouthTemp > 0 ? 1 : 0.1);       // 입 앞에 면이 없으면 숨이 거의 닳지 않는다(헛빨다 사레 들리던 것을 막는다)
     else if (M.blow) breath -= Br.blow * mods.breath * DT;
     else breath = Math.min(1, breath + Br.regen * DT);
+    if (isB) breath = 1;            // B 는 숨 대신 폐(lung)를 쓴다
     if (stun <= 0) {
-      if (burn >= 1 && !danger) { danger = { kind: 'burn', t: FL.burnWindow }; burns++; A.play('burn'); say('burn'); crowd('burn', 1); }             // 혀를 데었다: 단무지나 물로 못 식히면 끝
+      if (burn >= 1 && !danger) { danger = { kind: 'burn', t: scarWindow('burn', FL.burnWindow) }; burns++; A.play('burn'); say('burn'); crowd('burn', 1); }             // 혀를 데었다: 단무지나 물로 못 식히면 끝
       else if (breath <= 0) { stun = Br.stun; stunKind = 'cough'; breath = Br.after; coughs++; toast('콜록콜록'); A.play('cough'); say('cough'); crowd('cough', 0.9); }
     }
     if (S.cuts > lastCuts) { lastCuts = S.cuts; A.play('cut'); }
@@ -349,10 +355,10 @@
     if (danger) {
       danger.t -= DT; stun = Math.max(stun, 0.15); stunKind = danger.kind === 'burn' ? 'burn' : 'cough';
       if (DEMO) { if (danger.kind === 'burn') eatPickle(); else drink(); }
-      if (danger.kind === 'burn' ? burn < 0.8 : throat < 0.6) { danger = null; stun = 0.3; }
+      if (danger.kind === 'burn' ? burn < 0.8 : throat < 0.6) { if (!DEMO) toast(danger.kind === 'burn' ? '살았다. 혀가 얼얼하다' : '살았다. 목이 따갑다'); danger = null; stun = 0.3; }
       else if (danger.t <= 0) { if (!revive(danger.kind)) { failWhy = danger.kind; finish(); return; } }
     }
-    if (q.has('forcespill') && time > 5 && !forced) { forced = true; spilled = Math.ceil(S.n * 0.2); }      // 시험용: 흘림 실패를 일부러 낸다
+    if (q.has('forcespill') && time > (+q.get('forcespill') || 5) && !forced) { forced = true; spilled = Math.ceil(S.n * 0.2); }      // 시험용: 흘림 실패를 일부러 낸다
     if (spilled / S.n * 100 > (mods.noSpill ? FL.apronPct : FL.spillPct)) { if (!revive('spill')) { failWhy = 'spill'; finish(); return; } }
     if (time > level.soggy[1] * FL.soggyOver) { if (!revive('soggy')) { failWhy = 'soggy'; finish(); return; } }
     if (FL.warmFail && brothNow > FL.warmFail) { if (!revive('warm')) { failWhy = 'warm'; finish(); return; } }
@@ -370,6 +376,11 @@
   // 뜨끈함(0~1): 데기 직전에 가까울수록 크다. 찬 음식은 차가울수록.
   // ---------- 돌발 상황 ----------
   // 비상 물병: 한 판에 정해진 횟수만큼 끝날 위기를 넘긴다
+  // 상처: 한 판에서 데거나 목이 막힐 때마다 남는다. 같은 위기가 더 빨리 차오르고(gain), 수습할 시간이 짧아진다(window).
+  function scarN(kind) { if (!C.SCAR.on) return 0; return kind === 'burn' ? (run ? run.burns : 0) + burns : (run ? run.chokes || 0 : 0) + chokes; }
+  function scarMul(kind) { return 1 + C.SCAR.gain * scarN(kind); }
+  function scarWindow(kind, base) { return Math.max(C.SCAR.minWindow, base - C.SCAR.window * scarN(kind)); }
+  function scarLabel(id, n) { var e = el(id); if (e) { var t = n ? '상처 ' + n : ''; if (e.textContent !== t) e.textContent = t; } }
   function revive(why) {
     if (!run || !(run.revives > 0)) return false;
     run.revives--; danger = null; stun = 0.6; burn = 0; throat = 0;
@@ -437,21 +448,23 @@
       if (bite.heat >= B.okHeat) hp = 0;                                                        // 데었으면 없다
       hotPts += hp;
       var why = r === 2 ? '' : bite.heat >= B.okHeat ? ' (뜨거웠다)' : !okT ? (level.cold ? ' (미지근했다)' : ' (식었다)') : spilled !== bite.sp ? ' (흘렸다)' : n < S.n * B.biteBig ? ' (적었다)' : bite.heat >= B.perfectHeat ? ' (조금 뜨거웠다)' : '';
-      if (!DEMO) { var be = el('bite'); be.textContent = ['아쉽다', '좋다', '완벽'][r] + why + (hp > 0 ? '  +' + hp + ' 뜨끈' : '') + (combo > 1 ? '  ' + combo + '연속' : ''); be.className = 'hud r' + r + ' show'; biteT = 1.3; if (r === 2) { A.play('perfect'); say('perfect'); crowd('perfect', 0.45); } else if (combo >= 3) { say('combo'); crowd('combo', 0.5); } if (hp >= 20) crowd('hot', 0.6); }
+      if (!DEMO && !isB) { var be = el('bite'); be.textContent = ['아쉽다', '좋다', '완벽'][r] + why + (hp > 0 ? '  +' + hp + ' 뜨끈' : '') + (combo > 1 ? '  ' + combo + '연속' : ''); be.className = 'hud r' + r + ' show'; biteT = 1.3; if (r === 2) { A.play('perfect'); say('perfect'); crowd('perfect', 0.45); } else if (combo >= 3) { say('combo'); crowd('combo', 0.5); } if (hp >= 20) crowd('hot', 0.6); }
     }
     bite.n = 0; bite.tsum = 0; bite.heat = 0; bite.idle = 0;
   }
   var biteT = 0, biteLog = [];
   // 첫 그릇 안내: 한 단계가 되면 다음 말을 띄운다
   var COACH = ['WASD 로 면 위로', 'Q 로 내리기', '클릭해서 집기', 'E 로 입까지', 'F 로 불기 (입이 연두가 될 때까지)', 'Space 로 먹기', '좋다! 혀가 뜨거우면 1 (단무지)'];
+  var COACH_B = ['WASD 로 면 위로', 'Q 로 내리기', '클릭해서 집기', 'E 로 입까지', 'F 로 불어서 폐 비우기', 'Space 를 누르는 동안 후루룩', '폐가 차기 전에 오른쪽 클릭으로 끊기'];
   function coachStep() {
     if (coach < 0) return;
+    var CL = isB ? COACH_B : COACH;
     if (coachT === 0) { coachX = hand.x + hand.z; coachE = S.eaten; }
     coachT += DT;
     var ok = coach === 0 ? Math.abs(hand.x + hand.z - coachX) > 0.03 : coach === 1 ? hand.y < level.broth + 0.02 : coach === 2 ? S.pinned > 2 : coach === 3 ? hand.y > S.mouth.y - 0.035 :
-             coach === 4 ? (mouthTemp > 0 && mouthTemp < C.HEAT.burnTemp) : coach === 5 ? S.eaten - coachE > 20 : coachT > 5;
+             coach === 4 ? (isB ? lung < 0.3 : mouthTemp > 0 && mouthTemp < C.HEAT.burnTemp) : coach === 5 ? S.eaten - coachE > 20 : isB ? slurpStats.cuts + slurpStats.full > 0 || coachT > 8 : coachT > 5;
     if (coach === 3 && S.pinned === 0 && coachT > 0.5) { coach = 1; coachT = 0; return; }          // 놓쳤으면 다시 내리기부터
-    if (ok) { coach = coach >= COACH.length - 1 ? -1 : coach + 1; coachT = 0; }
+    if (ok) { coach = coach >= CL.length - 1 ? -1 : coach + 1; coachT = 0; }
   }
   // 한 입의 맛(0~1): 따뜻할수록, 덜 불었을수록 맛있다
   function tasteOf(temp) {
@@ -478,6 +491,7 @@
     state = 'result'; keys = {}; btnL = btnR = false; var bad = failWhy || S.eaten / S.n < C.SPILL.failBelow; A.play(bad ? 'cough' : 'done'); if (!DEMO) say(bad ? 'fail' : 'done');
     var sc = score(), pure = mods.count === 0, best = save.best[levelKey], isBest = !(best <= sc.total);
     if (bite.n > 0) rateBite();
+    if (TEST) { if (isB && slurp.cm && !sc.fail) bankSlurp(false); testEnd(sc); return; }
     var pay = Math.round(C.PAY[sc.grade] * level.pay * (pure ? C.PAY.pure : 1) * sc.tasteMul * sc.skillMul * sc.rollMul), rank = 0, stamp = sc.grade, got = 0, had = save.stars[levelKey] || 0;
     if (ev) {            // 대회: 등급 대신 등수, 보수 대신 상금(맛이 곱해진다)
       rank = timedOut || sc.fail ? 0 : 1 + (ev.rivals || []).filter(function (r) { return r[1] < sc.total; }).length;
@@ -647,15 +661,16 @@
     setBar('b-hold', S.pinned ? ratio : 0, S.pinned && ratio > 0.8);
     setBar('b-break', S.pinned ? np / type.breakN : 0, S.pinned && np / type.breakN > 0.8);
     el('h-pinned').textContent = S.pinned ? '문 면 ' + S.pinned + '마디' : '문 면 없음';
-    setBar('b-breath', breath, breath < 0.25); setBar('b-throat', throat, throat > 0.7);
+    setBar('b-breath', isB ? Math.min(1, lung) : breath, isB ? lung > 0.8 : breath < 0.25); setBar('b-throat', throat, throat > 0.7);
     if (danger) { var te = el('toast'); te.textContent = (danger.kind === 'burn' ? '데었다! 1 · 2' : '막혔다! 2') + '  ' + Math.max(0, danger.t).toFixed(1); te.classList.add('show'); toastT = 0.25; }
     el('h-roll').textContent = roll && roll.tags.length ? roll.tags.join(' · ') : '';
-    var ce = el('coach'); ce.textContent = coach >= 0 ? COACH[coach] : ''; ce.classList.toggle('show', coach >= 0);
+    var ce = el('coach'); ce.textContent = coach >= 0 ? (isB ? COACH_B : COACH)[coach] : ''; ce.classList.toggle('show', coach >= 0);
     var rs = el('runscore');
     if (run) {             // 한 판: 이번 그릇 점수(지금 끝나면)와 목표까지 남은 점수를 늘 보여 준다
       var now = bowlScore(time, tasteN ? tasteSum / tasteN : 1), need = quota(run.stage) - run.total, ok = now >= need;
       rs.innerHTML = '<b>+' + now + '</b> <span>목표까지 ' + Math.max(0, need) + '</span>'; rs.className = 'hud' + (ok ? ' ok' : '');
-    } else if (rs.innerHTML) rs.innerHTML = '';
+    } else if (isB) { rs.innerHTML = '<b>' + slurpStats.score + '</b> <span>점</span>'; rs.className = 'hud'; }
+    else if (rs.innerHTML) rs.innerHTML = '';
     var rc = el('race');
     if (ev && ev.rivals) {           // 대회: 나와 상대의 진행을 나란히 보여 준다
       var me = Math.min(1, (1 - left) / level.done), rows = [['나', me, 1]].concat(ev.rivals.map(function (r, i) { return [r[0], Math.min(1, time / r[1] * (1 + 0.05 * Math.sin(time * 0.13 + i * 2.1))), 0]; }));
@@ -663,7 +678,7 @@
       rc.innerHTML = rows.map(function (r, i) { return '<div class="rv' + (r[2] ? ' me' : '') + '"><span>' + (i + 1) + '</span><b>' + r[0] + '</b><div class="bar"><i style="width:' + (r[1] * 100).toFixed(1) + '%"></i></div></div>'; }).join('');
     } else if (ev && ev.limit) rc.innerHTML = '<div class="rv me"><b>남은 시간</b> ' + clock(Math.max(0, ev.limit - time)) + '</div>';
     else if (rc.innerHTML) rc.innerHTML = '';
-    setBar('b-burn', burn, burn > 0.7);
+    setBar('b-burn', burn, burn > 0.7); scarLabel('s-burn', scarN('burn')); scarLabel('s-throat', scarN('choke'));
     var hot = mouthTemp > C.HEAT.burnTemp;
     var cold = mouthTemp > 0 && (level.cold ? mouthTemp > C.TASTE.chill[0] + 3 : mouthTemp < C.TASTE.warm[1]), ht = el('h-temp');
     var hkNow = mouthTemp ? hotK(mouthTemp) : 0;
@@ -671,7 +686,9 @@
     ht.className = 'hud ' + (mouthTemp ? (hot ? 'hot' : cold ? 'cold' : 'good') : '');
     tmp.copy(mouthW).project(R.cam);      // 입 표시: 입의 실제 위치를 화면에 투영한다
     var m = el('mouth'); m.style.left = ((tmp.x * 0.5 + 0.5) * 100).toFixed(2) + '%'; m.style.top = ((-tmp.y * 0.5 + 0.5) * 100).toFixed(2) + '%';
-    ht.style.left = m.style.left; ht.style.top = m.style.top; var sy = el('say'); sy.style.left = m.style.left; sy.style.top = m.style.top;
+    ht.style.left = m.style.left; ht.style.top = m.style.top;
+    var se = el('slurp');
+    if (isB) { se.innerHTML = '<div class="lung' + (lung > 0.8 ? ' warn' : '') + '"><i style="width:' + (Math.min(1, lung) * 100).toFixed(0) + '%"></i></div>' + (slurp.cm ? '<b>+' + slurpPts(slurp) + '</b> ' + slurp.cm.toFixed(0) + 'cm · 남은 ' + tailCm().toFixed(0) + 'cm' : '<span>폐</span>'); se.style.left = m.style.left; se.style.top = m.style.top; } var sy = el('say'); sy.style.left = m.style.left; sy.style.top = m.style.top;
     m.classList.toggle('suck', S.mouth.suck); m.classList.toggle('blow', S.mouth.blow > 0);
     // 입의 색이 온도다: 뜨거우면 붉고 떨리고, 먹기 좋으면 연두, 식으면 푸르다. 삼키는 동안은 오물거린다.
     m.style.color = m.style.borderColor = mouthTemp ? (hot ? '#e2553c' : cold ? '#9fc3e6' : '#b9e08e') : 'rgba(241,233,218,.55)';
@@ -734,7 +751,7 @@
     if (levelKey === 'ramen' && sc.total <= 40) goal('fast');
     if (!run || !run.passed) return;
     var reached = run.stage + 1, risky = run.boons.filter(function (id) { var b = boonById(id); return b && b.cost; }).length, bare = run.bare && calcMods().count === 0;
-    run.burns += burns;
+    run.burns += burns; run.chokes = (run.chokes || 0) + chokes;
     if (reached >= 3) goal('reach3'); if (reached >= 5) goal('reach5'); if (reached >= 7) goal('clear');
     if (reached >= 3 && risky >= 2) goal('risky');
     if (reached >= 4 && run.burns === 0) goal('nodmg');
@@ -830,6 +847,7 @@
     function fallback() { var t = document.createElement('textarea'); t.value = testLog; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (e) {} t.remove(); }
   }
   function leaveResult(wantAgain) {
+    if (TEST) { testRestart(); return; }
     if (run) {
       if (wantAgain && run.passed) { if (run.stage === C.RUN.quota.length - 1) { run.cleared = true; goal('clear'); } showBoons(); }
       else endRun(false);
@@ -881,7 +899,7 @@
     if (state !== 'play') return;
     if (introT > 0) { introT = 0; return; }
     if (chaos && chaos.id === 'phone') { chaos.hang = true; return; }
-    if (e.button === 2) { btnR = true; return; }
+    if (e.button === 2) { if (isB) { cutSlurp(); return; } btnR = true; return; }
     if (e.button !== 0) return;
     if (!DEMO && near(C.SIDE.pickle)) { eatPickle(); return; }       // 고리를 단무지 접시나 물잔에 대고 누르면 먹고 마신다
     if (!DEMO && near(C.SIDE.water)) { drink(); return; }
@@ -903,7 +921,7 @@
     if (e.code === 'Digit1' && state === 'play') eatPickle(); if (e.code === 'Digit2' && state === 'play') drink(); if (e.code === 'Digit3' && state === 'play') sipBroth();
   });
   addEventListener('keyup', function (e) { keys[e.code] = false; });
-  el('result').addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; leaveResult(b.dataset.act === 'again'); });
+  el('result').addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; if (TEST && b.dataset.act === 'copy') { testCopy(b); return; } leaveResult(b.dataset.act === 'again'); });
 
   // ---------- 프레임 ----------
   var last = 0, acc = 0;
@@ -972,6 +990,80 @@
   var danger = null, failWhy = null, roll = null, FL = C.FAIL;
   var idleSuck = 0, ev = null, throat = 0, chokes = 0, timedOut = false;
   var hist = [], plopT = 0, caught = false, introT = 0, brothNow = 0, tasteSum = 0, tasteN = 0, locked = false, aim = [0, 0, 0];
+  // ---------- B: 후~ 후루룩 끊기 ----------
+  var lung = 0.5, slurp = { cm: 0, h: 0, n: 0, idle: 0 }, slurpStats = { n: 0, cuts: 0, over: 0, best: 0, full: 0, lungSum: 0, score: 0 };
+  function slurpPts(s) { var heat = s.n ? s.h / s.n : 0; return Math.round(s.cm * (1 + heat) * (1 + s.cm / C.SLURP.lenK)); }
+  // 입에 들어가고 있는 면 토막의 남은 길이(cm): 마지막으로 먹은 마디 옆에 붙어 있는 마디 수
+  function tailCm() {
+    var i = S.lastEat, best = 0, k, c, st;
+    if (i == null) return 0; st = (i / S.nodes) | 0;
+    k = i + 1; c = 0; if (k < S.n && S.active[k] && ((k / S.nodes) | 0) === st) { c = 1; while (S.seg[k] && k + 1 < S.n && S.active[k + 1]) { k++; c++; } } best = c;
+    k = i - 1; c = 0; if (k >= 0 && S.active[k] && ((k / S.nodes) | 0) === st) { c = 1; while (k > 0 && S.seg[k - 1] && S.active[k - 1]) { k--; c++; } } if (c > best) best = c;
+    return best * C.SLURP.segCm;
+  }
+  function slurpStep(ate, avgT, M) {
+    var SL = C.SLURP;
+    if (ate > 0 && M.suck) { slurp.cm += ate * SL.segCm; slurp.h += hotK(avgT) * ate; slurp.n += ate; slurp.idle = 0; }
+    if (M.suck) lung += (mouthTemp > 0 ? SL.suck : SL.idle) * DT + (ate > 0 ? ate * SL.segCm * SL.perCm : 0);
+    else if (M.blow && stun <= 0) lung = Math.max(0, lung - SL.blow * DT);
+    else if (!slurp.cm) lung += (SL.lungStart - lung) * SL.rest * DT;          // 가만있으면 보통 숨으로 돌아온다
+    if (slurp.cm > 0) {
+      if (lung >= 1) { slurpCough(); return; }
+      if (ate > 0 && slurp.cm >= SL.minCm && tailCm() === 0) { bankSlurp(true); return; }      // 면 끝까지 다 빨았다
+      if (mouthTemp === 0 && S.pinned === 0) { slurp.idle += DT; if (slurp.idle > SL.lostAfter) bankSlurp(false); }      // 문 면이 없어졌으면 먹은 만큼 확정
+    } else if (lung > 1) lung = 1;
+  }
+  function slurpCough() {
+    var SL = C.SLURP, lost = slurp.cm; slurpStats.over++; coughs++;
+    slurp = { cm: 0, h: 0, n: 0, idle: 0 }; stun = SL.coughStun; stunKind = 'cough'; lung = SL.coughLung;
+    if (!DEMO) { toast('콜록! ' + Math.round(lost) + 'cm 날아갔다'); A.play('cough'); say('cough'); }
+  }
+  function bankSlurp(full) {
+    var pts = slurpPts(slurp); if (full) pts = Math.round(pts * (1 + C.SLURP.fullBonus));
+    slurpStats.score += pts; slurpStats.n++; if (full) slurpStats.full++; if (slurp.cm > slurpStats.best) slurpStats.best = slurp.cm;
+    if (!DEMO) { var be = el('bite'); be.textContent = (full ? '완면! ' : '') + '+' + pts + ' · ' + slurp.cm.toFixed(0) + 'cm'; be.className = 'hud r' + (full ? 2 : 1) + ' show'; biteT = 1.3; if (full) A.play('perfect'); }
+    slurp = { cm: 0, h: 0, n: 0, idle: 0 };
+  }
+  function cutSlurp() {
+    if (state !== 'play' || !slurp.cm || stun > 0) return;
+    slurpStats.cuts++; slurpStats.lungSum += lung; A.play('cut'); bankSlurp(false);
+  }
+  // ---------- 사람 시험 기록 ----------
+  // 기기 안(localStorage wtf.test)에 시도마다 한 줄씩 쌓는다. 결과 화면의 "기록 복사"가 전부를 표로 복사한다.
+  var testN = 0, testT = { grip: null, eat: null }, testShown = 0;
+  function testLoad() { try { return JSON.parse(localStorage.getItem('wtf.test') || '[]'); } catch (e) { return []; } }
+  function testSave(L) { try { localStorage.setItem('wtf.test', JSON.stringify(L)); } catch (e) {} }
+  var TEST_COLS = ['p', 'v', 'n', 'at', 'grip', 'eat', 'end', 'dur', 'eaten', 'spill', 'burns', 'coughs', 'chokes', 'restart', 'perfect', 'good', 'meh', 'score', 'slurps', 'cuts', 'over', 'full', 'best', 'lungCut'];
+  function testEnd(sc) {
+    var L = testLoad(), f1 = function (v) { return v == null ? null : +v.toFixed(1); };
+    testN++;
+    var r = { p: q.get('p') || '-', v: TEST, n: testN, at: new Date().toISOString().slice(0, 19), grip: f1(testT.grip), eat: f1(testT.eat), end: sc.fail ? failWhy : 'clear',
+              dur: f1(time), eaten: Math.round(S.eaten / S.n * 100), spill: Math.round(sc.spillPct), burns: burns, coughs: coughs, chokes: chokes, restart: null };
+    if (isB) Object.assign(r, { score: slurpStats.score, slurps: slurpStats.n, cuts: slurpStats.cuts, over: slurpStats.over, full: slurpStats.full, best: f1(slurpStats.best), lungCut: slurpStats.cuts ? +(slurpStats.lungSum / slurpStats.cuts).toFixed(2) : null });
+    else Object.assign(r, { perfect: bites[2], good: bites[1], meh: bites[0] });
+    L.push(r); testSave(L); testShown = performance.now();
+    el('r-kicker').textContent = '라면 · ' + testN + '번째';
+    el('r-grade').textContent = sc.fail ? '꽝' : '완식'; el('r-grade').classList.add('word');
+    el('r-total').textContent = clock(time);
+    el('r-rows').innerHTML = (sc.fail ? row('끝난 까닭', WHY[failWhy][0]) : '') + row('먹은 양', r.eaten + '%') +
+      (isB ? row('점수', r.score) + row('최장 면치기', r.best + 'cm') + (r.full ? row('완면', r.full + '번') : '') + (r.over ? row('뿜음', r.over + '번') : '')
+           : row('한 입', '완벽 ' + bites[2] + ' · 좋다 ' + bites[1]) + (coughs ? row('사레', coughs + '번') : '')) +
+      (burns ? row('데임', burns + '번') : '') + (chokes ? row('목 막힘', chokes + '번') : '');
+    var acts = el('result').querySelectorAll('.acts button');
+    acts[0].textContent = '다시 (R)'; acts[1].textContent = '기록 복사'; acts[1].dataset.act = 'copy';
+    show('result'); unlock();
+  }
+  function testRestart() {
+    var L = testLoad(), last = L[L.length - 1];
+    if (last && last.restart == null && testShown) { last.restart = +((performance.now() - testShown) / 1000).toFixed(1); testSave(L); }
+    start('ramen');
+  }
+  function testCopy(b) {
+    var L = testLoad(), txt = TEST_COLS.join('\t') + '\n' + L.map(function (r) { return TEST_COLS.map(function (c) { return r[c] == null ? '' : r[c]; }).join('\t'); }).join('\n');
+    var done = function () { b.textContent = '복사했다 (' + L.length + '줄)'; };
+    try { navigator.clipboard.writeText(txt).then(done, function () { fallback(); }); } catch (e) { fallback(); }
+    function fallback() { var ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); done(); }
+  }
   WTF.debug = function () {
     if (hist.length < Math.floor(time / 60) + 1) hist.push(S.eaten);
     return { level: levelKey, hist: hist, state: state, time: +time.toFixed(1), eaten: S.eaten, spilled: spilled, n: S.n, burns: burns, coughs: coughs,
@@ -989,10 +1081,12 @@
     R.init();
     var qs = q.get('q'), qsave = null; try { qsave = localStorage.getItem('wtf.q'); } catch (e) {}
     R.setQuality(qs !== null ? +qs : qsave !== null ? +qsave : 0);
-    var lv = C.LEVELS[q.get('level')] ? q.get('level') : 'ramen';
+    if (TEST) { save.on = {}; save.perks = {}; save.crowd = 0; document.querySelector('#body .pair span').textContent = isB ? '폐' : '숨'; document.body.classList.add('test'); }
+    var lv = TEST ? 'ramen' : C.LEVELS[q.get('level')] ? q.get('level') : 'ramen';
     if (q.get('event')) { ev = C.EVENTS.filter(function (x) { return x.id === q.get('event'); })[0] || null; if (ev) lv = ev.level; }
     newGame(lv);
-    if (DEMO || q.has('auto')) { state = 'play'; show(null); } else menu();
+    if (TEST) { state = 'pause'; el('pause').querySelector('h2').textContent = '라면 한 그릇'; el('pause').querySelector('p').textContent = '클릭하면 시작'; el('pause').querySelector('.keys-line').textContent = ''; show('pause'); }
+    else if (DEMO || q.has('auto')) { state = 'play'; show(null); } else menu();
     if (q.get('perks')) { save.perks = {}; q.get('perks').split(',').forEach(function (p) { var kv = p.split(':'); save.perks[kv[0]] = +kv[1] || 1; }); }
     if (DEMO && q.has('run')) { run = newRun(); showStage(); }
     if (q.has('stageview')) { run = newRun(); run.stage = +q.get('stageview') || 2; run.total = 460; run.boons = ['grip', 'slow']; run.left = ['somen', 'kalguksu', 'pasta', 'naeng', 'himokawa']; showStage(); }
