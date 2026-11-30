@@ -48,6 +48,8 @@
     if (run) level = Object.assign({}, level, { tier: run.stage });      // 한 판에서는 몇 번째 그릇인지가 곧 난이도다
     if (ev) level = Object.assign({}, level, ev.over || {});       // 대회는 그릇 조건을 덮어쓴다
     mods = calcMods(); tool = level.tool;
+    // 시험용 ?hand=steady: 손목 안정 밴드와 가벼운 장갑을 낀 손(손떨림 0.1배, 출렁임 없음). 기본 손의 떨림·출렁임이 집기를 막는지 사람 손으로 비교한다
+    if (q.get('hand') === 'steady') { mods.tremor = 0.1; mods.steady = 1; }
     type = Object.assign({}, C.NOODLES[level.type]); type.breakN *= mods.breakN;
     // 그날의 상태: 같은 음식도 매번 다르게 나온다(봇과 자체 시험에서는 ?roll=씨앗 을 줄 때만)
     roll = rollVariant(level, run && run.rollSeed ? run.rollSeed : (DEMO || q.has('auto') || TEST) ? (q.get('roll') ? +q.get('roll') : 0) : (Date.now() % 100000) + 1);
