@@ -10,6 +10,7 @@ import { MessengerBar } from "@/components/control/messenger-bar";
 import { HandoffView } from "@/components/control/handoff-view";
 import { QueueBar } from "@/components/control/queue-bar";
 import { LinksBar } from "@/components/control/links-bar";
+import { TakeoverView } from "@/components/control/takeover-view";
 import { PmView } from "@/components/control/pm-view";
 import { CatchupBar } from "@/components/control/catchup-bar";
 import { CrewView } from "@/components/control/crew-view";
@@ -32,7 +33,7 @@ import { needsAttention, policyLabel, policyOptions } from "@/components/control
 type Filter = "all" | "running" | "attention";
 /** Three places, the same on a phone and a PC: talk, watch the work, everything else. */
 type Tab = "chat" | "work" | "more";
-type Section = "new" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Section = "new" | "takeover" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -83,6 +84,7 @@ export function ControlView() {
 
   const sections: Array<{ id: Section; title: string; hint: string; body: React.ReactNode }> = [
     { id: "new", title: "새 작업", hint: "세션 하나를 세부 설정으로 시작", body: <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => setTab("work")} /> },
+    { id: "takeover", title: "이어받기", hint: "다른 AI가 하던 대화·기억 그대로", body: <TakeoverView runner={runner} onStarted={() => setTab("work")} /> },
     {
       id: "log",
       title: "작업 내역",

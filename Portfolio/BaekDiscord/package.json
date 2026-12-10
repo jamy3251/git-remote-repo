@@ -10,6 +10,7 @@
     "runner"
   ],
   "scripts": {
+    "start": "node scripts/start.mjs",
     "demo": "node scripts/demo.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:web": "npm run dev -w web",

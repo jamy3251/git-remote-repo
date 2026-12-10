@@ -1,0 +1,157 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { RunnerApi } from "@/lib/runner/use-runner";
+import { runnerFetch } from "@/lib/runner/settings";
+import { fmtTime } from "./labels";
+
+interface Conv {
+  agent: "claude" | "codex";
+  id: string;
+  cwd: string;
+  title: string;
+  firstPrompt: string;
+  lastPrompt: string;
+  updatedAt: number;
+  bytes: number;
+}
+
+const TARGETS: Array<{ id: string; label: string }> = [
+  { id: "claude", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "claude-print", label: "Claude 한 번 실행" },
+  { id: "codex-exec", label: "Codex 한 번 실행" },
+];
+const AGENT = { claude: "Claude Code", codex: "Codex" } as const;
+
+/**
+ * Taking over another AI's conversation (runner/src/takeover.ts): every Claude Code and Codex conversation
+ * on the PC, picked here, goes on in a new session with its history and memory.
+ */
+export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStarted?: () => void }) {
+  const { settings, status, info } = runner;
+  const open = status === "open" && info?.demo !== true;
+  const [convs, setConvs] = useState<Conv[] | null>(null);
+  const [filter, setFilter] = useState("");
+  const [picked, setPicked] = useState<Conv | null>(null);
+  const [target, setTarget] = useState("claude");
+  const [note, setNote] = useState("");
+  const [worktree, setWorktree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [brief, setBrief] = useState<string | null>(null);
+
+  const [reload, setReload] = useState(0);
+  const load = () => setReload((n) => n + 1);
+
+  useEffect(() => {
+    if (!open) return;
+    let stale = false;
+    runnerFetch<{ conversations: Conv[] }>(settings, "/conversations?limit=60")
+      .then((r) => {
+        if (stale) return;
+        setConvs(r.conversations);
+        setError(null);
+      })
+      .catch((e: Error) => !stale && setError(e.message));
+    return () => {
+      stale = true;
+    };
+  }, [open, settings, reload]);
+
+  if (!open) return <p className="text-sm text-muted">러너에 연결하면 이 PC의 대화가 보입니다.</p>;
+
+  const q = filter.trim().toLowerCase();
+  const shown = (convs ?? []).filter((c) => !q || `${c.title} ${c.lastPrompt} ${c.cwd}`.toLowerCase().includes(q));
+
+  async function go(dryRun: boolean) {
+    if (!picked) return;
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      const r = await runnerFetch<{ session?: { id: string; name: string }; queued?: { id: string }; plan: { resume: string | null; file: string }; brief?: string }>(settings, "/takeover", {
+        method: "POST",
+        body: JSON.stringify({ agent: picked.agent, id: picked.id, target, note: note.trim() || undefined, dryRun, worktree }),
+      });
+      if (dryRun) setBrief(r.brief ?? "");
+      else {
+        setDone(r.session ? `시작했습니다: ${r.session.name}${r.plan.resume ? " (자기 대화를 그대로 이어감)" : " (정리 문서를 읽고 시작)"}` : r.queued ? "자리가 없어 대기열에 넣었습니다" : "시작했습니다");
+        setBrief(null);
+        onStarted?.();
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-xs text-muted">이 PC에서 Claude Code·Codex가 한 대화를 골라, 기록과 기억을 그대로 넘겨 이어서 일하게 합니다. 같은 AI면 자기 대화를 다시 열고, 다른 AI면 정리 문서(요청·바꾼 파일·요약·기억·저장소 상태)를 읽고 시작합니다.</p>
+      <div className="flex gap-2">
+        <input className="input min-h-10 flex-1" placeholder="제목·요청·폴더로 찾기" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <button className="btn min-h-10 text-xs" onClick={load}>
+          새로고침
+        </button>
+      </div>
+      {convs === null && !error && <p className="text-muted">불러오는 중…</p>}
+      {convs && shown.length === 0 && <p className="text-muted">대화가 없습니다.</p>}
+      <ul className="max-h-80 space-y-1 overflow-y-auto">
+        {shown.map((c) => (
+          <li key={`${c.agent}:${c.id}`}>
+            <button
+              className={`w-full rounded border px-2 py-2 text-left ${picked?.id === c.id ? "border-accent bg-accent/10" : "border-border"}`}
+              onClick={() => {
+                setPicked(c);
+                setBrief(null);
+                setDone(null);
+                setTarget(c.agent);
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <span className="rounded border border-border px-1 text-[11px] text-muted">{AGENT[c.agent]}</span>
+                <span className="truncate font-medium">{c.title || c.firstPrompt || c.id}</span>
+                <span className="ml-auto shrink-0 text-[11px] text-muted">{fmtTime(c.updatedAt)}</span>
+              </div>
+              {c.lastPrompt && c.lastPrompt !== c.title && <div className="mt-0.5 truncate text-xs text-muted">마지막 요청: {c.lastPrompt}</div>}
+              <div className="truncate font-mono text-[11px] text-muted">{c.cwd}</div>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {picked && (
+        <div className="space-y-2 rounded border border-border p-2">
+          <div className="text-xs">
+            <b>{picked.title || picked.id}</b> 을(를) 이어받을 AI
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {TARGETS.map((t) => (
+              <button key={t.id} className={`btn min-h-9 text-xs ${target === t.id ? "border-accent text-accent" : ""}`} onClick={() => setTarget(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <input className="input min-h-10 w-full" placeholder="덧붙일 말 (예: 테스트까지 끝내)" value={note} maxLength={400} onChange={(e) => setNote(e.target.value)} />
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
+            따로 작업 공간(worktree)에서
+          </label>
+          <div className="flex gap-2">
+            <button className="btn btn-primary min-h-10 flex-1" disabled={busy} onClick={() => void go(false)}>
+              {busy ? "준비하는 중…" : "이어받아 시작"}
+            </button>
+            <button className="btn min-h-10 text-xs" disabled={busy} onClick={() => void go(true)}>
+              정리 문서 보기
+            </button>
+          </div>
+        </div>
+      )}
+      {done && <p className="text-ok">{done}</p>}
+      {error && <p className="text-danger">{error}</p>}
+      {brief !== null && <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded border border-border p-2 text-[11px]">{brief}</pre>}
+    </div>
+  );
+}
