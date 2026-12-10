@@ -69,7 +69,9 @@ async function main() {
   }
   // The runner needs the tool input (to show it and judge danger), not the tool's output.
   delete payload.tool_response;
-  delete payload.last_assistant_message;
+  // The answer itself is kept only when a turn ends (links between conversations pass it on), and capped.
+  if (payload.hook_event_name === "Stop" && typeof payload.last_assistant_message === "string") payload.last_assistant_message = payload.last_assistant_message.slice(0, 20000);
+  else delete payload.last_assistant_message;
   let body = JSON.stringify({ id: randomUUID(), ts: startedAt, payload });
   if (body.length > MAX_BODY) {
     body = JSON.stringify({ id: randomUUID(), ts: startedAt, payload: { ...payload, tool_input: { _truncated: true } } });

@@ -140,6 +140,7 @@ const perm = (tool: string, input: Record<string, unknown>): HookSignal => ({
   tool,
   toolInput: input,
   notificationType: null,
+  lastMessage: null,
 });
 
 describe("supervisor under the auto policy", () => {

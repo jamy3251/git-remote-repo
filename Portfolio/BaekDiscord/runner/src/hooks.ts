@@ -85,6 +85,8 @@ export interface HookSignal {
   tool: string | null;
   toolInput: Record<string, unknown> | null;
   notificationType: string | null;
+  /** Stop only: the answer that just ended (for links between conversations). */
+  lastMessage: string | null;
 }
 
 const str = (v: unknown, max = 200): string | null => (typeof v === "string" && v.length > 0 ? v.slice(0, max) : null);
@@ -110,6 +112,7 @@ export function parseHookBody(body: unknown): HookSignal | null {
     tool: str(p.tool_name, 100),
     toolInput: input,
     notificationType: str(p.notification_type, 60),
+    lastMessage: event === "Stop" ? str(p.last_assistant_message, 20000) : null,
   };
 }
 

@@ -141,6 +141,11 @@ export class Supervisor extends EventEmitter {
     return "ok";
   }
 
+  /** What the hooks last said about a session; null when it has none (links between conversations ask). */
+  hookKind(id: string): HookPhase["kind"] | null {
+    return this.tracks.get(id)?.hook?.kind ?? null;
+  }
+
   hookRejected(): void {
     this.hookCounts.rejected += 1;
   }

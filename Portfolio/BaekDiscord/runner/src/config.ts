@@ -6,6 +6,8 @@ import { NOTIFY_EVENTS, type NotifyConfig, type NotifyEvent } from "./notify.js"
 import { parseBriefingAt } from "./teamwork.js";
 
 export interface RunnerConfig {
+  /** Links between conversations: output pause (ms) that ends an answer of a session without hooks. Default 8000. */
+  linkQuietMs?: number;
   /** Where the runner keeps its state (work log, queue, diffs). Default: `.data` under the working directory. */
   dataDir?: string;
   host: string;
@@ -81,6 +83,7 @@ export function loadConfig(): RunnerConfig {
     token: loadToken(),
     cwdRoot,
     maxSessions: Number(process.env.RUNNER_MAX_SESSIONS ?? 12),
+    linkQuietMs: Math.max(1000, Number(process.env.RUNNER_LINK_QUIET_MS) || 8000),
     historyBytes: 256 * 1024,
     compileTimeoutMs: 20_000,
     runTimeoutMaxMs: 30_000,

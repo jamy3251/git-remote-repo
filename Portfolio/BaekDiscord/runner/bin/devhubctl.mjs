@@ -27,6 +27,10 @@
  *   devhubctl notify briefing                    최근 24시간 인계 기록으로 팀 브리핑을 지금 보내기
  *   devhubctl kakao login [--port 7341]          카카오톡 "나에게 보내기" 로그인(브라우저에서 한 번 동의).
  *                                               NOTIFY_KAKAO_REST_KEY 필요, 토큰은 runner/.data/kakao.json 에 저장
+ *   devhubctl links                              이어진 AI 대화창 연결 보기
+ *   devhubctl link <from id> <to id> [--both] [--max 6] [--note "목적"] [--send-last]
+ *                                               두 대화형 Claude·Codex 세션 잇기: from의 답이 끝나면 바로 to로 (docs/links.md)
+ *   devhubctl unlink <연결 id> | link pause <id> | link resume <id>
  *   devhubctl mcp                                MCP 서버(stdio)로 실행: Claude Desktop·Cursor·Gemini CLI 등이 작업반에 참여
  *                                               (= node runner/bin/devhub-mcp.mjs, docs/crew.md)
  *   devhubctl help | --help | -h                 이 도움말
@@ -309,6 +313,31 @@ async function main() {
     case "sessions": {
       const { sessions } = await api("GET", "/sessions");
       return flags.json ? asJson(sessions) : printSessions(sessions);
+    }
+    case "links":
+    case "link":
+    case "unlink": {
+      if (cmd === "unlink") {
+        if (!a1) throw new Error("연결 id 필요 (devhubctl links 로 확인)");
+        await api("POST", `/links/${a1}/remove`);
+      } else if (cmd === "link" && (a1 === "pause" || a1 === "resume")) {
+        if (!a2) throw new Error("연결 id 필요");
+        await api("POST", `/links/${a2}/${a1}`);
+      } else if (cmd === "link") {
+        if (!a1 || !a2) throw new Error("devhubctl link <from id> <to id> [--both] [--max 6] [--note 목적] [--send-last]");
+        await api("POST", "/links", { from: a1, to: a2, both: !!flags.both, maxTurns: flags.max ? Number(flags.max) : undefined, note: typeof flags.note === "string" ? flags.note : undefined, sendLast: !!flags["send-last"] });
+      }
+      const [{ links }, { sessions }] = await Promise.all([api("GET", "/links"), api("GET", "/sessions")]);
+      if (flags.json) return asJson(links);
+      const name = (id) => sessions.find((s) => s.id === id)?.name ?? id;
+      const state = { on: "켜짐", paused: "멈춤", ended: "끝" };
+      if (!links.length) return console.log("이어진 대화창이 없습니다");
+      for (const l of links) {
+        console.log(`${l.id}  ${name(l.from)}(${l.from}) ${l.both ? "↔" : "→"} ${name(l.to)}(${l.to})  ${state[l.status]} ${l.turns}/${l.maxTurns}${l.endReason ? `  ${l.endReason}` : ""}${l.waiting ? `  ${name(l.waiting)} 기다리는 중` : ""}`);
+        const last = l.log[l.log.length - 1];
+        if (last) console.log(`    최근(${name(last.from)}): ${String(last.text).split("\n")[0].slice(0, 160)}`);
+      }
+      return;
     }
     case "create": {
       if (!flags.preset) throw new Error("--preset 필요 (claude-print, claude, codex-exec, codex, shell, custom)");

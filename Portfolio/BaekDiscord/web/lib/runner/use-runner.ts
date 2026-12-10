@@ -18,6 +18,7 @@ import type {
   ReviewerId,
   ServerMessage,
   SessionInfo,
+  SessionLink,
   SupervisorConfig,
   SupervisorEvent,
   TunnelStatus,
@@ -55,6 +56,8 @@ export interface RunnerApi {
   events: SupervisorEvent[];
   supervisor: SupervisorConfig | null;
   tunnel: TunnelStatus | null;
+  /** Links between AI conversations; the runner sends the list again on every change. */
+  links: SessionLink[];
   chat: ChatTurn[];
   chatBusy: boolean;
   workspaces: Record<string, WorkspaceInfo>;
@@ -115,6 +118,7 @@ export function useRunner(): RunnerApi {
   const [events, setEvents] = useState<SupervisorEvent[]>([]);
   const [supervisor, setSupervisorState] = useState<SupervisorConfig | null>(null);
   const [tunnel, setTunnel] = useState<TunnelStatus | null>(null);
+  const [links, setLinks] = useState<SessionLink[]>([]);
   const [chat, setChat] = useState<ChatTurn[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [workspaces, setWorkspaces] = useState<Record<string, WorkspaceInfo>>({});
@@ -297,6 +301,9 @@ export function useRunner(): RunnerApi {
           break;
         case "tunnel":
           setTunnel(msg.status);
+          break;
+        case "links":
+          setLinks(msg.links);
           break;
         case "chat":
           setChat((prev) => (prev.some((t) => t.id === msg.turn.id) ? prev : [...prev, msg.turn]));
@@ -509,6 +516,7 @@ export function useRunner(): RunnerApi {
       events,
       supervisor,
       tunnel,
+      links,
       chat,
       chatBusy,
       workspaces,
@@ -546,6 +554,6 @@ export function useRunner(): RunnerApi {
       productInsight,
       subscribe,
     }),
-    [settings, updateSettings, status, nextRetryAt, rttMs, info, presets, sessions, events, supervisor, tunnel, chat, chatBusy, workspaces, lastError, connect, disconnect, send, create, overlap, resolveOverlap, subscribe, listFolder, refine, worklog, summarizeWork, crossReview, searchPlaybook, savePlaybook, draftPlaybook, products, loadProducts, updateProduct, pingProduct, productInsight],
+    [settings, updateSettings, status, nextRetryAt, rttMs, info, presets, sessions, events, supervisor, tunnel, links, chat, chatBusy, workspaces, lastError, connect, disconnect, send, create, overlap, resolveOverlap, subscribe, listFolder, refine, worklog, summarizeWork, crossReview, searchPlaybook, savePlaybook, draftPlaybook, products, loadProducts, updateProduct, pingProduct, productInsight],
   );
 }

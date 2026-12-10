@@ -289,6 +289,41 @@ export interface ChatTurn {
   ts: number;
 }
 
+/** One answer passed along a link. */
+export interface LinkMessage {
+  id: string;
+  ts: number;
+  from: string;
+  to: string;
+  /** The answer, shortened for display. */
+  text: string;
+  /** Where the answer was read: the Stop hook, the CLI's own file, or the terminal screen. */
+  via: "hook" | "file" | "screen";
+  /** held: waits until the receiver can take a message. dropped: a newer answer replaced it, or the link stopped. */
+  state: "held" | "sent" | "dropped";
+}
+
+/** Two AI conversations joined: an answer of one becomes the next message of the other. */
+export interface SessionLink {
+  id: string;
+  from: string;
+  to: string;
+  /** Answers of `to` go back to `from` as well. */
+  both: boolean;
+  /** How many answers the link passes before it stops by itself. */
+  maxTurns: number;
+  turns: number;
+  status: "on" | "paused" | "ended";
+  endReason: string | null;
+  /** What the person joined them for; shown to both AIs. */
+  note: string;
+  createdAt: number;
+  lastAt: number | null;
+  /** Session an answer waits for (busy, or asking for a permission), or null. */
+  waiting: string | null;
+  log: LinkMessage[];
+}
+
 export type ClientMessage =
   | { type: "hello"; token: string }
   /** Liveness probe; the runner echoes `t` back in a pong (RTT = now - t). */
@@ -344,6 +379,7 @@ export type ServerMessage =
   | { type: "chat_history"; turns: ChatTurn[]; busy: boolean }
   | { type: "chat_status"; busy: boolean }
   | { type: "tunnel"; status: TunnelStatus }
+  | { type: "links"; links: SessionLink[] }
   | { type: "workspace"; info: WorkspaceInfo }
   | { type: "fs"; listing: FsListing; reqId?: string }
   | { type: "refine"; result: RefinedPrompt; reqId?: string }

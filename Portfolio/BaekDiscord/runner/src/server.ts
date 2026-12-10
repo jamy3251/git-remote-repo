@@ -39,8 +39,9 @@ import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWor
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
 import { buildCatchup } from "./catchup.js";
-import { McpKey, McpServer } from "./mcp.js";
+import { McpKey, McpServer, linksText } from "./mcp.js";
 import { CrewManager } from "./crewmanager.js";
+import { LinkManager, answerFromFiles, type LinkRequest } from "./links.js";
 import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
 import { WRITE_ROLES, buildRoster } from "./crew.js";
 import { LOCAL_CANDIDATES, probeLocal, runLocal } from "./localmodel.js";
@@ -241,6 +242,17 @@ export function createRunnerServer(cfg: RunnerConfig) {
   });
   const chat = new ControlChat(brain, sessions, supervisor, {
     cwdRoot: cfg.cwdRoot,
+    links: {
+      status: () => linksText(links.list(), sessions.list()) || "이어진 대화창이 없습니다",
+      link: (req) => {
+        const l = links.create(req);
+        return `이었습니다(${l.id}): ${sessions.get(l.from)?.name ?? l.from} ${l.both ? "↔" : "→"} ${sessions.get(l.to)?.name ?? l.to}, 최대 ${l.maxTurns}번`;
+      },
+      unlink: (id) => {
+        links.remove(id);
+        return "연결을 끊었습니다";
+      },
+    },
     crew: {
       status: () => {
         const roots = crew.knownRoots();
@@ -811,6 +823,22 @@ export function createRunnerServer(cfg: RunnerConfig) {
   });
   sessions.on("updated", (session) => broadcast({ type: "updated", session }));
   sessions.on("removed", (id: string) => broadcast({ type: "removed", id }));
+  // Links between AI conversations: an answer of one is typed into the other the moment it ends.
+  const links = new LinkManager({
+    get: (id) => sessions.get(id),
+    write: (id, data) => sessions.write(id, data),
+    tail: (id, n) => sessions.tail(id, n),
+    phase: (id) => supervisor.hookKind(id),
+    answer: (s) => answerFromFiles(s),
+    log: (sid, message) => supervisor.log("action", sid, "system", message),
+    quietMs: cfg.linkQuietMs,
+  });
+  sessions.on("output", (id: string, data: string) => links.onOutput(id, data));
+  sessions.on("input", (id: string, data: string) => links.onInput(id, data));
+  sessions.on("exit", (id: string) => links.onExit(id));
+  sessions.on("removed", (id: string) => links.onRemoved(id));
+  sessions.on("updated", () => links.poke());
+  links.on("change", (list) => broadcast({ type: "links", links: list }));
   supervisor.on("event", (event: SupervisorEvent) => broadcast({ type: "event", event }));
   supervisor.on("config", () => broadcast({ type: "supervisor", config: supervisor.config() }));
   decisions.onWrite = () => broadcast({ type: "supervisor", config: supervisor.config() });
@@ -1011,6 +1039,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
       const signal = parseHookBody(body);
       if (!signal) return reject("bad_request", "not a hook call: expected { id, ts, payload.hook_event_name }");
       if (supervisor.hookSignal(sid, signal) === "duplicate") return reject("hook_duplicate", "hook call already handled");
+      // The end of an answer goes along the session's links at once; any other signal may free a receiver.
+      if (signal.event === "Stop") void links.turnEnd(sid, signal.lastMessage);
+      else links.poke();
       // A starting conversation gets the project's handoff records and where to leave its own.
       if (signal.event === "SessionStart") {
         try {
@@ -1077,6 +1108,18 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (route === "/languages" && req.method === "GET") return json(200, { languages: languageInfos() });
       if (route === "/presets" && req.method === "GET") return json(200, { presets: presetInfos() });
       if (route === "/sessions" && req.method === "GET") return json(200, { sessions: sessions.list() });
+      if (route === "/links" && req.method === "GET") return json(200, { links: links.list() });
+      if (route === "/links" && req.method === "POST") {
+        const body = (await readJson(req, 8000)) as Partial<LinkRequest>;
+        if (!isSafeId(body.from) || !isSafeId(body.to)) return fail("bad_request", "from and to (session ids) required");
+        const link = links.create({ from: body.from, to: body.to, both: body.both === true, maxTurns: typeof body.maxTurns === "number" ? body.maxTurns : undefined, note: clampString(body.note, 300), sendLast: body.sendLast === true });
+        return json(200, { link, links: links.list() });
+      }
+      const linkRoute = route.match(/^\/links\/([A-Za-z0-9_-]{1,40})\/(pause|resume|remove)$/);
+      if (linkRoute && req.method === "POST") {
+        links[linkRoute[2] as "pause" | "resume" | "remove"](linkRoute[1]);
+        return json(200, { links: links.list() });
+      }
       if (route === "/events" && req.method === "GET") return json(200, { events: supervisor.recentEvents(Number(url.searchParams.get("limit")) || 200) });
       if (route === "/supervisor" && req.method === "GET") return json(200, { config: supervisor.config() });
       if (route === "/tunnel" && req.method === "GET") return json(200, { status: tunnel.status() });
@@ -1395,6 +1438,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     send(state, { type: "sessions", sessions: sessions.list() });
     send(state, { type: "supervisor", config: supervisor.config() });
     send(state, { type: "tunnel", status: tunnel.status() });
+    send(state, { type: "links", links: links.list() });
     send(state, { type: "events", events: supervisor.recentEvents(100) });
   };
 
@@ -1706,6 +1750,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         for (const t of limitTimers.values()) clearTimeout(t);
         for (const t of budgetTimers.values()) clearInterval(t);
         supervisor.stop();
+        links.close();
         tunnel.stop();
         sessions.killAll();
         for (const c of clients) c.ws.close();

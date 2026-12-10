@@ -9,6 +9,7 @@ import { NotifyBar } from "@/components/control/notify-bar";
 import { MessengerBar } from "@/components/control/messenger-bar";
 import { HandoffView } from "@/components/control/handoff-view";
 import { QueueBar } from "@/components/control/queue-bar";
+import { LinksBar } from "@/components/control/links-bar";
 import { PmView } from "@/components/control/pm-view";
 import { CatchupBar } from "@/components/control/catchup-bar";
 import { CrewView } from "@/components/control/crew-view";
@@ -122,6 +123,7 @@ export function ControlView() {
           <CatchupBar runner={runner} />
           <QueueBar runner={runner} />
           <SessionsSection runner={runner} />
+          <LinksBar runner={runner} onOpenTerminal={setTermId} />
           <CrewView runner={runner} />
         </div>
       )}

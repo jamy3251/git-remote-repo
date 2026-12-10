@@ -32,6 +32,14 @@ export interface ChatOptions {
   pm?: ChatPm;
   /** The crew boards: goals split into tasks routed to the AI best placed (and cheapest) for each. */
   crew?: ChatCrew;
+  /** Links between AI conversations. Each returns a short text for the model. */
+  links?: ChatLinks;
+}
+
+export interface ChatLinks {
+  status: () => string;
+  link: (req: { from: string; to: string; both: boolean; maxTurns?: number; note?: string; sendLast: boolean }) => string;
+  unlink: (id: string) => string;
 }
 
 /** What the control chat can do with the crew boards. Each returns a short text for the model. */
@@ -89,6 +97,9 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - crew_start {"root":"...","task":"<작업 id>"} — 차례가 온 작업 하나 시작. 사용자가 시작하라고 했을 때만.
 - crew_start_ready {"root":"..."} — 차례가 온 작업 모두 시작. 사용자가 시작하라고 했을 때만.
 - pm_review {"root":"..."} — PM에게 지금 계획을 다시 보게 함.
+- link_status {} — 이어져 있는 AI 대화창 연결(id, 방향, 주고받은 횟수, 최근 답).
+- link_sessions {"from":"<세션 id>","to":"<세션 id>","both":true,"maxTurns":6,"note":"목적 한 줄","sendLast":false} — 두 대화형 Claude·Codex 세션을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지가 됨. both면 왕복. sendLast면 from의 마지막 답부터 바로 보냄. "이어줘", "서로 얘기하게 해", "저쪽 의견 받아와"에. 세션 id는 list_sessions로 확인.
+- unlink_sessions {"id":"<연결 id>"} — 연결 끊기.
 - cross_review {"id":"<작업 내역 id>","reviewer":"auto|codex|claude","mode":"review|challenge"} — 끝난 작업을 다른 AI가 읽기 전용으로 검토. auto는 작업한 AI와 다른 쪽. "검증해줘", "다른 AI로 확인"에 쓰세요. 결과는 몇 분 뒤 작업 내역에 붙습니다.
 
 create_session의 prompt 쓰는 법 (사용자의 짧은 지시를 그대로 넘기지 말고 지시서로 바꾸세요):
@@ -298,6 +309,17 @@ export class ControlChat {
       }
       case "pm_status":
         return this.opts.pm ? this.opts.pm.status() : "PM을 쓸 수 없습니다";
+      case "link_status":
+        return this.opts.links ? this.opts.links.status() : "연결을 쓸 수 없습니다";
+      case "link_sessions": {
+        if (!this.opts.links) return "연결을 쓸 수 없습니다";
+        const from = typeof args.from === "string" ? args.from : "";
+        const to = typeof args.to === "string" ? args.to : "";
+        if (!from || !to) return "from과 to(세션 id)가 필요합니다";
+        return this.opts.links.link({ from, to, both: args.both === true, maxTurns: typeof args.maxTurns === "number" ? args.maxTurns : undefined, note: typeof args.note === "string" ? args.note : undefined, sendLast: args.sendLast === true });
+      }
+      case "unlink_sessions":
+        return this.opts.links ? this.opts.links.unlink(id) : "연결을 쓸 수 없습니다";
       case "crew_status":
         return this.opts.crew ? this.opts.crew.status() : "작업반을 쓸 수 없습니다";
       case "crew_plan":
