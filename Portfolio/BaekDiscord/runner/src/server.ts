@@ -32,6 +32,7 @@ import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } 
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
 import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
+import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
@@ -383,6 +384,20 @@ export function createRunnerServer(cfg: RunnerConfig) {
     localModel = await probeLocal(want ? [want] : LOCAL_CANDIDATES, process.env.CREW_LOCAL_MODEL?.trim() || null).catch(() => null);
   };
   void probeLocalModel();
+  // The debate room: CLI agents, local models and web AIs argue a question out (debate.ts).
+  const debates = new DebateRoom(
+    {
+      claude: (prompt, cwd, model) => claudeOnce(prompt, cwd, model),
+      codex: (prompt, cwd, model) => codexOnce(prompt, cwd, model),
+      local: localOnce(() => localModel),
+      webWaitMs: Number(process.env.DEBATE_WEB_WAIT_MS) > 0 ? Number(process.env.DEBATE_WEB_WAIT_MS) : undefined,
+      onChange: (d) => {
+        if (d.state === "waiting-web") supervisor.log("info", null, "system", `토론 ${d.id}: ${d.round}라운드 웹 AI 답을 기다립니다 (devhub_debate_read / 화면에서 붙여넣기)`);
+        if (d.state === "done") supervisor.log("action", null, "system", `토론 ${d.id} 끝: ${d.topic.split("\n")[0].slice(0, 60)}`);
+      },
+    },
+    dataDir,
+  );
   const roster = () => buildRoster({ claude: binaryAvailable("claude"), codex: binaryAvailable("codex"), local: localModel });
   const crew = new CrewManager({
     brain,
@@ -1368,6 +1383,75 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if ("queued" in r) return json(202, { queued: r.queued });
         broadcast({ type: "created", session: r.session });
         return json(201, { session: r.session });
+      }
+      if (route === "/debates" && req.method === "GET") return json(200, { debates: debates.list(), local: localModel });
+      if (route === "/debates" && req.method === "POST") {
+        const body = (await readJson(req, 32_000)) as { topic?: unknown; cwd?: string; participants?: unknown; rounds?: unknown; moderator?: unknown };
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "debate rate limit");
+        try {
+          const d = debates.start({ topic: body.topic, cwd: sessions.resolveCwd(body.cwd), participants: body.participants, rounds: body.rounds, moderator: body.moderator });
+          supervisor.log("action", null, "human", `토론 시작 ${d.id}: ${d.participants.map((p) => p.label).join(" · ")} — ${d.topic.split("\n")[0].slice(0, 60)}`);
+          return json(201, { debate: d });
+        } catch (e) {
+          if (e instanceof RunnerError) throw e;
+          return fail("bad_request", (e as Error).message);
+        }
+      }
+      const debRoute = route.match(/^\/debates\/([A-Za-z0-9_-]{1,40})(?:\/(stop|post|prompt|apply))?$/);
+      if (debRoute) {
+        const [, id, action] = debRoute;
+        try {
+          if (!action && req.method === "GET") {
+            const d = debates.get(id);
+            return d ? json(200, { debate: d }) : fail("not_found", "그 토론이 없습니다");
+          }
+          if (action === "prompt" && req.method === "GET") return json(200, debates.prompt(id, url.searchParams.get("as")));
+          if (action === "stop" && req.method === "POST") return json(200, { debate: debates.stop(id) });
+          if (action === "post" && req.method === "POST") {
+            const body = (await readJson(req, 64_000)) as { text?: unknown; as?: string | null; round?: unknown };
+            const round = typeof body.round === "number" && Number.isInteger(body.round) ? body.round : null;
+            return json(200, { debate: debates.post(id, typeof body.as === "string" ? body.as : null, body.text, round) });
+          }
+          if (action === "apply" && req.method === "POST") {
+            // hand the conclusion to a writing session
+            const d = debates.get(id);
+            if (!d?.verdict) return fail("bad_request", "정리가 끝난 토론만 적용할 수 있습니다");
+            const body = (await readJson(req, 4000)) as { preset?: string; worktree?: boolean };
+            const preset = body.preset === "codex" || body.preset === "codex-write" || body.preset === "claude-print" || body.preset === "claude" ? body.preset : "claude";
+            const msg = `토론(${d.participants.map((p) => p.label).join(", ")})의 결론을 적용합니다. 주제: ${d.topic.split("\n")[0].slice(0, 200)}`;
+            const full = `${msg}\n\n## 토론 정리\n${d.verdict}\n\n'바로 할 일'을 하고, 끝나면 무엇을 바꿨는지와 확인한 것을 짧게 보고하세요.`;
+            const interactive = preset === "claude" || preset === "codex";
+            if (interactive) {
+              const dir = path.join(d.cwd, ".devhub", "takeover");
+              fs.mkdirSync(dir, { recursive: true });
+              if (!fs.existsSync(path.join(dir, ".gitignore"))) fs.writeFileSync(path.join(dir, ".gitignore"), "*\n");
+              fs.writeFileSync(path.join(dir, `debate-${d.id}.md`), full);
+            }
+            const r = startSession(
+              {
+                preset,
+                cwd: d.cwd,
+                name: `토론 적용 · ${d.topic.split("\n")[0].slice(0, 30)}`,
+                goal: d.topic.split("\n")[0].slice(0, 200),
+                ...(interactive ? { initialMessage: `${msg}. 먼저 .devhub/takeover/debate-${d.id}.md 를 끝까지 읽고 거기 적힌 바로 할 일을 하세요.` } : { prompt: full }),
+                tags: ["debate", `debate:${d.id}`],
+                worktree: body.worktree === true,
+              },
+              "human",
+              `토론 적용 ${d.id}`,
+            );
+            if ("overlaps" in r) {
+              const { status, ...info } = errorInfo("folder_busy", overlapMessage(r.overlaps));
+              return json(status, { ...info, overlaps: r.overlaps });
+            }
+            if ("queued" in r) return json(202, { queued: r.queued });
+            broadcast({ type: "created", session: r.session });
+            return json(201, { session: r.session });
+          }
+        } catch (e) {
+          if (e instanceof RunnerError) throw e;
+          return fail("bad_request", (e as Error).message);
+        }
       }
       if (route === "/conversations" && req.method === "GET") {
         const cwd = url.searchParams.get("cwd");

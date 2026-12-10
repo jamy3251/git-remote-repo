@@ -55,7 +55,21 @@ export const MCP_TOOLS = [
   { name: "devhub_links", description: "이어져 있는 AI 대화창 연결 보기: 누구와 누구, 방향, 주고받은 횟수, 최근 오간 답.", inputSchema: { type: "object", properties: {} } },
   { name: "devhub_link", description: "두 AI 대화창(대화형 Claude·Codex 세션)을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지로 들어갑니다. both가 true면 to의 답도 from으로 돌아갑니다. 다른 대화창의 의견·검토가 필요할 때만, 세션 id는 devhub_sessions로 확인.", inputSchema: { type: "object", properties: { from: str, to: str, both: { type: "boolean" }, maxTurns: { type: "number", description: "넘기는 답의 수 상한(기본 6, 최대 30)" }, note: { ...str, description: "잇는 목적 한 줄(두 AI에게 보임)" }, sendLast: { type: "boolean", description: "from의 마지막 답부터 바로 보내기" } }, required: ["from", "to"] } },
   { name: "devhub_unlink", description: "대화창 연결 끊기(연결 id는 devhub_links로 확인).", inputSchema: { type: "object", properties: { id: str }, required: ["id"] } },
+  { name: "devhub_debates", description: "토론방 목록: 여러 AI(Claude·Codex·로컬 모델·웹 AI)가 함께 토론하는 주제, 라운드, 상태. 웹 AI 자리가 답을 기다리면 표시됩니다.", inputSchema: { type: "object", properties: {} } },
+  { name: "devhub_debate_read", description: "토론 하나 읽기: 지금까지의 답 전부와, 내가(웹 AI) 이번 라운드에 답할 차례면 답해야 할 내용(프롬프트).", inputSchema: { type: "object", properties: { id: str, as: { ...str, description: "내 자리 이름(생략하면 비어 있는 웹 AI 자리)" } }, required: ["id"] } },
+  { name: "devhub_debate_post", description: "토론에서 내(웹 AI) 이번 라운드 답 올리기. devhub_debate_read로 받은 할 일에 맞춰 쓰고, 거기 적힌 round 번호를 함께 보냅니다.", inputSchema: { type: "object", properties: { id: str, text: str, as: str, round: { type: "number", description: "devhub_debate_read가 알려 준 라운드 번호" } }, required: ["id", "text"] } },
+  { name: "devhub_debate_start", description: "새 토론 열기. participants 예: [{kind:'claude'},{kind:'codex'},{kind:'local'},{kind:'web'}]. 사람이 원할 때만.", inputSchema: { type: "object", properties: { topic: str, cwd: str, rounds: { type: "number" }, participants: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: ["claude", "codex", "local", "web"] }, model: str, label: str }, required: ["kind"] } } }, required: ["topic", "cwd", "participants"] } },
 ];
+
+const STATE: Record<string, string> = { running: "진행 중", "waiting-web": "웹 AI 답 기다림", done: "끝", stopped: "멈춤", error: "오류" };
+
+export function debateText(d: any): string {
+  const name = (id: string) => d.participants.find((p: any) => p.id === id)?.label ?? id;
+  const lines = [`# 토론 ${d.id} — ${STATE[d.state] ?? d.state} · ${d.round}/${d.rounds}라운드`, `주제: ${d.topic}`, `폴더: ${d.cwd}`, `참여: ${d.participants.map((p: any) => `${p.label}(${p.kind})`).join(", ")}`];
+  for (const t of d.turns) lines.push("", `## ${t.round}라운드 · ${name(t.who)}${t.error ? " (실패)" : ""}`, t.text);
+  if (d.verdict) lines.push("", "## 정리", d.verdict);
+  return lines.join("\n");
+}
 
 /** One line per link, for an AI or a terminal. */
 export function linksText(links: any[], sessions: any[]): string {
@@ -122,6 +136,25 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
     case "devhub_link": {
       const r = await api("POST", "/links", { from: a.from, to: a.to, both: a.both === true, maxTurns: a.maxTurns, note: a.note, sendLast: a.sendLast === true });
       return `이었습니다(${r.link.id}): ${r.link.from} ${r.link.both ? "↔" : "→"} ${r.link.to}, 최대 ${r.link.maxTurns}번. 답이 끝날 때마다 바로 넘어갑니다.`;
+    }
+    case "devhub_debates": {
+      const r = await api("GET", "/debates");
+      return r.debates.map((d: any) => `- ${d.id} [${STATE[d.state] ?? d.state} ${d.round}/${d.rounds}] ${String(d.topic).split("\n")[0].slice(0, 80)} · ${d.participants.map((p: any) => p.label).join(", ")}`).join("\n") || "토론이 없습니다";
+    }
+    case "devhub_debate_read": {
+      const r = await api("GET", `/debates/${enc(a.id)}/prompt${a.as ? `?as=${enc(a.as)}` : ""}`);
+      const text = debateText(r.debate);
+      return r.prompt
+        ? `${text}\n\n---\n# 당신(${r.for.label})이 지금 답할 차례입니다 (round ${r.debate.round}). 아래 할 일에 맞춰 devhub_debate_post로 round: ${r.debate.round}와 함께 올리세요.\n\n${r.prompt}`
+        : `${text}\n\n(지금 웹 AI가 답할 차례가 없습니다)`;
+    }
+    case "devhub_debate_post": {
+      const r = await api("POST", `/debates/${enc(a.id)}/post`, { text: a.text, as: a.as ?? null, round: typeof a.round === "number" ? a.round : null });
+      return `올렸습니다 (${r.debate.round}라운드). 다른 참여자 답이 모이면 다음 라운드로 넘어갑니다.`;
+    }
+    case "devhub_debate_start": {
+      const r = await api("POST", "/debates", { topic: a.topic, cwd: a.cwd, rounds: a.rounds, participants: a.participants });
+      return `토론을 열었습니다 (${r.debate.id}). devhub_debate_read로 진행을 보세요.`;
     }
     case "devhub_unlink":
       await api("POST", `/links/${enc(a.id)}/remove`);

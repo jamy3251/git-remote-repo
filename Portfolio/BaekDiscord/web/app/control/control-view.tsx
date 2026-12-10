@@ -11,6 +11,7 @@ import { HandoffView } from "@/components/control/handoff-view";
 import { QueueBar } from "@/components/control/queue-bar";
 import { LinksBar } from "@/components/control/links-bar";
 import { TakeoverView } from "@/components/control/takeover-view";
+import { DebateView } from "@/components/control/debate-view";
 import { PmView } from "@/components/control/pm-view";
 import { CatchupBar } from "@/components/control/catchup-bar";
 import { CrewView } from "@/components/control/crew-view";
@@ -126,6 +127,7 @@ export function ControlView() {
           <QueueBar runner={runner} />
           <SessionsSection runner={runner} />
           <LinksBar runner={runner} onOpenTerminal={setTermId} />
+          <DebateView runner={runner} />
           <CrewView runner={runner} />
         </div>
       )}
