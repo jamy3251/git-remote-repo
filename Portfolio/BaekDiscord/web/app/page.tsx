@@ -65,17 +65,19 @@ const steps = [
   { n: "3", title: "자리를 떠도 소식이 옵니다", body: "답이 필요하면 메신저로 알림이 오고, 폰에서 열어 답합니다. 끝나면 무엇이 바뀌었는지 함께 옵니다." },
 ];
 
-const safety = [
-  "러너는 내 PC의 127.0.0.1에서만 받습니다. 원격은 내가 연 터널로만 들어오고, 쓰지 않으면 자동으로 닫힙니다.",
-  "접속에는 토큰이 필요하고, 틀린 시도가 반복되면 잠깁니다.",
-  "API 키처럼 생긴 문자열은 알림과 판단 엔진으로 나가기 전에 가립니다.",
-  "메신저로 가는 내용은 세션 이름, 상태, 바뀐 파일 수, 짧은 요약입니다. 코드 본문은 보내지 않습니다.",
+const security = [
+  { title: "밖에서 닿을 수 없는 기본값", body: "러너는 내 PC의 127.0.0.1에서만 받습니다. 원격은 내가 직접 연 터널로만 들어오고, 쓰지 않으면 자동으로 닫힙니다. 터널 쪽은 대시보드와 러너 API만 열립니다." },
+  { title: "토큰 인증과 잠금", body: "모든 요청에 토큰이 필요하고, 비교는 시간 차로 새지 않게 합니다. 틀린 시도가 반복되면 그 주소를 잠급니다. 메신저 연동 키와 관리 토큰은 따로라서 한쪽이 새도 다른 쪽 권한은 없습니다." },
+  { title: "서명된 연동", body: "메신저·인사 시스템과 주고받는 이벤트는 HMAC-SHA256 서명과 시각으로 확인합니다. 웹 AI 연결 주소의 키는 언제든 새로 만들거나 폐기할 수 있습니다." },
+  { title: "비밀 값은 나가기 전에 가림", body: "API 키처럼 생긴 문자열은 알림, 판단 엔진, 이어받기 문서로 나가기 전에 가립니다. 메신저로 가는 것은 세션 이름, 상태, 바뀐 파일 수, 짧은 요약뿐이고 코드 본문은 보내지 않습니다." },
+  { title: "AI가 할 수 있는 범위를 제한", body: "세션은 지정한 작업 폴더 아래에서만 열립니다. 위험한 명령의 권한 요청은 사람이 허락해야 넘어가고, 허락한 명령만 따로 목록으로 둡니다. 작업 공간(worktree)으로 띄우면 원래 폴더는 적용 전까지 그대로입니다." },
+  { title: "기록은 내 PC에", body: "대화 내용, 판단 기록, 이어받기 문서는 내 PC에만 남고 git에 올라가지 않습니다. 팀과 공유하는 것은 내가 커밋하는 인계 기록뿐입니다." },
 ];
 
 const limits = [
-  "팀 계정이나 권한 관리는 없습니다. 팀원은 각자 자기 PC의 러너를 쓰고, 인계 기록만 git으로 공유합니다. 지금 누가 무엇을 하는 중인지는 보이지 않습니다.",
-  "Windows에서 만들고 시험했습니다. macOS와 Linux는 아직 확인하지 못했습니다.",
-  "카카오톡은 '나에게 보내기'라서 내 채팅방에 쌓입니다. 소리 알림이 꼭 필요하면 텔레그램을 같이 켜 두기를 권합니다.",
+  "팀 계정·역할별 권한은 아직 없습니다. 팀원은 각자 자기 PC의 러너를 쓰고, 인계 기록만 git으로 공유합니다.",
+  "보안 시험은 Windows에서 했습니다. macOS와 Linux는 아직 확인하지 못했습니다.",
+  "토큰을 가진 사람은 이 PC에서 AI에게 일을 시킬 수 있습니다. 새었다고 생각되면 runner/.runner-token을 지우고 러너를 다시 켜면 이전 토큰은 바로 막힙니다.",
 ];
 
 const tools = [
@@ -266,15 +268,19 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ s
       <section className="border-t border-border py-12">
         <div className="grid gap-8 sm:grid-cols-2">
           <div>
-            <h2 className="text-xl font-semibold">내 PC 밖으로 나가는 것</h2>
-            <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-6 text-muted">
-              {safety.map((s) => (
-                <li key={s}>{s}</li>
+            <h2 className="text-xl font-semibold">보안</h2>
+            <p className="mt-2 text-sm leading-6 text-muted">코드와 계정이 있는 내 PC를 AI에게 맡기는 도구라서, 기본값을 닫아 두고 필요한 것만 엽니다.</p>
+            <ul className="mt-4 space-y-4">
+              {security.map((s) => (
+                <li key={s.title}>
+                  <h3 className="text-sm font-medium">{s.title}</h3>
+                  <p className="mt-1 text-sm leading-6 text-muted">{s.body}</p>
+                </li>
               ))}
             </ul>
           </div>
           <div>
-            <h2 className="text-xl font-semibold">아직 안 되는 것</h2>
+            <h2 className="text-xl font-semibold">보안 범위와 한계</h2>
             <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-6 text-muted">
               {limits.map((s) => (
                 <li key={s}>{s}</li>

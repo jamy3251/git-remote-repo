@@ -592,3 +592,16 @@ export function planTakeover(conv: ConvSummary, target: TakeoverTarget, opts: Ho
     ? { conv, file, preset: target, resume: null, initialMessage: message, prompt: null, cwd: folder }
     : { conv, file, preset: target, resume: null, initialMessage: null, prompt: `${message}\n\n${brief}`, cwd: folder };
 }
+
+/**
+ * A conversation's history for reading (the "내역" view): every turn, secrets masked, long texts cut,
+ * at most `max` turns (the newest kept).
+ */
+export function conversationTurns(conv: Pick<ConvSummary, "agent" | "file">, max = 600): ConvTurn[] {
+  const turns = readConversation(conv);
+  return turns.slice(-max).map((t) => ({
+    ...t,
+    text: redactSecrets(t.role === "tool" ? t.text : clip(t.text, t.role === "summary" ? 20_000 : 8_000)),
+    ...(t.cmd ? { cmd: redactSecrets(clip(t.cmd, 500)) } : {}),
+  }));
+}

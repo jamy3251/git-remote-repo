@@ -88,5 +88,11 @@ describe("takeover routes", () => {
     const out = await fetch(`${base}/takeover`, { method: "POST", headers: auth, body: JSON.stringify({ agent: "claude", id: OUT, dryRun: true }) });
     expect(out.status).toBeGreaterThanOrEqual(400);
     expect((await fetch(`${base}/takeover`, { method: "POST", headers: auth, body: JSON.stringify({ agent: "gpt", id: IN }) })).status).toBe(400);
+    const hist = (await (await fetch(`${base}/conversations/claude/${IN}`, { headers: auth })).json()) as { turns: { role: string; text: string }[] };
+    expect(hist.turns).toEqual([
+      { role: "user", text: "쿠폰 넣어줘" },
+      { role: "assistant", text: "하는 중" },
+    ]);
+    expect((await fetch(`${base}/conversations/claude/${OUT}`, { headers: auth })).status).toBeGreaterThanOrEqual(400);
   });
 });

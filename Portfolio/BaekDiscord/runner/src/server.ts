@@ -31,7 +31,7 @@ import { RunnerError, errorInfo, toErrorInfo, type ErrorCode } from "./errors.js
 import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } from "./tunnelidle.js";
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
-import { findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
+import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
@@ -1382,6 +1382,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
           }
         });
         return json(200, { conversations: allowed });
+      }
+      const convRoute = route.match(/^\/conversations\/(claude|codex)\/([A-Za-z0-9-]{8,64})$/);
+      if (convRoute && req.method === "GET") {
+        const conv = findConversation(convRoute[1] as "claude" | "codex", convRoute[2]);
+        if (!conv) return fail("not_found", "그 대화를 찾지 못했습니다");
+        sessions.resolveCwd(conv.cwd); // only folders this runner may open
+        return json(200, { conversation: conv, turns: conversationTurns(conv) });
       }
       if (route === "/takeover" && req.method === "POST") {
         const body = (await readJson(req, 16_000)) as { agent?: string; id?: string; target?: string; folder?: string; native?: boolean; note?: string; dryRun?: boolean; worktree?: boolean };

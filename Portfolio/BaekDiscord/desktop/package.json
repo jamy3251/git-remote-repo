@@ -1,0 +1,24 @@
+{
+  "name": "devhub-desktop",
+  "productName": "DevHub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DevHub PC 앱: 러너와 대시보드를 한 창에",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable --publish never"
+  },
+  "build": {
+    "appId": "dev.devhub.desktop",
+    "productName": "DevHub",
+    "files": ["main.cjs", "preload.cjs", "icon.png"],
+    "win": { "icon": "icon.png", "target": "portable" },
+    "portable": { "artifactName": "DevHub.exe" },
+    "directories": { "output": "dist" }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

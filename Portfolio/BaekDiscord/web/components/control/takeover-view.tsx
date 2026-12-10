@@ -5,6 +5,13 @@ import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { fmtTime } from "./labels";
 
+interface Turn {
+  role: "user" | "assistant" | "tool" | "summary";
+  text: string;
+  file?: string;
+  cmd?: string;
+}
+
 interface Conv {
   agent: "claude" | "codex";
   id: string;
@@ -41,6 +48,7 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [brief, setBrief] = useState<string | null>(null);
+  const [history, setHistory] = useState<Turn[] | null>(null);
 
   const [reload, setReload] = useState(0);
   const load = () => setReload((n) => n + 1);
@@ -65,6 +73,21 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
   const q = filter.trim().toLowerCase();
   const shown = (convs ?? []).filter((c) => !q || `${c.title} ${c.lastPrompt} ${c.cwd}`.toLowerCase().includes(q));
 
+  async function showHistory() {
+    if (!picked) return;
+    setBusy(true);
+    setError(null);
+    setBrief(null);
+    try {
+      const r = await runnerFetch<{ turns: Turn[] }>(settings, `/conversations/${picked.agent}/${picked.id}`);
+      setHistory(r.turns);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function go(dryRun: boolean) {
     if (!picked) return;
     setBusy(true);
@@ -75,7 +98,10 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
         method: "POST",
         body: JSON.stringify({ agent: picked.agent, id: picked.id, target, note: note.trim() || undefined, dryRun, worktree }),
       });
-      if (dryRun) setBrief(r.brief ?? "");
+      if (dryRun) {
+        setHistory(null);
+        setBrief(r.brief ?? "");
+      }
       else {
         setDone(r.session ? `시작했습니다: ${r.session.name}${r.plan.resume ? " (자기 대화를 그대로 이어감)" : " (정리 문서를 읽고 시작)"}` : r.queued ? "자리가 없어 대기열에 넣었습니다" : "시작했습니다");
         setBrief(null);
@@ -107,6 +133,7 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
               onClick={() => {
                 setPicked(c);
                 setBrief(null);
+                setHistory(null);
                 setDone(null);
                 setTarget(c.agent);
               }}
@@ -143,6 +170,9 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
             <button className="btn btn-primary min-h-10 flex-1" disabled={busy} onClick={() => void go(false)}>
               {busy ? "준비하는 중…" : "이어받아 시작"}
             </button>
+            <button className="btn min-h-10 text-xs" disabled={busy} onClick={() => void showHistory()}>
+              내역 보기
+            </button>
             <button className="btn min-h-10 text-xs" disabled={busy} onClick={() => void go(true)}>
               정리 문서 보기
             </button>
@@ -151,7 +181,48 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
       )}
       {done && <p className="text-ok">{done}</p>}
       {error && <p className="text-danger">{error}</p>}
+      {history !== null && picked && <HistoryList turns={history} agent={AGENT[picked.agent]} onClose={() => setHistory(null)} />}
       {brief !== null && <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded border border-border p-2 text-[11px]">{brief}</pre>}
+    </div>
+  );
+}
+
+/** A conversation as it went: requests, answers, and what the tools touched (folded into one line each). */
+function HistoryList({ turns, agent, onClose }: { turns: Turn[]; agent: string; onClose: () => void }) {
+  const [tools, setTools] = useState(true);
+  const shown = tools ? turns : turns.filter((t) => t.role !== "tool");
+  const counts = { user: turns.filter((t) => t.role === "user").length, files: new Set(turns.filter((t) => t.file).map((t) => t.file)).size, cmds: turns.filter((t) => t.cmd).length };
+  return (
+    <div className="space-y-2 rounded border border-border p-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <b>내역</b>
+        <span className="text-muted">
+          요청 {counts.user} · 바꾼 파일 {counts.files} · 명령 {counts.cmds} · 전체 {turns.length}
+        </span>
+        <label className="ml-auto flex items-center gap-1">
+          <input type="checkbox" checked={tools} onChange={(e) => setTools(e.target.checked)} />
+          도구 사용도
+        </label>
+        <button className="btn min-h-8 text-xs" onClick={onClose}>
+          닫기
+        </button>
+      </div>
+      <ol className="max-h-[32rem] space-y-1 overflow-y-auto">
+        {shown.map((t, i) =>
+          t.role === "tool" ? (
+            <li key={i} className="truncate font-mono text-[11px] text-muted">
+              · {t.text}
+              {t.file ? ` ${t.file}` : ""}
+              {t.cmd ? ` $ ${t.cmd}` : ""}
+            </li>
+          ) : (
+            <li key={i} className={`rounded px-2 py-1 ${t.role === "user" ? "bg-accent/10" : t.role === "summary" ? "border border-dashed border-border" : ""}`}>
+              <div className="text-[11px] text-muted">{t.role === "user" ? "사람" : t.role === "summary" ? "앞선 대화 요약" : agent}</div>
+              <div className="whitespace-pre-wrap break-words text-xs">{t.text}</div>
+            </li>
+          ),
+        )}
+      </ol>
     </div>
   );
 }
