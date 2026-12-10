@@ -239,6 +239,18 @@ export class SessionManager extends EventEmitter {
     const model = typeof req.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.model) ? req.model : null;
     if (model && info.agent === "claude" && !/--model\b/.test(spawnCommand)) spawnCommand = `${spawnCommand} --model ${model}`;
     else if (model && info.agent === "codex" && !/\s-m\s|--model\b/.test(spawnCommand)) spawnCommand = spawnCommand.replace(/^codex(\s+exec)?/, (m) => `${m} -m ${model}`);
+    // Taking over (takeover.ts): the same AI goes on with its own conversation; any AI can be handed a first message.
+    if (info.interactive) {
+      const resume = typeof req.resume === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(req.resume) ? req.resume : null;
+      if (resume && info.agent === "claude" && !/(^|\s)(-c|-r|--continue|--resume)(\s|=|$)/.test(spawnCommand)) {
+        spawnCommand = `${spawnCommand} --resume ${resume}`;
+        info.claudeSessionId = resume;
+      } else if (resume && info.agent === "codex" && !/^codex\s+resume\b/.test(spawnCommand)) {
+        spawnCommand = spawnCommand.replace(/^codex\b/, `codex resume ${resume}`);
+      }
+      const first = firstMessageArg(req.initialMessage);
+      if (first && (info.agent === "claude" || info.agent === "codex")) spawnCommand = `${spawnCommand} ${first}`;
+    }
     // A session id of our own, so its transcript (tokens, cost) can be found when it ends.
     const ownId = withClaudeSessionId(spawnCommand, info.agent);
     if (ownId) {
@@ -454,6 +466,19 @@ export class SessionManager extends EventEmitter {
  * Append `--session-id <uuid>` to a plain Claude command that does not pick its own session
  * (resume, continue, an id already given) and is not a shell pipeline.
  */
+/**
+ * A first message for an interactive Claude or Codex, as one quoted command-line argument (both take a
+ * prompt after their options). Kept to one line without characters a shell would read: double quotes,
+ * % (cmd.exe expands it even inside quotes), ! and backticks are dropped. Long text belongs in a file
+ * the message points to.
+ */
+export function firstMessageArg(text: unknown): string | null {
+  if (typeof text !== "string") return null;
+  // a backslash before the closing quote would escape it: paths go with forward slashes
+  const clean = text.replace(/[\r\n\t]+/g, " ").replace(/\\/g, "/").replace(/["%!`$]/g, "").replace(/\s{2,}/g, " ").trim().slice(0, 600);
+  return clean ? `"${clean}"` : null;
+}
+
 export function withClaudeSessionId(command: string, agent: string | null | undefined): { command: string; id: string } | null {
   if (agent !== "claude") return null;
   if (/(^|\s)(-c|-r|--continue|--resume|--session-id|--fork-session)(\s|=|$)/.test(command)) return null;

@@ -28,6 +28,9 @@
  *   devhubctl kakao login [--port 7341]          카카오톡 "나에게 보내기" 로그인(브라우저에서 한 번 동의).
  *                                               NOTIFY_KAKAO_REST_KEY 필요, 토큰은 runner/.data/kakao.json 에 저장
  *   devhubctl cacao                              CaCaoTalk 연결 상태 (보낸 알림·실패·열린 권한 요청)
+ *   devhubctl convs [--cwd D] [--limit N]         이 PC의 Claude Code·Codex 대화 목록 (이어받을 것 고르기)
+ *   devhubctl takeover <claude|codex> <id> [--to claude|codex|claude-print|codex-exec] [--note T] [--dry]
+ *                                                 다른 AI가 하던 대화·기억을 그대로 이어받아 새 세션 시작
  *   devhubctl links                              이어진 AI 대화창 연결 보기
  *   devhubctl link <from id> <to id> [--both] [--max 6] [--note "목적"] [--send-last]
  *                                               두 대화형 Claude·Codex 세션 잇기: from의 답이 끝나면 바로 to로 (docs/links.md)
@@ -314,6 +317,28 @@ async function main() {
     case "sessions": {
       const { sessions } = await api("GET", "/sessions");
       return flags.json ? asJson(sessions) : printSessions(sessions);
+    }
+    case "convs": {
+      const q = new URLSearchParams();
+      if (typeof flags.cwd === "string") q.set("cwd", flags.cwd);
+      if (flags.limit) q.set("limit", String(flags.limit));
+      const r = await api("GET", `/conversations?${q}`);
+      if (flags.json) return asJson(r);
+      for (const c of r.conversations) console.log(`${c.agent.padEnd(6)} ${c.id}  ${new Date(c.updatedAt).toLocaleString("ko-KR")}  ${c.cwd}
+       ${c.title}${c.lastPrompt && c.lastPrompt !== c.title ? `
+       마지막 요청: ${c.lastPrompt}` : ""}`);
+      if (!r.conversations.length) console.log("대화가 없습니다");
+      return;
+    }
+    case "takeover": {
+      if ((a1 !== "claude" && a1 !== "codex") || !a2) throw new Error("사용법: devhubctl takeover <claude|codex> <대화 id> [--to codex] [--note 덧붙일 말] [--dry]");
+      const r = await api("POST", "/takeover", { agent: a1, id: a2, target: typeof flags.to === "string" ? flags.to : undefined, note: typeof flags.note === "string" ? flags.note : undefined, dryRun: !!flags.dry, worktree: !!flags.worktree });
+      if (flags.json) return asJson(r);
+      console.log(`정리 문서: ${r.plan.file}`);
+      console.log(r.plan.resume ? `방식: 같은 AI가 자기 대화를 그대로 이어감 (resume ${r.plan.resume})` : `방식: ${r.plan.preset}가 정리 문서를 읽고 시작`);
+      if (r.session) console.log(`세션 시작: ${r.session.id} ${r.session.name}`);
+      else if (r.queued) console.log(`대기열에 넣음: ${r.queued.id}`);
+      return;
     }
     case "cacao": {
       const st = await api("GET", "/cacao");

@@ -73,7 +73,12 @@ describe("queue, time limit and worktree on a running runner", () => {
   afterAll(async () => {
     await runner.close();
     vi.restoreAllMocks();
-    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
+    try {
+      fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
+    } catch (e) {
+      // Windows: a killed session's shell can hold its folder a moment longer; the temp folder is left behind
+      if ((e as NodeJS.ErrnoException).code !== "EBUSY") throw e;
+    }
   });
 
   it("a session over its time limit is stopped and says why; the queued one then starts", async () => {

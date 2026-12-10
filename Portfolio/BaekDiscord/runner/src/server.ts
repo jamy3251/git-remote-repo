@@ -31,6 +31,7 @@ import { RunnerError, errorInfo, toErrorInfo, type ErrorCode } from "./errors.js
 import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } from "./tunnelidle.js";
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
+import { findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
@@ -1367,6 +1368,52 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if ("queued" in r) return json(202, { queued: r.queued });
         broadcast({ type: "created", session: r.session });
         return json(201, { session: r.session });
+      }
+      if (route === "/conversations" && req.method === "GET") {
+        const cwd = url.searchParams.get("cwd");
+        const all = listConversations({ cwd: cwd ? sessions.resolveCwd(cwd) : null, limit: Math.min(Number(url.searchParams.get("limit")) || 30, 100) });
+        // only conversations in folders this runner may open
+        const allowed = all.filter((c) => {
+          try {
+            sessions.resolveCwd(c.cwd);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        return json(200, { conversations: allowed });
+      }
+      if (route === "/takeover" && req.method === "POST") {
+        const body = (await readJson(req, 16_000)) as { agent?: string; id?: string; target?: string; folder?: string; native?: boolean; note?: string; dryRun?: boolean; worktree?: boolean };
+        if ((body.agent !== "claude" && body.agent !== "codex") || typeof body.id !== "string") return fail("bad_request", "agent (claude|codex) and id required");
+        const target = (TAKEOVER_TARGETS as readonly string[]).includes(body.target ?? "") ? (body.target as TakeoverTarget) : (body.agent as TakeoverTarget);
+        const conv = findConversation(body.agent, body.id);
+        if (!conv) return fail("not_found", "그 대화를 찾지 못했습니다");
+        const folder = sessions.resolveCwd(typeof body.folder === "string" && body.folder.trim() ? body.folder : conv.cwd);
+        const plan = planTakeover(conv, target, { stopAt: cfg.cwdRoot, folder, native: body.native !== false, note: clampString(body.note, 400) || null });
+        if (body.dryRun === true) return json(200, { plan, brief: fs.readFileSync(plan.file, "utf8") });
+        const r = startSession(
+          {
+            preset: plan.preset,
+            cwd: plan.cwd,
+            name: `이어받기 · ${clampString(conv.title || conv.firstPrompt, 40) || conv.id.slice(0, 8)}`,
+            goal: conv.lastPrompt || conv.title || undefined,
+            ...(plan.resume ? { resume: plan.resume } : {}),
+            ...(plan.initialMessage ? { initialMessage: plan.initialMessage } : {}),
+            ...(plan.prompt ? { prompt: plan.prompt } : {}),
+            tags: ["takeover", `takeover:${conv.agent}:${conv.id.slice(0, 8)}`],
+            worktree: body.worktree === true,
+          },
+          "human",
+          `이어받기 ${conv.agent}→${target}`,
+        );
+        if ("overlaps" in r) {
+          const { status, ...info } = errorInfo("folder_busy", overlapMessage(r.overlaps));
+          return json(status, { ...info, overlaps: r.overlaps, plan });
+        }
+        if ("queued" in r) return json(202, { queued: r.queued, plan });
+        broadcast({ type: "created", session: r.session });
+        return json(201, { session: r.session, plan });
       }
       if (route === "/queue" && req.method === "GET") return json(200, { jobs: queue.list(), running: runningCount(), max: cfg.maxSessions });
       const queueRoute = route.match(/^\/queue\/([A-Za-z0-9_-]{1,64})\/cancel$/);

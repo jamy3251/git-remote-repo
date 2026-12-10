@@ -97,6 +97,10 @@ export interface CreateSessionRequest {
   preset: string;
   /** Override the preset command (custom preset). */
   command?: string;
+  /** Interactive Claude or Codex: go on with that conversation of its own (`--resume <id>` / `codex resume <id>`). */
+  resume?: string;
+  /** Interactive Claude or Codex: the first message, given on its command line (one line, up to 600 characters). */
+  initialMessage?: string;
   cwd?: string;
   name?: string;
   /** For pipe-mode presets: written to stdin then closed. */
