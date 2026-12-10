@@ -35,6 +35,7 @@ import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js"
 import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
 import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
 import { Doctor } from "./doctor.js";
+import { IssueWatcher } from "./issuewatch.js";
 import { a2aTask, AgentHub, agentCard, AgentKeys, openApiSpec, publicTask, taskText } from "./agents.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
@@ -1092,6 +1093,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
   scheduleBriefing();
   tunnel.on("warn", (m: string) => supervisor.log("warn", null, "system", m));
   supervisor.start();
+  // Labelled GitHub issues wait for a person's yes before any session works on them (issuewatch.ts).
+  const issueWatch = new IssueWatcher({
+    file: path.join(dataDir, "issue-watch.json"),
+    list: (cwd) => listIssues(cwd),
+    prompt: issuePrompt,
+    start: (w, item) => {
+      const r = startSession({ preset: w.preset, cwd: w.cwd, prompt: item.prompt, name: `이슈 #${item.number} ${item.title}`.slice(0, 60), goal: `이슈 #${item.number} 처리`, queue: true }, "human", "이슈");
+      if ("overlaps" in r) throw new RunnerError("folder_busy", `${overlapMessage(r.overlaps)}. 그 작업이 끝난 뒤 시작하세요`);
+      if ("session" in r) {
+        broadcast({ type: "created", session: r.session });
+        return r.session.id;
+      }
+      return r.queued.id;
+    },
+    notify: (text) => void notifier.emit("wait", text),
+  });
+  if (process.env.ISSUE_WATCH !== "off") issueWatch.start(Number(process.env.ISSUE_WATCH_MS) > 0 ? Number(process.env.ISSUE_WATCH_MS) : 10 * 60_000);
   if (process.env.DOCTOR !== "off") doctor.start(Number(process.env.DOCTOR_INTERVAL_MS) > 0 ? Number(process.env.DOCTOR_INTERVAL_MS) : 30_000);
 
   const authFailed = (client: string): { locked: boolean; remaining: number } => lockout.recordFailure(client);
@@ -1771,6 +1789,29 @@ export function createRunnerServer(cfg: RunnerConfig) {
         supervisor.log("action", null, "human", `지시 템플릿 저장: ${template.title} @ ${root}`);
         return json(200, { root, template });
       }
+      if (route === "/issue-watch" && req.method === "GET") return json(200, issueWatch.state());
+      if (route === "/issue-watch" && req.method === "POST") {
+        const body = (await readJson(req, 2000)) as { cwd?: string; label?: unknown; preset?: unknown };
+        const w = issueWatch.add(sessions.resolveCwd(body.cwd), body.label, body.preset);
+        supervisor.log("action", null, "human", `이슈 지켜보기: ${w.cwd} 라벨 ${w.label}`);
+        void issueWatch.scan();
+        return json(200, { watch: w, ...issueWatch.state() });
+      }
+      if (route === "/issue-watch/scan" && req.method === "POST") {
+        const found = await issueWatch.scan();
+        return json(200, { found, ...issueWatch.state() });
+      }
+      const iwRoute = route.match(/^\/issue-watch\/(watches|items)\/([A-Za-z0-9-]{1,40})\/(remove|approve|dismiss)$/);
+      if (iwRoute && req.method === "POST") {
+        const key = decodeURIComponent(iwRoute[2]);
+        if (iwRoute[1] === "watches" && iwRoute[3] === "remove") issueWatch.remove(key);
+        else if (iwRoute[1] === "items" && iwRoute[3] === "approve") {
+          const item = issueWatch.approve(key);
+          supervisor.log("action", item.sessionId, "human", `이슈 #${item.number} 승인해 시작`);
+        } else if (iwRoute[1] === "items" && iwRoute[3] === "dismiss") issueWatch.dismiss(key);
+        else return fail("not_found", "not found");
+        return json(200, issueWatch.state());
+      }
       if (route === "/issues" && req.method === "GET") {
         const cwd = sessions.resolveCwd(url.searchParams.get("cwd") ?? undefined);
         const issues = await listIssues(cwd);
@@ -2173,6 +2214,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         for (const t of budgetTimers.values()) clearInterval(t);
         supervisor.stop();
         doctor.stop();
+        issueWatch.stop();
         links.close();
         tunnel.stop();
         sessions.killAll();
