@@ -97,3 +97,7 @@ Claude Desktop·Cursor는 command `node`, args `["<repo>/runner/bin/devhub-mcp.m
 - 로컬 모델은 이 PC에 없어 가짜 서버로만 시험했습니다.
 - 웹 LLM의 원격 MCP 커넥터(ChatGPT 개발자 모드, claude.ai 커넥터)는 HTTPS와 인증이 필요해 아직 붙이지 않았습니다. 지금은 붙여넣기와 로컬 MCP(stdio)만.
 - 계획 모드(`--permission-mode plan`)는 `--model`을 무시하고 계획 모델로 돕니다. 그래서 싼 모델의 읽기 전용 작업은 편집 도구를 막은 `claude-read` 프리셋으로 돕니다.
+
+## 작업반 세션 안에서 쓰는 MCP (2026-12-10)
+
+DevHub가 작업반 작업으로 띄우는 Claude 세션에는 `--mcp-config`로 작업반 전용 MCP가 자동으로 붙습니다. 일하는 중에 `devhub_note`(진행 메모), `devhub_say`(대화방), `devhub_board`, `devhub_memory`, `devhub_remember`를 쓸 수 있습니다. 세션을 시작·조종·연결하는 도구는 이 연결에서 막혀 있습니다. 주소 `/runner/mcp/c/<키>`는 이 PC 안에서만 열리고(터널 불가), 키는 러너가 켜질 때마다 바뀝니다. 끄려면 `DEVHUB_CREW_MCP=off`.

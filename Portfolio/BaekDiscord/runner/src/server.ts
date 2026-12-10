@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -44,7 +45,7 @@ import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWor
 import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
 import { buildCatchup } from "./catchup.js";
-import { McpKey, McpServer, linksText } from "./mcp.js";
+import { CREW_TOOLS, McpKey, McpServer, linksText } from "./mcp.js";
 import { CrewManager } from "./crewmanager.js";
 import { LinkManager, answerFromFiles, type LinkRequest } from "./links.js";
 import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
@@ -164,6 +165,20 @@ export function createRunnerServer(cfg: RunnerConfig) {
     return out;
   });
   const mcpKey = new McpKey(path.join(dataDir, "mcp-key"));
+  // Crew sessions reach a narrower MCP (board, notes, memory) with a key that lives only as long as this runner.
+  const crewMcpKey = crypto.randomBytes(24).toString("base64url");
+  const crewMcpFile = path.join(dataDir, "crew-mcp.json");
+  const crewMcpConfig = (): string | null => {
+    if (process.env.DEVHUB_CREW_MCP === "off" || !boundPort) return null;
+    try {
+      const url = `http://${loopHost}:${boundPort}${API_PREFIX}/mcp/c/${crewMcpKey}`;
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(crewMcpFile, JSON.stringify({ mcpServers: { devhub: { type: "http", url } } }, null, 1), { mode: 0o600 });
+      return crewMcpFile;
+    } catch {
+      return null;
+    }
+  };
   const sessions = new SessionManager({
     hooks: cfg.hooks
       ? {
@@ -177,6 +192,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     maxSessions: cfg.maxSessions,
     historyBytes: cfg.historyBytes,
     defaultPolicy: cfg.supervisor.defaultPolicy,
+    mcpConfigFor: (info) => (info.tags.includes("crew") ? crewMcpConfig() : null),
     beforeSpawn: (info) => {
       if (!info.tags.includes("review")) gitBaseline.set(info.id, gitChangesSync(info.cwd));
     },
@@ -1043,7 +1059,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     clientKey(req.socket.remoteAddress, req.headers, listener, listener === "tunnel" ? tunnel.provider() : null);
 
   /** Streamable HTTP: POST carries JSON-RPC and gets JSON back; no server stream (GET is 405). */
-  const handleMcp = async (req: http.IncomingMessage, res: http.ServerResponse, via: string) => {
+  const handleMcp = async (req: http.IncomingMessage, res: http.ServerResponse, via: string, allow?: Set<string>) => {
     const head = (status: number, extra: Record<string, string> = {}) => res.writeHead(status, { ...SECURITY_HEADERS, ...extra });
     const sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].slice(0, 100) : null;
     if (req.method === "DELETE") {
@@ -1062,7 +1078,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       head(400, { "content-type": "application/json; charset=utf-8" });
       return res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }));
     }
-    const r = await mcp.handle(msg, sid, via);
+    const r = await mcp.handle(msg, sid, via, allow);
     const extra: Record<string, string> = r.sessionId ? { "mcp-session-id": r.sessionId } : {};
     if (r.body === null) {
       head(202, extra);
@@ -1265,6 +1281,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }
       const r = await cacao.handle(route, req.method ?? "GET", body);
       return r ? json(r.status, r.body) : fail("not_found", "not found");
+    }
+    const crewKeyed = /^\/mcp\/c\/([^/]+)$/.exec(route);
+    if (crewKeyed && listener !== "tunnel") {
+      if (!tokenMatches(decodeURIComponent(crewKeyed[1]), crewMcpKey)) {
+        const f = authFailed(client);
+        return fail("auth_invalid", "invalid crew MCP key", { remainingAttempts: f.remaining });
+      }
+      lockout.recordSuccess(client);
+      return handleMcp(req, res, "작업반", CREW_TOOLS);
     }
     const keyed = /^\/mcp\/k\/([^/]+)$/.exec(route);
     if (keyed) {

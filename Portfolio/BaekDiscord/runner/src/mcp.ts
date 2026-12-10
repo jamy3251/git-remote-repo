@@ -63,6 +63,9 @@ export const MCP_TOOLS = [
   { name: "devhub_debate_start", description: "새 토론 열기. participants 예: [{kind:'claude'},{kind:'codex'},{kind:'local'},{kind:'web'}]. 사람이 원할 때만.", inputSchema: { type: "object", properties: { topic: str, cwd: str, rounds: { type: "number" }, participants: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: ["claude", "codex", "local", "web"] }, model: str, label: str }, required: ["kind"] } } }, required: ["topic", "cwd", "participants"] } },
 ];
 
+/** What an AI DevHub started for a crew task may use: read the board and team memory, leave notes and words. Nothing that starts, joins or steers sessions. */
+export const CREW_TOOLS = new Set(["devhub_board", "devhub_note", "devhub_say", "devhub_memory", "devhub_remember"]);
+
 const STATE: Record<string, string> = { running: "진행 중", "waiting-web": "웹 AI 답 기다림", done: "끝", stopped: "멈춤", error: "오류" };
 
 export function debateText(d: any): string {
@@ -204,13 +207,13 @@ export class McpServer {
     return this.names.delete(sessionId);
   }
 
-  async handle(msg: unknown, sessionId: string | null, via: string): Promise<McpReply> {
+  async handle(msg: unknown, sessionId: string | null, via: string, allow?: Set<string>): Promise<McpReply> {
     if (Array.isArray(msg)) {
       // JSON-RPC batches were dropped from MCP in 2025-06-18; answer each so older clients still work.
       const out = [];
       let sid: string | undefined;
       for (const m of msg.slice(0, 20)) {
-        const r = await this.handle(m, sessionId, via);
+        const r = await this.handle(m, sessionId, via, allow);
         if (r.sessionId) sid = r.sessionId;
         if (r.body) out.push(r.body);
       }
@@ -232,9 +235,10 @@ export class McpServer {
     }
     if (method.startsWith("notifications/") || isNotice) return { body: null };
     if (method === "ping") return ok({});
-    if (method === "tools/list") return ok({ tools: MCP_TOOLS });
+    if (method === "tools/list") return ok({ tools: allow ? MCP_TOOLS.filter((t) => allow.has(t.name)) : MCP_TOOLS });
     if (method === "tools/call") {
       const who = (sessionId && this.names.get(sessionId)?.name) || (via ? `MCP (${via})` : "MCP");
+      if (allow && !allow.has(String(params?.name ?? ""))) return ok({ content: [{ type: "text", text: "오류: 이 연결에서는 쓸 수 없는 도구입니다" }], isError: true });
       try {
         const text = await callTool(this.api, who, String(params?.name ?? ""), params?.arguments ?? {});
         return ok({ content: [{ type: "text", text }] });

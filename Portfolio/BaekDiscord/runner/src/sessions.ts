@@ -49,6 +49,8 @@ export interface SessionManagerOptions {
   defaultPolicy: Policy;
   /** Called synchronously right before the process spawns (e.g. to snapshot the folder's git state). */
   beforeSpawn?: (info: SessionInfo) => void;
+  /** An MCP config file to give this Claude session (crew sessions get DevHub's crew tools), or null. */
+  mcpConfigFor?: (info: SessionInfo) => string | null;
   /** Text actually sent to a run-once session in place of its instruction. The stored instruction stays as written. */
   wrapPrompt?: (info: SessionInfo, prompt: string, req: CreateSessionRequest) => string;
   /** Attach Claude Code hooks to interactive Claude sessions. Off when null or absent. */
@@ -234,7 +236,14 @@ export class SessionManager extends EventEmitter {
     if (budget && info.agent === "claude" && !info.interactive && !/--max-budget-usd/.test(spawnCommand)) spawnCommand = `${spawnCommand} --max-budget-usd ${budget}`;
     // Commands a person allowed for this session only (a one-off "프롬프트 1회" cannot run a shell otherwise).
     const allowed = info.agent === "claude" ? cleanAllowCommands(req.allowCommands) : [];
-    if (allowed.length) spawnCommand = `${spawnCommand} --allowedTools ${allowed.map((c) => `"Bash(${c})"`).join(" ")}`;
+    const tools = allowed.map((c) => `"Bash(${c})"`);
+    // DevHub's own tools (board, notes, team memory) for the AIs it starts, so they can leave notes mid-work.
+    const mcpFile = info.agent === "claude" && !/--mcp-config\b/.test(spawnCommand) ? (this.opts.mcpConfigFor?.(info) ?? null) : null;
+    if (mcpFile && !/["\r\n]/.test(mcpFile)) {
+      spawnCommand = `${spawnCommand} --mcp-config "${mcpFile}"`;
+      tools.push('"mcp__devhub"');
+    }
+    if (tools.length) spawnCommand = `${spawnCommand} --allowedTools ${tools.join(" ")}`;
     // A model chosen for the work (a cheap one for summaries, a strong one for risky code).
     const model = typeof req.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.model) ? req.model : null;
     if (model && info.agent === "claude" && !/--model\b/.test(spawnCommand)) spawnCommand = `${spawnCommand} --model ${model}`;

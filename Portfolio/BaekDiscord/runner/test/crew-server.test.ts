@@ -160,4 +160,32 @@ describe("crew on a running runner, and an MCP client joining it", () => {
     expect(after).toMatchObject({ confirmed: true, memo: "API만 여기, 앱은 다른 저장소" });
     expect((await fetch(`${base}/runner/where`, { method: "PUT", headers: auth, body: JSON.stringify({ cwd: proj, code: "C:/Windows" }) })).status).toBeGreaterThanOrEqual(400);
   });
+
+  it("a crew session gets a narrow MCP of its own: board, notes and memory, nothing that steers sessions", async () => {
+    // a stand-in `claude` that prints the arguments it was started with
+    const win = process.platform === "win32";
+    fs.writeFileSync(path.join(scratch, "args.mjs"), "console.log('ARGS ' + process.argv.slice(2).join(' '));");
+    const bin = path.join(scratch, win ? "claude.cmd" : "claude");
+    fs.writeFileSync(bin, win ? `@"${process.execPath}" "%~dp0args.mjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/args.mjs" "$@"\n`, { mode: 0o755 });
+    const r = await post("/sessions", { preset: "custom", command: `"${bin}"`, cwd: proj, name: "작업반 시험", tags: ["crew"], handoff: false });
+    const { session } = (await r.json()) as { session: { id: string } };
+    let out = "";
+    for (let i = 0; i < 100 && !out.includes("ARGS"); i++) {
+      await new Promise((res) => setTimeout(res, 100));
+      out = (await get<{ lines: string[] }>(`/sessions/${session.id}/output?lines=50`)).lines.join("\n");
+    }
+    expect(out).toContain("--mcp-config");
+    expect(out).toContain("mcp__devhub");
+    const cfgFile = path.join(scratch, ".data", "crew-mcp.json");
+    const url = (JSON.parse(fs.readFileSync(cfgFile, "utf8")) as { mcpServers: { devhub: { url: string } } }).mcpServers.devhub.url;
+    const call = async (body: unknown) => (await (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as any;
+    const list = await call({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(["devhub_board", "devhub_memory", "devhub_note", "devhub_remember", "devhub_say"]);
+    const refused = await call({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "devhub_sessions", arguments: {} } });
+    expect(refused.result.isError).toBe(true);
+    const board = await call({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "devhub_board", arguments: { cwd: proj } } });
+    expect(board.result.isError).toBeFalsy();
+    expect((await fetch(url.replace(/c\/[^/]+$/, "c/wrongkey"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+    await post(`/sessions/${session.id}/kill`, {});
+  });
 });

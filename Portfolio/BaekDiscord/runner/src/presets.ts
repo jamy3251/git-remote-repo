@@ -91,7 +91,7 @@ export const PRESETS: Preset[] = [
     label: "Claude 읽기 전용 (모델 지정)",
     description: "편집·셸 도구를 막은 claude -p. 작업반의 조사·검토를 싼 모델로 돌릴 때 씁니다.",
     mode: "pipe",
-    command: 'claude -p --permission-mode default --disallowedTools "Edit Write NotebookEdit MultiEdit Bash" --output-format text',
+    command: 'claude -p --permission-mode default --disallowedTools "Edit Write NotebookEdit Bash" --output-format text',
     binary: "claude",
     acceptsPrompt: true,
     internal: true,
