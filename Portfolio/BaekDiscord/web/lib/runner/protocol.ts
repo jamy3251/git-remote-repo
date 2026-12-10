@@ -316,6 +316,8 @@ export interface SessionLink {
   to: string;
   /** Answers of `to` go back to `from` as well. */
   both: boolean;
+  /** A room of three or more windows speaking in turn (from and to are its first two). */
+  members?: string[];
   /** How many answers the link passes before it stops by itself. */
   maxTurns: number;
   turns: number;

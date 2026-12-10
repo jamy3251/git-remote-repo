@@ -53,7 +53,7 @@ export const MCP_TOOLS = [
   { name: "devhub_say", description: "작업반 대화방에 한마디 남기기: 다른 AI의 결과에 대한 의견·반박·질문, 사람에게 알릴 것. 사람과 다른 AI가 봅니다. 작업 결과는 devhub_finish로.", inputSchema: { type: "object", properties: { root: str, text: str }, required: ["root", "text"] } },
   { name: "devhub_sessions", description: "DevHub가 돌리는 세션(Claude Code·Codex 등) 목록과 상태.", inputSchema: { type: "object", properties: {} } },
   { name: "devhub_links", description: "이어져 있는 AI 대화창 연결 보기: 누구와 누구, 방향, 주고받은 횟수, 최근 오간 답.", inputSchema: { type: "object", properties: {} } },
-  { name: "devhub_link", description: "두 AI 대화창(대화형 Claude·Codex 세션)을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지로 들어갑니다. both가 true면 to의 답도 from으로 돌아갑니다. 다른 대화창의 의견·검토가 필요할 때만, 세션 id는 devhub_sessions로 확인.", inputSchema: { type: "object", properties: { from: str, to: str, both: { type: "boolean" }, maxTurns: { type: "number", description: "넘기는 답의 수 상한(기본 6, 최대 30)" }, note: { ...str, description: "잇는 목적 한 줄(두 AI에게 보임)" }, sendLast: { type: "boolean", description: "from의 마지막 답부터 바로 보내기" } }, required: ["from", "to"] } },
+  { name: "devhub_link", description: "두 AI 대화창(대화형 Claude·Codex 세션)을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지로 들어갑니다. both가 true면 to의 답도 from으로 돌아갑니다. 다른 대화창의 의견·검토가 필요할 때만, 세션 id는 devhub_sessions로 확인. 셋 이상(최대 6)이면 from·to 대신 members에 순서대로 넣어 대화방을 만듭니다(차례로 말하고, 각자 지난 차례 뒤의 다른 말을 모두 읽음).", inputSchema: { type: "object", properties: { from: str, to: str, members: { type: "array", items: str, description: "대화방: 대화창 세션 id 3~6개, 말하는 순서" }, both: { type: "boolean" }, maxTurns: { type: "number", description: "넘기는 답의 수 상한(기본 6, 최대 30)" }, note: { ...str, description: "잇는 목적 한 줄(두 AI에게 보임)" }, sendLast: { type: "boolean", description: "from의 마지막 답부터 바로 보내기" } } } },
   { name: "devhub_unlink", description: "대화창 연결 끊기(연결 id는 devhub_links로 확인).", inputSchema: { type: "object", properties: { id: str }, required: ["id"] } },
   { name: "devhub_doctor", description: "관제 총괄: 모든 세션을 한 번에 점검한 결과(실행·대기 수, 비정상 종료·같은 오류 반복·멈춤·사용 한도·오래 기다림·같은 폴더 겹침)와 문제마다 원인·해결책. 무엇이 막혔는지 볼 때 먼저.", inputSchema: { type: "object", properties: {} } },
   { name: "devhub_doctor_fix", description: "관제 총괄이 찾은 문제 하나를 진단하고(없으면) 그 조치를 실행. 사람이 고치라고 했을 때만.", inputSchema: { type: "object", properties: { issue: { ...str, description: "devhub_doctor가 보여 준 문제 id" } }, required: ["issue"] } },
@@ -80,7 +80,8 @@ export function linksText(links: any[], sessions: any[]): string {
   return links
     .map((l) => {
       const last = l.log[l.log.length - 1];
-      const head = `- ${l.id} ${name(l.from)}(${l.from}) ${l.both ? "↔" : "→"} ${name(l.to)}(${l.to}) · ${state[l.status] ?? l.status} ${l.turns}/${l.maxTurns}${l.endReason ? ` · ${l.endReason}` : ""}${l.waiting ? ` · ${name(l.waiting)} 기다리는 중` : ""}`;
+      const who = l.members ? `대화방 ${l.members.map((m: string) => `${name(m)}(${m})`).join(" → ")}` : `${name(l.from)}(${l.from}) ${l.both ? "↔" : "→"} ${name(l.to)}(${l.to})`;
+      const head = `- ${l.id} ${who} · ${state[l.status] ?? l.status} ${l.turns}/${l.maxTurns}${l.endReason ? ` · ${l.endReason}` : ""}${l.waiting ? ` · ${name(l.waiting)} 기다리는 중` : ""}`;
       return last ? `${head}\n  최근(${name(last.from)}): ${String(last.text).split("\n")[0].slice(0, 200)}` : head;
     })
     .join("\n");
@@ -136,6 +137,10 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
       return linksText(l.links, s.sessions) || "이어진 대화창이 없습니다";
     }
     case "devhub_link": {
+      if (Array.isArray(a.members)) {
+        const r = await api("POST", "/links", { members: a.members, maxTurns: a.maxTurns, note: a.note, sendLast: a.sendLast === true });
+        return `대화방을 만들었습니다(${r.link.id}): ${r.link.members.join(" → ")}, 최대 ${r.link.maxTurns}번. 답이 끝날 때마다 다음 차례로 넘어갑니다.`;
+      }
       const r = await api("POST", "/links", { from: a.from, to: a.to, both: a.both === true, maxTurns: a.maxTurns, note: a.note, sendLast: a.sendLast === true });
       return `이었습니다(${r.link.id}): ${r.link.from} ${r.link.both ? "↔" : "→"} ${r.link.to}, 최대 ${r.link.maxTurns}번. 답이 끝날 때마다 바로 넘어갑니다.`;
     }

@@ -283,3 +283,53 @@ describe("LinkManager", () => {
     expect(changes[changes.length - 1]).toEqual([]);
   });
 });
+
+describe("a room of three or more windows", () => {
+  it("passes the turn around in order, each reading what the others said since its last turn", async () => {
+    const w = make();
+    w.sessions.set("d", session("d"));
+    w.phases.set("d", "turn_end");
+    expect(() => w.m.create({ from: "", to: "", members: ["a", "b"] })).toThrow(/3~/);
+    const room = w.m.create({ from: "", to: "", members: ["a", "b", "c"], maxTurns: 3, note: "설계 검토" });
+    expect(room.members).toEqual(["a", "b", "c"]);
+    await w.m.turnEnd("a", "A의 제안");
+    expect(w.into("b")).toHaveLength(1);
+    expect(w.into("b")[0]).toContain("대화방 1/3");
+    expect(w.into("b")[0]).toContain("A의 제안");
+    expect(w.into("c")).toHaveLength(0);
+    await w.m.turnEnd("b", "B의 반박");
+    // c has heard nothing yet: it reads both A and B
+    expect(w.into("c")).toHaveLength(1);
+    expect(w.into("c")[0]).toContain("A의 제안");
+    expect(w.into("c")[0]).toContain("B의 반박");
+    await w.m.turnEnd("c", "C의 정리");
+    // a reads B and C, not its own words
+    expect(w.into("a")[0]).toContain("B의 반박");
+    expect(w.into("a")[0]).toContain("C의 정리");
+    expect(w.into("a")[0]).not.toContain("A의 제안");
+    expect(w.into("a")[0]).toContain("이 방은 여기서 끝납니다");
+    expect(w.m.list()[0]).toMatchObject({ status: "ended", turns: 3 });
+  });
+
+  it("skips a window that ended and stops when one is left", async () => {
+    const w = make();
+    w.m.create({ from: "", to: "", members: ["a", "b", "c"], maxTurns: 10 });
+    w.sessions.get("b")!.status = "exited";
+    w.m.onExit("b");
+    expect(w.m.list()[0].status).toBe("on");
+    await w.m.turnEnd("a", "A");
+    expect(w.into("c")).toHaveLength(1);
+    expect(w.into("b")).toHaveLength(0);
+    w.sessions.get("c")!.status = "exited";
+    w.m.onExit("c");
+    expect(w.m.list()[0].status).toBe("ended");
+  });
+
+  it("ends after the window that says it is done has been heard", async () => {
+    const w = make();
+    w.m.create({ from: "", to: "", members: ["a", "b", "c"] });
+    await w.m.turnEnd("a", `할 말 다 했습니다 ${LINK_END_MARK}`);
+    expect(w.into("b")).toHaveLength(1);
+    expect(w.m.list()[0].status).toBe("ended");
+  });
+});

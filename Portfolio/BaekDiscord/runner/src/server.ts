@@ -251,6 +251,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       status: () => linksText(links.list(), sessions.list()) || "이어진 대화창이 없습니다",
       link: (req) => {
         const l = links.create(req);
+        if (l.members) return `대화방을 만들었습니다(${l.id}): ${l.members.map((m) => sessions.get(m)?.name ?? m).join(" → ")}, 최대 ${l.maxTurns}번`;
         return `이었습니다(${l.id}): ${sessions.get(l.from)?.name ?? l.from} ${l.both ? "↔" : "→"} ${sessions.get(l.to)?.name ?? l.to}, 최대 ${l.maxTurns}번`;
       },
       unlink: (id) => {
@@ -1302,6 +1303,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (route === "/links" && req.method === "GET") return json(200, { links: links.list() });
       if (route === "/links" && req.method === "POST") {
         const body = (await readJson(req, 8000)) as Partial<LinkRequest>;
+        if (Array.isArray(body.members)) {
+          if (!body.members.every(isSafeId)) return fail("bad_request", "members must be session ids");
+          const room = links.create({ from: "", to: "", members: body.members, maxTurns: typeof body.maxTurns === "number" ? body.maxTurns : undefined, note: clampString(body.note, 300), sendLast: body.sendLast === true });
+          return json(200, { link: room, links: links.list() });
+        }
         if (!isSafeId(body.from) || !isSafeId(body.to)) return fail("bad_request", "from and to (session ids) required");
         const link = links.create({ from: body.from, to: body.to, both: body.both === true, maxTurns: typeof body.maxTurns === "number" ? body.maxTurns : undefined, note: clampString(body.note, 300), sendLast: body.sendLast === true });
         return json(200, { link, links: links.list() });

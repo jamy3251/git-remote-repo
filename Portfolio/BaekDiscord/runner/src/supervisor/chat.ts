@@ -46,7 +46,7 @@ export interface ChatDoctor {
 
 export interface ChatLinks {
   status: () => string;
-  link: (req: { from: string; to: string; both: boolean; maxTurns?: number; note?: string; sendLast: boolean }) => string;
+  link: (req: { from: string; to: string; both: boolean; maxTurns?: number; note?: string; sendLast: boolean; members?: string[] }) => string;
   unlink: (id: string) => string;
 }
 
@@ -109,7 +109,7 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - doctor_diagnose {"issue":"<문제 id>"} — 그 문제의 원인과 해결책을 판단 엔진으로 진단.
 - doctor_fix {"issue":"<문제 id>"} — 진단한 조치(세션에 메시지·멈추고 메시지·이어받아 재시작)를 실행. 사용자가 고치라고 했을 때만.
 - link_status {} — 이어져 있는 AI 대화창 연결(id, 방향, 주고받은 횟수, 최근 답).
-- link_sessions {"from":"<세션 id>","to":"<세션 id>","both":true,"maxTurns":6,"note":"목적 한 줄","sendLast":false} — 두 대화형 Claude·Codex 세션을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지가 됨. both면 왕복. sendLast면 from의 마지막 답부터 바로 보냄. "이어줘", "서로 얘기하게 해", "저쪽 의견 받아와"에. 세션 id는 list_sessions로 확인.
+- link_sessions {"from":"<세션 id>","to":"<세션 id>","both":true,"maxTurns":6,"note":"목적 한 줄","sendLast":false} — 두 대화형 Claude·Codex 세션을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지가 됨. both면 왕복. sendLast면 from의 마지막 답부터 바로 보냄. "이어줘", "서로 얘기하게 해", "저쪽 의견 받아와"에. 세션 id는 list_sessions로 확인. 셋 이상(최대 6)을 한 방에 모으려면 from·to 대신 "members":["id1","id2","id3"](말하는 순서)를 주면 차례로 말하는 대화방이 됨.
 - unlink_sessions {"id":"<연결 id>"} — 연결 끊기.
 - cross_review {"id":"<작업 내역 id>","reviewer":"auto|codex|claude","mode":"review|challenge"} — 끝난 작업을 다른 AI가 읽기 전용으로 검토. auto는 작업한 AI와 다른 쪽. "검증해줘", "다른 AI로 확인"에 쓰세요. 결과는 몇 분 뒤 작업 내역에 붙습니다.
 
@@ -332,6 +332,10 @@ export class ControlChat {
         if (!this.opts.links) return "연결을 쓸 수 없습니다";
         const from = typeof args.from === "string" ? args.from : "";
         const to = typeof args.to === "string" ? args.to : "";
+        if (Array.isArray(args.members)) {
+          const members = args.members.filter((m: unknown): m is string => typeof m === "string");
+          return this.opts.links.link({ from: "", to: "", both: true, members, maxTurns: typeof args.maxTurns === "number" ? args.maxTurns : undefined, note: typeof args.note === "string" ? args.note : undefined, sendLast: args.sendLast === true });
+        }
         if (!from || !to) return "from과 to(세션 id)가 필요합니다";
         return this.opts.links.link({ from, to, both: args.both === true, maxTurns: typeof args.maxTurns === "number" ? args.maxTurns : undefined, note: typeof args.note === "string" ? args.note : undefined, sendLast: args.sendLast === true });
       }

@@ -34,7 +34,7 @@ process.stdout.write("ready-" + me + "\\r\\n");
 );
 const bin = path.join(scratch, win ? "claude.cmd" : "claude");
 fs.writeFileSync(bin, win ? `@"${process.execPath}" "%~dp0fake.mjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/fake.mjs" "$@"\n`, { mode: 0o755 });
-for (const d of ["alpha", "beta"]) fs.mkdirSync(path.join(scratch, d));
+for (const d of ["alpha", "beta", "gamma", "delta", "omega"]) fs.mkdirSync(path.join(scratch, d));
 
 const config: RunnerConfig = {
   host: "127.0.0.1",
@@ -152,5 +152,27 @@ describe("links between conversations (server)", () => {
     expect((await output(b.id)).split("REPLY-beta").length).toBe(before);
     await post(`/sessions/${a.id}/kill`);
     await post(`/sessions/${b.id}/kill`);
+  }, 40_000);
+
+  it("a room of three passes the turn around through real terminals", async () => {
+    const g = await start("gamma");
+    const d = await start("delta");
+    const o = await start("omega");
+    expect((await post("/links", { members: [g.id, d.id] })).status).toBe(400);
+    const made = await post("/links", { members: [g.id, d.id, o.id], maxTurns: 3, note: "셋이 검토" });
+    expect(made.status).toBe(200);
+    await post(`/sessions/${g.id}/input`, { data: "시작\r" });
+    const { links } = await until(
+      () => get<{ links: SessionLink[] }>("/links"),
+      (r) => r.links.find((l) => l.members)?.status === "ended",
+    );
+    const room = links.find((l) => l.members)!;
+    expect(room.log.map((m) => [m.from, m.to])).toEqual([
+      [g.id, d.id],
+      [d.id, o.id],
+      [o.id, g.id],
+    ]);
+    expect(await until(() => output(o.id), (x) => x.includes("REPLY-omega saw-peer=yes"))).toBeTruthy();
+    for (const s of [g, d, o]) await post(`/sessions/${s.id}/kill`);
   }, 40_000);
 });

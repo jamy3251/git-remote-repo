@@ -33,6 +33,7 @@
  *                                                 다른 AI가 하던 대화·기억을 그대로 이어받아 새 세션 시작
  *   devhubctl links                              이어진 AI 대화창 연결 보기
  *   devhubctl link <from id> <to id> [--both] [--max 6] [--note "목적"] [--send-last]
+ *   devhubctl room <id> <id> <id> [...] [--max 6] [--note "목적"]   대화창 3~6개가 차례로 말하는 방
  *                                               두 대화형 Claude·Codex 세션 잇기: from의 답이 끝나면 바로 to로 (docs/links.md)
  *   devhubctl unlink <연결 id> | link pause <id> | link resume <id>
  *   devhubctl mcp                                MCP 서버(stdio)로 실행: Claude Desktop·Cursor·Gemini CLI 등이 작업반에 참여
@@ -349,6 +350,7 @@ async function main() {
       return;
     }
     case "links":
+    case "room":
     case "link":
     case "unlink": {
       if (cmd === "unlink") {
@@ -357,6 +359,10 @@ async function main() {
       } else if (cmd === "link" && (a1 === "pause" || a1 === "resume")) {
         if (!a2) throw new Error("연결 id 필요");
         await api("POST", `/links/${a2}/${a1}`);
+      } else if (cmd === "room") {
+        const members = positional.slice(1);
+        if (members.length < 3) throw new Error("devhubctl room <id> <id> <id> [...] [--max 6] [--note 목적]");
+        await api("POST", "/links", { members, maxTurns: flags.max ? Number(flags.max) : undefined, note: typeof flags.note === "string" ? flags.note : undefined });
       } else if (cmd === "link") {
         if (!a1 || !a2) throw new Error("devhubctl link <from id> <to id> [--both] [--max 6] [--note 목적] [--send-last]");
         await api("POST", "/links", { from: a1, to: a2, both: !!flags.both, maxTurns: flags.max ? Number(flags.max) : undefined, note: typeof flags.note === "string" ? flags.note : undefined, sendLast: !!flags["send-last"] });
@@ -367,7 +373,7 @@ async function main() {
       const state = { on: "켜짐", paused: "멈춤", ended: "끝" };
       if (!links.length) return console.log("이어진 대화창이 없습니다");
       for (const l of links) {
-        console.log(`${l.id}  ${name(l.from)}(${l.from}) ${l.both ? "↔" : "→"} ${name(l.to)}(${l.to})  ${state[l.status]} ${l.turns}/${l.maxTurns}${l.endReason ? `  ${l.endReason}` : ""}${l.waiting ? `  ${name(l.waiting)} 기다리는 중` : ""}`);
+        console.log(`${l.id}  ${l.members ? `대화방 ${l.members.map((m) => `${name(m)}(${m})`).join(" → ")}` : `${name(l.from)}(${l.from}) ${l.both ? "↔" : "→"} ${name(l.to)}(${l.to})`}  ${state[l.status]} ${l.turns}/${l.maxTurns}${l.endReason ? `  ${l.endReason}` : ""}${l.waiting ? `  ${name(l.waiting)} 기다리는 중` : ""}`);
         const last = l.log[l.log.length - 1];
         if (last) console.log(`    최근(${name(last.from)}): ${String(last.text).split("\n")[0].slice(0, 160)}`);
       }
