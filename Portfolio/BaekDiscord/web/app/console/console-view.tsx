@@ -87,7 +87,7 @@ export function ConsoleView() {
             Claude Code · Codex · 셸 세션을 여러 개 띄우고 한 화면에서 보고, 선택한 세션에 같은 입력을 보냅니다.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-muted">
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-xs text-muted">
           실행 중 {running.length} / 전체 {sessions.length}
         </div>
       </div>
