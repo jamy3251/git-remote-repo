@@ -208,7 +208,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       // Started where the code is not (a workspace folder, above a monorepo package): say where it is.
       const place = placeBlock(placeOf({ work: info.cwd }, whereBook));
       const root = req.handoff === false ? null : findHandoffRoot(info.cwd, cfg.cwdRoot);
-      const wrapped = root ? wrapPrompt(prompt, relevantHandoffs(resolveOpen(listHandoffs(root)), relFolder(root, info.cwd))) : prompt;
+      const wrapped = root ? wrapPrompt(prompt, relevantHandoffs(resolveOpen(listHandoffs(root)), relFolder(root, info.cwd), Date.now(), undefined, authorOf(info.cwd))) : prompt;
       // Confirmed team memory of the project goes first: what every session should keep to.
       const pmr = findPmRoot(info.cwd, cfg.cwdRoot);
       const mem = pmr ? memoryBlock(readMemory(pmr)) : "";
@@ -803,6 +803,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
           const file = writeHandoff(handoffRoot, handoff);
           supervisor.log("info", id, "system", `인계 기록 저장: ${relFolder(handoffRoot, file)}${handoffBody ? "" : " (AI가 남기지 않아 본 것만 기록)"}`);
         }
+        // A record handed to someone: tell them (the messenger), with what is left for them.
+        const rec = handoff ?? (own ? listHandoffs(handoffRoot).find((h) => `${h.id}.md` === own) : null);
+        if (rec?.to?.length) {
+          const left = rec.next.slice(0, 3).map((n) => `- ${n}`).join("\n");
+          void notifier.emit("done", `인계 → ${rec.to.join(", ")}: ${rec.title} (${path.basename(handoffRoot)})${left ? `\n남은 일:\n${left}` : ""}`);
+          supervisor.log("action", id, "system", `인계 기록을 ${rec.to.join(", ")}에게 알림`);
+        }
       } catch (e) {
         supervisor.log("error", id, "system", `인계 기록 저장 실패: ${(e as Error).message}`);
       }
@@ -1212,7 +1219,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
             const folder = relFolder(root, s.cwd);
             const git = await gitSummary(s.cwd).catch(() => null);
             const file = path.join(root, HANDOFF_DIR, `${recordName(s.createdAt, author, sid)}.md`);
-            const context = conversationContext(relevantHandoffs(resolveOpen(listHandoffs(root)), folder), { file, author, folder, branch: git?.branch ?? null, agent: s.preset });
+            const context = conversationContext(relevantHandoffs(resolveOpen(listHandoffs(root)), folder, Date.now(), undefined, author), { file, author, folder, branch: git?.branch ?? null, agent: s.preset });
             return json(200, { ok: true, context: mem ? `${mem}\n${context}` : context });
           }
           if (mem) return json(200, { ok: true, context: mem });

@@ -28,7 +28,17 @@ const SECTIONS = [
   ["closed", "끝낸 남은 일"],
 ] as const;
 type SectionKey = (typeof SECTIONS)[number][0];
-export type HandoffBody = Pick<Handoff, "title" | SectionKey>;
+export type HandoffBody = Pick<Handoff, "title" | SectionKey> & { to?: string[] };
+
+/** "받는 사람: 민지, 준호" → the names; "없음" and the like → none. */
+export function parseRecipients(text: string): string[] {
+  return text
+    .split(/[,，、/]| 및 | 그리고 /)
+    .map((x) => x.replace(/[*@]/g, "").trim())
+    .filter((x) => x && !/^(없음|없습니다|미정|해당 없음|n\/a|none|-)\.?$/i.test(x))
+    .map((x) => x.slice(0, 40))
+    .slice(0, 5);
+}
 
 const MAX_ITEMS = 12;
 const MAX_ITEM = 400;
@@ -108,6 +118,13 @@ function parseBody(lines: string[]): HandoffBody {
       cur = null;
       continue;
     }
+    const to = /^[#*\s]*받는\s*사람\s*:\s*(.*)$/.exec(line);
+    if (to) {
+      const names = parseRecipients(to[1].replace(/\*+$/, ""));
+      if (names.length) out.to = names;
+      cur = null;
+      continue;
+    }
     if (h) {
       cur = h;
       continue;
@@ -166,6 +183,7 @@ export function renderHandoff(h: Handoff): string {
     `branch: ${h.branch ?? ""}`,
     `agent: ${h.agent}`,
     `source: ${h.source}`,
+    ...(h.to?.length ? [`to: ${h.to.map(one).join(", ")}`] : []),
     "---",
     "",
   ];
@@ -209,6 +227,7 @@ export function parseHandoff(id: string, raw: string, fallbackAt: number): Hando
     branch: meta.branch || null,
     agent: meta.agent || "",
     source: meta.source === "agent" ? "agent" : "auto",
+    ...(meta.to ? { to: parseRecipients(meta.to) } : parsed.to ? { to: parsed.to } : {}),
     files,
     done: parsed.done,
     decisions: parsed.decisions,
@@ -270,14 +289,25 @@ export function relFolder(root: string, cwd: string): string {
 }
 
 /** Records worth reading before working in `folder`: recent ones from the same part of the project. */
-export function relevantHandoffs(all: Handoff[], folder: string, now = Date.now(), limit = CONTEXT_LIMIT): Handoff[] {
-  return all.filter((h) => now - h.at <= CONTEXT_MAX_AGE_MS && foldersTouch(h.folder, folder)).slice(0, limit);
+/** Is this record addressed to that person (git user name, case and spaces ignored)? */
+export function addressedTo(h: Handoff, me: string | null | undefined): boolean {
+  if (!me || !h.to?.length) return false;
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, "");
+  return h.to.some((t) => norm(t) === norm(me));
+}
+
+export function relevantHandoffs(all: Handoff[], folder: string, now = Date.now(), limit = CONTEXT_LIMIT, me?: string | null): Handoff[] {
+  const fresh = all.filter((h) => now - h.at <= CONTEXT_MAX_AGE_MS);
+  // Records handed to this person come first, wherever in the project they were written.
+  const mine = fresh.filter((h) => addressedTo(h, me));
+  const rest = fresh.filter((h) => !mine.includes(h) && foldersTouch(h.folder, folder));
+  return [...mine, ...rest].slice(0, limit);
 }
 
 const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
 
 function contextEntry(h: Handoff): string {
-  const lines = [`- ${day(h.at)} ${h.author} · ${h.title}${h.folder ? ` (${h.folder})` : ""}`];
+  const lines = [`- ${day(h.at)} ${h.author} · ${h.title}${h.folder ? ` (${h.folder})` : ""}${h.to?.length ? ` → 받는 사람: ${h.to.join(", ")}` : ""}`];
   for (const [key, label] of SECTIONS) if (key !== "closed" && h[key].length) lines.push(`  ${label}: ${h[key].join(" / ")}`);
   return lines.join("\n");
 }
@@ -306,6 +336,7 @@ export const WRITE_INSTRUCTION = [
   "확인한 사실만 쓰고, 해당 없는 항목은 \"- 없음\"으로 두세요. 비밀값은 쓰지 마세요.",
   BEGIN,
   "제목: 한 줄",
+  "받는 사람: 이 일을 이어받을 사람 이름(정해졌을 때만, 아니면 없음)",
   "한 일:",
   "- 무엇을 바꿨고 어떻게 확인했는지",
   "결정과 이유:",
@@ -340,6 +371,7 @@ export function conversationContext(handoffs: Handoff[], opts: { file: string; a
     `branch: ${opts.branch ?? ""}`,
     `agent: ${opts.agent}`,
     "source: agent",
+    "to: 이어받을 사람 이름(사람이 정해 줬을 때만, 아니면 이 줄을 빼기)",
     "---",
     "## 한 일",
     "- 무엇을 바꿨고 어떻게 확인했는지",
@@ -429,6 +461,7 @@ export function buildHandoff(entry: WorkLogEntry, body: HandoffBody | null, opts
     next: body?.next ?? [],
     cautions: body?.cautions ?? [],
     closed: body?.closed ?? [],
+    ...(body?.to?.length ? { to: body.to } : {}),
   };
 }
 

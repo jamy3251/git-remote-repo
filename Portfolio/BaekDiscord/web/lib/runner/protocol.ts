@@ -563,6 +563,8 @@ export interface Handoff {
   agent: string;
   /** "agent": written by the working AI itself. "auto": only what the runner could see. */
   source: "agent" | "auto";
+  /** Who the work is handed to (names as in git user.name), when the writer named someone. */
+  to?: string[];
   files: string[];
   done: string[];
   decisions: string[];

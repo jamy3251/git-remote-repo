@@ -160,7 +160,8 @@ function Row({ root, h, onDraft }: { root: string; h: Handoff; onDraft?: (d: Dra
           <span className="min-w-0 flex-1 truncate text-sm">{h.title}</span>
           {h.next.length > 0 && <span className="shrink-0 text-[11px] text-warn">남은 일 {h.next.length}</span>}
           <span className="shrink-0 text-[11px] text-muted">
-            {h.author} · {dateText(h.at)}
+            {h.author}
+            {h.to?.length ? ` → ${h.to.join(", ")}` : ""} · {dateText(h.at)}
           </span>
         </span>
         {!open && line && <span className="line-clamp-2 text-xs text-muted">{line}</span>}

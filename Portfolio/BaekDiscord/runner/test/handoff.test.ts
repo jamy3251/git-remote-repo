@@ -23,6 +23,8 @@ import {
   stripHandoffBlock,
   wrapPrompt,
   writeHandoff,
+  parseRecipients,
+  addressedTo,
 } from "../src/handoff.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-handoff-"));
@@ -299,5 +301,25 @@ describe("a conversation", () => {
     writeHandoff(proj, handoff({ id: name }));
     expect(ownRecord(proj, "s1")).toBe(`${name}.md`);
     expect(ownRecord(proj, "s2")).toBeNull();
+  });
+});
+
+describe("handing a record to someone", () => {
+  it("reads the recipient line, keeps it through the file, and puts their records first", () => {
+    const out = [BEGIN, "제목: 결제 재시도", "받는 사람: 민지, 준호", "한 일:", "- 재시도 넣음", "남은 일:", "- 시험 보강", END].join("\n");
+    const body = extractHandoff(out)!;
+    expect(body.to).toEqual(["민지", "준호"]);
+    expect(extractHandoff([BEGIN, "제목: x", "받는 사람: 없음", "한 일:", "- y", END].join("\n"))!.to).toBeUndefined();
+    expect(parseRecipients("@민지 및 준호")).toEqual(["민지", "준호"]);
+    const h = handoff({ folder: "web", to: ["Min Ji"] });
+    const back = parseHandoff(h.id, renderHandoff(h), 0);
+    expect(back.to).toEqual(["Min Ji"]);
+    expect(addressedTo(back, "minji")).toBe(true);
+    // a record for someone else's folder still reaches them first
+    const other = handoff({ id: "b", folder: "api", title: "다른 일" });
+    const picked = relevantHandoffs([other, back], "api", NOW, 5, "Min Ji");
+    expect(picked.map((x) => x.title)).toEqual([back.title, "다른 일"]);
+    expect(relevantHandoffs([other, back], "api", NOW, 5, "someone").map((x) => x.id)).toEqual(["b"]);
+    expect(contextBlock([back])).toContain("받는 사람: Min Ji");
   });
 });
