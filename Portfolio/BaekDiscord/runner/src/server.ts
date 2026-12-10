@@ -540,13 +540,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }
 
   /** Apply, keep as a branch, or discard the worktree of a finished session; the work-log entry keeps the outcome. */
-  function settleWorktree(entryId: string, action: "apply" | "discard" | "branch" | "pr"): WorkLogEntry {
+  function settleWorktree(entryId: string, action: "apply" | "merge" | "discard" | "branch" | "pr"): WorkLogEntry {
     const entry = worklog.get(entryId);
     if (!entry?.worktree) throw new RunnerError("not_found", `작업 공간이 있는 작업 내역 ${entryId} 없음`);
     if (sessions.get(entryId)?.status === "running") throw new RunnerError("busy", "세션이 아직 실행 중입니다");
     const next =
-      action === "apply"
-        ? applyWorktree(entry.worktree)
+      action === "apply" || action === "merge"
+        ? applyWorktree(entry.worktree, { markers: action === "merge" })
         : action === "branch"
           ? branchWorktree(entry.worktree, entry.name || entry.summary || entry.goal || "")
           : action === "pr"
@@ -554,7 +554,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
             : discardWorktree(entry.worktree);
     const updated = worklog.update(entryId, { worktree: next })!;
     broadcast({ type: "worklog_entry", entry: updated });
-    const verb = action === "apply" ? "적용" : action === "branch" ? "브랜치로 남기기" : action === "pr" ? "푸시·PR" : "버리기";
+    const verb = action === "apply" ? "적용" : action === "merge" ? "충돌 표시로 적용" : action === "branch" ? "브랜치로 남기기" : action === "pr" ? "푸시·PR" : "버리기";
     supervisor.log(next.error ? "warn" : "action", entryId, "human", next.error ? `작업 공간 ${verb} 실패: ${next.error}` : `작업 공간 ${verb}: ${next.branch}${next.commit ? ` @ ${next.commit.slice(0, 7)}` : ""}${next.prUrl ? ` · ${next.prUrl}` : ""}`);
     return updated;
   }
@@ -1375,8 +1375,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         supervisor.log("action", null, "human", `대기열에서 뺌: ${queueRoute[1]}`);
         return json(200, { jobs: queue.list() });
       }
-      const wtRoute = route.match(/^\/worktrees\/([A-Za-z0-9_-]{1,64})\/(apply|discard|branch|pr)$/);
-      if (wtRoute && req.method === "POST") return json(200, { entry: settleWorktree(wtRoute[1], wtRoute[2] as "apply" | "discard" | "branch" | "pr") });
+      const wtRoute = route.match(/^\/worktrees\/([A-Za-z0-9_-]{1,64})\/(apply|merge|discard|branch|pr)$/);
+      if (wtRoute && req.method === "POST") return json(200, { entry: settleWorktree(wtRoute[1], wtRoute[2] as "apply" | "merge" | "discard" | "branch" | "pr") });
       if (route === "/templates" && req.method === "GET") {
         const cwd = sessions.resolveCwd(url.searchParams.get("cwd") ?? undefined);
         const root = findTemplateRoot(cwd, cfg.cwdRoot);

@@ -162,6 +162,8 @@ export interface WorktreeInfo {
   /** The branch was pushed to origin; the pull request opened for it. */
   pushed?: boolean;
   prUrl?: string | null;
+  /** Files that changed on both sides when it was applied (3-way merge), with why. */
+  conflicts?: string[];
 }
 
 /** A shared instruction in a project's `.devhub/templates/<id>.md`. */

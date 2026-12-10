@@ -202,11 +202,61 @@ describe("worktrees", () => {
     fs.writeFileSync(path.join(repo, "app", "a.txt"), "changed meanwhile\n");
     const r = applyWorktree(wt);
     expect(r.state).toBe("kept");
-    expect(r.error).toMatch(/적용되지 않습니다/);
+    expect(r.error).toMatch(/충돌/);
+    expect(r.conflicts).toEqual(["app/a.txt (같은 줄이 양쪽에서 바뀜)"]);
     expect(fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8")).toBe("changed meanwhile\n");
     const gone = discardWorktree(r);
     expect(gone.state).toBe("discarded");
     expect(fs.existsSync(wt.path)).toBe(false);
+    sh(repo, "checkout", "--", ".");
+  });
+
+  it("merges 3-way when the original changed other lines meanwhile, without touching its index", () => {
+    fs.writeFileSync(path.join(repo, "app", "m.txt"), "1\n2\n3\n4\n5\n6\n7\n");
+    sh(repo, "add", "app/m.txt");
+    sh(repo, "commit", "-qm", "m");
+    const wt = createWorktree(path.join(repo, "app"), "s5");
+    fs.writeFileSync(path.join(wt.cwd, "m.txt"), "1 worktree\n2\n3\n4\n5\n6\n7\n");
+    fs.writeFileSync(path.join(wt.cwd, "added.txt"), "new\n");
+    // within the hunk's context lines (so the patch alone fails), but not the same line
+    fs.writeFileSync(path.join(repo, "app", "m.txt"), "1\n2\n3 original\n4\n5\n6\n7\n");
+    fs.writeFileSync(path.join(repo, "app", "staged.txt"), "staged by a person\n");
+    sh(repo, "add", "app/staged.txt");
+    const r = applyWorktree(wt);
+    expect(r).toMatchObject({ state: "applied", error: null, conflicts: [] });
+    expect(r.note).toMatch(/3-way/);
+    expect(fs.readFileSync(path.join(repo, "app", "m.txt"), "utf8")).toBe("1 worktree\n2\n3 original\n4\n5\n6\n7\n");
+    expect(fs.readFileSync(path.join(repo, "app", "added.txt"), "utf8")).toBe("new\n");
+    // the person's staged file is still the only thing in the index
+    expect(sh(repo, "diff", "--cached", "--name-only").trim()).toBe("app/staged.txt");
+    expect(fs.existsSync(wt.path)).toBe(false);
+    sh(repo, "reset", "-q");
+    fs.rmSync(path.join(repo, "app", "staged.txt"));
+    fs.rmSync(path.join(repo, "app", "added.txt"));
+    sh(repo, "checkout", "--", ".");
+  });
+
+  it("applies with conflict markers only when asked, and keeps the branch", () => {
+    const wt = createWorktree(path.join(repo, "app"), "s6");
+    fs.writeFileSync(path.join(wt.cwd, "a.txt"), "from worktree\n");
+    fs.writeFileSync(path.join(wt.cwd, "b.txt"), "clean new file\n");
+    fs.writeFileSync(path.join(repo, "app", "a.txt"), "changed meanwhile\n");
+    const first = applyWorktree(wt);
+    expect(first.state).toBe("kept");
+    expect(fs.existsSync(path.join(repo, "app", "b.txt"))).toBe(false); // nothing written while a file conflicts
+    const r = applyWorktree(first, { markers: true });
+    expect(r).toMatchObject({ state: "applied", conflicts: ["app/a.txt (같은 줄이 양쪽에서 바뀜)"] });
+    const text = fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8");
+    expect(text).toContain("<<<<<<< 원래 폴더");
+    expect(text).toContain("changed meanwhile");
+    expect(text).toContain("from worktree");
+    expect(text).toContain(">>>>>>> 작업 공간");
+    expect(fs.readFileSync(path.join(repo, "app", "b.txt"), "utf8")).toBe("clean new file\n");
+    expect(fs.existsSync(wt.path)).toBe(false);
+    expect(sh(repo, "branch", "--list", "devhub/s6").trim()).toContain("devhub/s6");
+    expect(sh(repo, "show", "devhub/s6:app/a.txt")).toBe("from worktree\n");
+    sh(repo, "branch", "-D", "devhub/s6");
+    fs.rmSync(path.join(repo, "app", "b.txt"));
     sh(repo, "checkout", "--", ".");
   });
 

@@ -7,7 +7,7 @@ import { runnerFetch } from "@/lib/runner/settings";
 
 const stateText: Record<WorktreeInfo["state"], string> = { kept: "따로 보관 중", applied: "원래 폴더에 적용함", discarded: "버림", branched: "브랜치로 남김" };
 
-type Action = "apply" | "branch" | "discard" | "pr";
+type Action = "apply" | "merge" | "branch" | "discard" | "pr";
 
 /**
  * A finished session that worked in its own worktree: its changes wait on a branch until they are
@@ -44,6 +44,15 @@ export function WorktreeLine({ entry, runner }: { entry: WorkLogEntry; runner: R
         </span>
       </div>
       {wt.note && <p className="mt-1 text-muted">{wt.note}</p>}
+      {!!wt.conflicts?.length && (
+        <ul className="mt-1 list-disc pl-4 text-warn">
+          {wt.conflicts.slice(0, 20).map((c) => (
+            <li key={c} className="break-all font-mono text-[11px]">
+              {c}
+            </li>
+          ))}
+        </ul>
+      )}
       {wt.state === "branched" && (
         <>
           {wt.prUrl ? (
@@ -76,6 +85,11 @@ export function WorktreeLine({ entry, runner }: { entry: WorkLogEntry; runner: R
             <button className="btn btn-primary min-h-9 text-xs" disabled={busy !== null} onClick={() => void act("apply")}>
               {busy === "apply" ? "적용하는 중…" : "원래 폴더에 적용"}
             </button>
+            {!!wt.conflicts?.length && (
+              <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void act("merge")} title="충돌한 파일에 <<<<<<< 표시를 넣어 적용하고, 원래 작업은 브랜치에 남깁니다">
+                {busy === "merge" ? "적용하는 중…" : "충돌 표시하고 적용"}
+              </button>
+            )}
             <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void act("branch")}>
               {busy === "branch" ? "커밋하는 중…" : "브랜치로 남기기"}
             </button>
