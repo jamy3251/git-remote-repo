@@ -64,6 +64,16 @@ describe("doctor", () => {
     expect(got.find((i) => i.kind === "crash")?.evidence).toContain("ValueError");
   });
 
+  it("does not take PowerShell's UnauthorizedAccess for a login problem, nor a redrawn screen for a loop", () => {
+    // what a real Codex conversation left on screen after it had already answered
+    const ps = ["+ CategoryInfo : 보안 오류: (:) [], PSSecurityException", "+ FullyQualifiedErrorId : UnauthorizedAccess"];
+    const tail = [...ps, "• 10.9.9", ...ps, "• 10.9.9", ...ps];
+    const done = base({ id: "cx", interactive: true, state: "waiting_input", stateReason: "응답 끝", lastOutputAt: NOW - 60_000 });
+    expect(findIssues([done], () => tail, NOW)).toEqual([]);
+    // the same lines while it is still working at it are a loop
+    expect(findIssues([{ ...done, state: "working" }], () => tail, NOW).map((i) => i.kind)).toEqual(["error-loop"]);
+  });
+
   it("uses the AI's diagnosis when it answers in shape, the rules otherwise", () => {
     const d = parseDiagnosis('설명 {"cause":"테스트 DB가 없음","fix":"DB를 띄우라고 지시","action":{"type":"send","text":"docker compose up -d db 후 다시 테스트"}} 끝', NOW);
     expect(d).toMatchObject({ by: "ai", action: { type: "send", text: expect.stringContaining("docker") } });

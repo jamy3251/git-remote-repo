@@ -55,7 +55,7 @@
 - 완료(2026-12-10): 역압 한도가 실제로는 없었음 → 클라이언트당 4MB(`RUNNER_OUTPUT_BACKLOG`) 넘으면 그 화면에만 출력을 건너뛰고, 따라잡으면 "일부를 건너뜀" 안내. 측정 `npm run bench:output -- 40`(이 PC, Windows ConPTY): 40MB 폭주 + 안 읽는 클라이언트 1개에서 러너 메모리 증가 한도 켬 +48MB / 끔 +174MB, 이벤트 루프 지연 최대 0.3초, 읽는 클라이언트는 전부 받음. ConPTY 자체가 0.4~2.5MB/s로 느려 그 이상은 러너가 아니라 터미널이 병목.
 
 ## Codex 세션의 구조화 신호
-- 완료(2026-11-28): Codex 0.15x hook(SessionStart·UserPromptSubmit·PermissionRequest·PostToolUse·Stop)을 실행별 `-c`로 붙여 확정 신호와 인계 기록 맥락을 받음. 실물 확인(0.154). 남은 것: Codex 권한 요청 자율 승인(Codex 승인 키 확인 필요, hook의 PermissionRequest decision 응답 활용 검토) **Priority:** P2. (Codex 세션 비용은 2026-11-30 완료)
+- 완료(2026-11-28): Codex 0.15x hook(SessionStart·UserPromptSubmit·PermissionRequest·PostToolUse·Stop)을 실행별 `-c`로 붙여 확정 신호와 인계 기록 맥락을 받음. 실물 확인(0.154). 완료(2026-12-10): Codex 권한 요청 자율 승인 — 같은 허용 목록(명령은 Bash 규칙으로, 연결 기호 거부; apply_patch는 고치는 파일이 모두 세션 폴더 안일 때만), `y`(이번만 허용)로 답함, 제안 규칙도 Bash 형식. 실물: 이 PC Codex 0.154는 `-a untrusted`에서도 npm·node 명령을 묻지 않고 실행해 승인 경로는 시험으로만 확인(실제 요청이 오는 설정에서 다시 볼 것). 같은 실물에서 관제 오탐 2개(PowerShell UnauthorizedAccess를 로그인 문제로, 다시 그려진 화면을 오류 반복으로) 고침. (Codex 세션 비용은 2026-11-30 완료)
 
 ## 자율 정책 허용 목록
 - 완료(2026-11-28): hook 권한 요청은 허용 목록(읽기 전용 도구, 세션 폴더 안 편집, 프로젝트 `.claude/settings.json`의 allow, deny 우선)에 있을 때만 자율 승인. 완료(2026-11-28): 승인 카드의 "승인하고 허용 목록에 추가"(가장 좁은 규칙을 저장소 `.claude/settings.json`에). 남은 것: hook 없는 세션(화면 판정)의 권한 메뉴는 여전히 엔진 제안 기준. **Priority:** P2.

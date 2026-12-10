@@ -74,7 +74,8 @@ const RECENT_MS = 30 * 60_000;
 const KEEP_FIXED_MS = 60 * 60_000;
 
 const ERROR_LINE = /\b(error|fail(?:ed|ure|s)?|exception|traceback|panic|fatal|cannot|could not|not found|denied|ENOENT|EADDRINUSE|ECONNREFUSED|TS\d{4})\b|오류|실패|에러/i;
-const LIMIT_LINE = /usage limit|rate limit|limit reached|429|too many requests|quota|credit balance|please (log ?in|login)|not logged in|unauthorized|401|authentication|한도|로그인/i;
+// "UnauthorizedAccess" is PowerShell's execution-policy error, not a login problem (found in a real Codex run).
+const LIMIT_LINE = /usage limit|rate limit|limit reached|\b429\b|too many requests|quota|credit balance|please (log ?in|login)|not logged in|unauthorized(?!access)|\b401\b|authentication (failed|required|error)|사용 한도|한도에 도달|로그인이 필요|로그인하세요/i;
 
 const norm = (line: string) =>
   line
@@ -126,7 +127,8 @@ export function findIssues(sessions: SessionInfo[], tail: (id: string, n: number
       out.push({ id: `limit:${s.id}`, kind: "limit", sessionId: s.id, severity: "high", title: `${name(s)} 사용 한도·로그인 문제: ${line.trim().slice(0, 80)}`, evidence: evidence(s.id) });
       continue;
     }
-    const loop = repeatedError(lines);
+    // A conversation's screen is redrawn whole, so one error shows up many times; it is a loop only while the AI still works at it.
+    const loop = s.interactive && s.state !== "working" ? null : repeatedError(lines);
     if (loop) out.push({ id: `error-loop:${s.id}`, kind: "error-loop", sessionId: s.id, severity: loop.count >= 5 ? "high" : "mid", title: `${name(s)} 같은 오류 ${loop.count}번: ${loop.line.slice(0, 80)}`, evidence: evidence(s.id) });
     if (s.state === "working" && s.lastOutputAt && now - s.lastOutputAt > STALL_MS) {
       out.push({ id: `stalled:${s.id}`, kind: "stalled", sessionId: s.id, severity: "mid", title: `${name(s)} ${Math.round((now - s.lastOutputAt) / 60_000)}분째 출력 없음 (일하는 중으로 보임)`, evidence: evidence(s.id) });
