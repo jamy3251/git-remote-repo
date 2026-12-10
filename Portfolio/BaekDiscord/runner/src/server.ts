@@ -30,6 +30,7 @@ import { AuthLockout, RateLimiter, clampString, clientKey, hostAllowed, isSafeId
 import { RunnerError, errorInfo, toErrorInfo, type ErrorCode } from "./errors.js";
 import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } from "./tunnelidle.js";
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
+import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
@@ -698,6 +699,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const pmRootOf = crewTask ? null : findPmRoot(entry.worktree?.original ?? entry.cwd, cfg.cwdRoot);
     if (pmRootOf) void pm.review(pmRootOf, entry);
     void notifier.emit("done", formatFinished(entry, s.mode === "pipe" ? resultText(entry.tail) : null));
+    if (!s.tags.includes("review")) cacao?.finished(s, s.mode === "pipe" ? resultText(entry.tail) : entry.summary || null);
     const auto = sessions.crossReviewOf(id);
     if (auto && s.status === "exited") {
       startReview(id, auto, "review", "system").catch((e) => supervisor.log("error", id, "system", `자동 교차검증 실패: ${(e as Error).message}`));
@@ -768,6 +770,22 @@ export function createRunnerServer(cfg: RunnerConfig) {
     // A slot is free: start what waits.
     setTimeout(drainQueue, 200);
   });
+  // CaCaoTalk as the control channel (docs/cacaotalk.md): events out, lookups·instructions·permission answers in.
+  const cacaoCfg = cacaoConfigFromEnv(process.env);
+  const cacao = cacaoCfg
+    ? new CacaoBridge(cacaoCfg, {
+        list: () => sessions.list(),
+        get: (id) => sessions.get(id),
+        tail: (id, n) => sessions.tail(id, n),
+        write: (id, data) => sessions.write(id, data),
+        isPermission: (id) => supervisor.hookKind(id) === "permission" || /^권한 요청/.test(sessions.get(id)?.stateReason ?? ""),
+        say: async (text) => (await chat.send(text)).text,
+        log: (level, id, message) => supervisor.log(level, id, "system", message),
+      })
+    : null;
+  const cacaoProblem = cacaoConfigProblem(process.env);
+  if (cacaoProblem) console.warn(`[devhub-runner] CaCaoTalk 연결 꺼짐: ${cacaoProblem}`);
+  else if (cacaoCfg) console.log(`[devhub-runner] CaCaoTalk: ${cacaoCfg.url} (연결 ${cacaoCfg.connectorId}, ${cacaoCfg.emails.length}명)`);
   sessions.on("created", (session: SessionInfo) => {
     const limit = sessions.maxMinutesOf(session.id);
     if (limit) {
@@ -820,8 +838,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
     // Reviewer sessions report through their verdict, not as work of their own.
     if (!session.tags.includes("review")) void notifier.emit("start", formatStarted(session));
+    if (!session.tags.includes("review")) cacao?.started(session);
   });
   sessions.on("updated", (session) => broadcast({ type: "updated", session }));
+  sessions.on("updated", (session) => cacao?.updated(session));
   sessions.on("removed", (id: string) => broadcast({ type: "removed", id }));
   // Links between AI conversations: an answer of one is typed into the other the moment it ends.
   const links = new LinkManager({
@@ -1074,6 +1094,26 @@ export function createRunnerServer(cfg: RunnerConfig) {
 
     if (lockout.isLocked(client)) return fail("auth_locked", "too many failed logins; try again later", { retryAfterMs: lockout.lockedFor(client) });
     // A connector URL carries its own key (no header possible): it opens the MCP tools only.
+    // CaCaoTalk's server, as the 개발 AI connection: its own API key, never the admin token (docs/cacaotalk.md).
+    if (route.startsWith("/cacaotalk/")) {
+      if (!cacao || !cacaoCfg) return fail("not_found", "CaCaoTalk 연결이 설정되지 않았습니다");
+      if (!tokenMatches(bearer(req, url), cacaoCfg.key)) {
+        const f = authFailed(client);
+        if (f.locked) supervisor.log("warn", null, "system", `CaCaoTalk 키 실패 반복으로 ${client} 잠금`);
+        return fail("auth_invalid", "invalid CaCaoTalk key", { remainingAttempts: f.remaining });
+      }
+      lockout.recordSuccess(client);
+      let body: unknown = null;
+      if (req.method === "POST") {
+        try {
+          body = await readJson(req, MAX_WS_MESSAGE);
+        } catch {
+          return fail("bad_request", "JSON body expected");
+        }
+      }
+      const r = await cacao.handle(route, req.method ?? "GET", body);
+      return r ? json(r.status, r.body) : fail("not_found", "not found");
+    }
     const keyed = /^\/mcp\/k\/([^/]+)$/.exec(route);
     if (keyed) {
       const k = mcpKey.get();
@@ -1125,6 +1165,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (route === "/tunnel" && req.method === "GET") return json(200, { status: tunnel.status() });
       if (route === "/products" && req.method === "GET") return json(200, await products.list(url.searchParams.get("refresh") === "1"));
       if (route === "/worklog" && req.method === "GET") return json(200, { entries: worklog.list(Number(url.searchParams.get("limit")) || 50) });
+      if (route === "/cacao" && req.method === "GET") return json(200, cacao ? { enabled: true, ...cacao.status() } : { enabled: false, problem: cacaoProblem });
       if (route === "/notify" && req.method === "GET") return json(200, { channels: notifier.names, events: notifyCfg.events, digestMin: notifyCfg.digestMin, briefingAt: notifyCfg.briefingAt ?? null });
       if (route === "/notify/briefing" && req.method === "POST") {
         if (!notifier.enabled) return fail("bad_request", "알림 채널이 없습니다. docs/notify.md를 보고 채널을 설정하세요.");

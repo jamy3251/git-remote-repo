@@ -27,6 +27,7 @@
  *   devhubctl notify briefing                    최근 24시간 인계 기록으로 팀 브리핑을 지금 보내기
  *   devhubctl kakao login [--port 7341]          카카오톡 "나에게 보내기" 로그인(브라우저에서 한 번 동의).
  *                                               NOTIFY_KAKAO_REST_KEY 필요, 토큰은 runner/.data/kakao.json 에 저장
+ *   devhubctl cacao                              CaCaoTalk 연결 상태 (보낸 알림·실패·열린 권한 요청)
  *   devhubctl links                              이어진 AI 대화창 연결 보기
  *   devhubctl link <from id> <to id> [--both] [--max 6] [--note "목적"] [--send-last]
  *                                               두 대화형 Claude·Codex 세션 잇기: from의 답이 끝나면 바로 to로 (docs/links.md)
@@ -313,6 +314,14 @@ async function main() {
     case "sessions": {
       const { sessions } = await api("GET", "/sessions");
       return flags.json ? asJson(sessions) : printSessions(sessions);
+    }
+    case "cacao": {
+      const st = await api("GET", "/cacao");
+      if (flags.json) return asJson(st);
+      if (!st.enabled) return console.log(st.problem ? `CaCaoTalk 연결 꺼짐: ${st.problem}` : "CaCaoTalk 연결 꺼짐 (CACAO_* 환경 변수 없음, docs/cacaotalk.md)");
+      console.log(`CaCaoTalk ${st.url} · 연결 ${st.connectorId} · ${st.emails.join(", ")}`);
+      console.log(`보낸 알림 ${st.sent} · 실패 ${st.failed}${st.lastError ? ` (${st.lastError})` : ""} · 답 기다리는 권한 요청 ${st.open.length}`);
+      return;
     }
     case "links":
     case "link":
