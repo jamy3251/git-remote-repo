@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionUsage, WorkLogEntry } from "../lib/runner/protocol";
-import { fmtTokens, fmtUsd, usageText, usageTotals } from "../lib/runner/usage";
+import { fmtTokens, fmtUsd, usageText, usageTotals, dailyUsage } from "../lib/runner/usage";
 
 const NOW = new Date(2026, 10, 28, 15, 0).getTime();
 const u = (costUsd: number, priced = true): SessionUsage => ({ inputTokens: 1000, outputTokens: 500, cacheReadTokens: 8000, cacheWriteTokens: 500, costUsd, models: ["claude-opus-5-5"], priced });
@@ -51,5 +51,13 @@ describe("usage totals", () => {
     expect(fmtUsd(0.42)).toBe("$0.42");
     expect(usageText(u(0.42))).toBe("10k 토큰 · $0.42");
     expect(usageText(u(0, false))).toBe("10k 토큰");
+  });
+});
+
+describe("daily usage", () => {
+  it("puts each session on its day, oldest first, with empty days at 0", () => {
+    const day = 24 * 60 * 60_000;
+    const got = dailyUsage([entry({ endedAt: NOW, usage: u(1) }), entry({ endedAt: NOW - day, usage: u(2) }), entry({ endedAt: NOW - 30 * day, usage: u(9) }), entry({ endedAt: NOW })], NOW, 3);
+    expect(got.map((d) => [d.day, d.costUsd, d.sessions])).toEqual([["11/26", 0, 0], ["11/27", 2, 1], ["11/28", 1, 1]]);
   });
 });

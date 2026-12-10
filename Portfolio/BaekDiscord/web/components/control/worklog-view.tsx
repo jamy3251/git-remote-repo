@@ -6,7 +6,7 @@ import type { RunnerApi } from "@/lib/runner/use-runner";
 import { fmtDuration, shortPath, sessionTitle } from "./labels";
 import { WorktreeLine } from "./worktree-line";
 import { CodePlaceLine } from "./code-place";
-import { fmtTokens, fmtUsd, usageText, usageTotals } from "@/lib/runner/usage";
+import { fmtTokens, fmtUsd, usageText, usageTotals, dailyUsage } from "@/lib/runner/usage";
 
 /** A new task to pre-fill (past instruction, or a fix for review findings). */
 export interface DraftRequest {
@@ -62,6 +62,7 @@ export function WorkLogView({ runner, onDraft, onPlaybook, className = "" }: Pro
 
   const [now] = useState(() => Date.now());
   const usage = useMemo(() => usageTotals(folder === "all" ? worklog : worklog.filter((e) => e.cwd === folder), now), [worklog, folder, now]);
+  const daily = useMemo(() => dailyUsage(folder === "all" ? worklog : worklog.filter((e) => e.cwd === folder), now), [worklog, folder, now]);
 
   return (
     <section className={`card ${className}`}>
@@ -95,6 +96,7 @@ export function WorkLogView({ runner, onDraft, onPlaybook, className = "" }: Pro
                 .join(" · ")}
             </span>
           )}
+          <DailyBars days={daily} />
           <span className="basis-full text-[11px] text-muted">Claude 세션의 토큰을 API 정가로 계산한 추정치입니다. 구독 요금제에서는 실제 청구액이 아닙니다.</span>
         </div>
       )}
@@ -321,5 +323,39 @@ function ReviewCard({ review: r, onFix }: { review: CrossReview; onFix?: () => v
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * 14 days, one bar a day (today on the right); hover or tap a bar for the figure. Estimated cost when
+ * any day has one, tokens otherwise (Codex without prices set has tokens but no cost).
+ */
+function DailyBars({ days }: { days: ReturnType<typeof dailyUsage> }) {
+  const byCost = days.some((d) => d.costUsd > 0);
+  const value = (d: (typeof days)[number]) => (byCost ? d.costUsd : d.tokens);
+  const fmt = (n: number) => (byCost ? fmtUsd(n) : `${fmtTokens(n)} 토큰`);
+  const max = Math.max(...days.map(value));
+  if (max <= 0) return null;
+  return (
+    <figure className="basis-full" aria-label={byCost ? "최근 14일 하루 추정 비용" : "최근 14일 하루 토큰"}>
+      <div className="flex h-10 items-end gap-[2px]" role="list">
+        {days.map((d) => (
+          <div
+            key={d.at}
+            role="listitem"
+            className="group flex h-full flex-1 items-end"
+            title={`${d.day} · ${fmt(value(d))} · 세션 ${d.sessions}개`}
+            aria-label={`${d.day} ${fmt(value(d))}, 세션 ${d.sessions}개`}
+          >
+            <div className="w-full rounded-t bg-accent/70 group-hover:bg-accent" style={{ height: value(d) > 0 ? `${Math.max(6, (value(d) / max) * 100)}%` : "1px" }} />
+          </div>
+        ))}
+      </div>
+      <figcaption className="mt-0.5 flex justify-between text-[10px] text-muted tabular-nums">
+        <span>{days[0].day}</span>
+        <span>14일 {byCost ? "추정 비용" : "토큰"} · 가장 많은 날 {fmt(max)}</span>
+        <span>오늘</span>
+      </figcaption>
+    </figure>
   );
 }

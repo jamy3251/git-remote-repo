@@ -59,3 +59,28 @@ export function usageTotals(entries: WorkLogEntry[], now: number): { today: Usag
   const byAuthor = [...people.entries()].map(([author, b]) => ({ author, ...b })).sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens);
   return { today, week, byAuthor };
 }
+
+/** The last `days` days, oldest first, each with its sessions' estimated cost (days without any are 0). */
+export function dailyUsage(entries: WorkLogEntry[], now: number, days = 14): Array<{ day: string; at: number; costUsd: number; tokens: number; sessions: number }> {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const out = Array.from({ length: days }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(d.getDate() - (days - 1 - i));
+    return { day: `${d.getMonth() + 1}/${d.getDate()}`, at: d.getTime(), costUsd: 0, tokens: 0, sessions: 0 };
+  });
+  for (const e of entries) {
+    if (!e.usage) continue;
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (e.endedAt >= out[i].at) {
+        if (i === out.length - 1 || e.endedAt < out[i + 1].at) {
+          out[i].costUsd += e.usage.costUsd;
+          out[i].tokens += totalTokens(e.usage);
+          out[i].sessions += 1;
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
