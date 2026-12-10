@@ -34,6 +34,14 @@ export interface ChatOptions {
   crew?: ChatCrew;
   /** Links between AI conversations. Each returns a short text for the model. */
   links?: ChatLinks;
+  /** The overall watch over every session: problems found, their causes and fixes (doctor.ts). */
+  doctor?: ChatDoctor;
+}
+
+export interface ChatDoctor {
+  status: () => Promise<string>;
+  diagnose: (issue: string) => Promise<string>;
+  fix: (issue: string) => Promise<string>;
 }
 
 export interface ChatLinks {
@@ -97,6 +105,9 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - crew_start {"root":"...","task":"<작업 id>"} — 차례가 온 작업 하나 시작. 사용자가 시작하라고 했을 때만.
 - crew_start_ready {"root":"..."} — 차례가 온 작업 모두 시작. 사용자가 시작하라고 했을 때만.
 - pm_review {"root":"..."} — PM에게 지금 계획을 다시 보게 함.
+- doctor {} — 관제 총괄: 모든 세션을 한 번에 점검해 문제(비정상 종료, 같은 오류 반복, 멈춤, 사용 한도·로그인, 오래 기다림, 같은 폴더 겹침)와 진단·해결책을 보여 줌. "상황 어때", "문제 있어?", "왜 안 돼", "막힌 거"에 먼저 쓰세요.
+- doctor_diagnose {"issue":"<문제 id>"} — 그 문제의 원인과 해결책을 판단 엔진으로 진단.
+- doctor_fix {"issue":"<문제 id>"} — 진단한 조치(세션에 메시지·멈추고 메시지·이어받아 재시작)를 실행. 사용자가 고치라고 했을 때만.
 - link_status {} — 이어져 있는 AI 대화창 연결(id, 방향, 주고받은 횟수, 최근 답).
 - link_sessions {"from":"<세션 id>","to":"<세션 id>","both":true,"maxTurns":6,"note":"목적 한 줄","sendLast":false} — 두 대화형 Claude·Codex 세션을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지가 됨. both면 왕복. sendLast면 from의 마지막 답부터 바로 보냄. "이어줘", "서로 얘기하게 해", "저쪽 의견 받아와"에. 세션 id는 list_sessions로 확인.
 - unlink_sessions {"id":"<연결 id>"} — 연결 끊기.
@@ -309,6 +320,12 @@ export class ControlChat {
       }
       case "pm_status":
         return this.opts.pm ? this.opts.pm.status() : "PM을 쓸 수 없습니다";
+      case "doctor":
+        return this.opts.doctor ? this.opts.doctor.status() : "관제 총괄을 쓸 수 없습니다";
+      case "doctor_diagnose":
+        return this.opts.doctor ? this.opts.doctor.diagnose(String(args.issue ?? "")) : "관제 총괄을 쓸 수 없습니다";
+      case "doctor_fix":
+        return this.opts.doctor ? this.opts.doctor.fix(String(args.issue ?? "")) : "관제 총괄을 쓸 수 없습니다";
       case "link_status":
         return this.opts.links ? this.opts.links.status() : "연결을 쓸 수 없습니다";
       case "link_sessions": {

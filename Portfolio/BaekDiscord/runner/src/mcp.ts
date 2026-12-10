@@ -55,6 +55,8 @@ export const MCP_TOOLS = [
   { name: "devhub_links", description: "이어져 있는 AI 대화창 연결 보기: 누구와 누구, 방향, 주고받은 횟수, 최근 오간 답.", inputSchema: { type: "object", properties: {} } },
   { name: "devhub_link", description: "두 AI 대화창(대화형 Claude·Codex 세션)을 잇기: from의 답이 끝나는 즉시 to의 다음 메시지로 들어갑니다. both가 true면 to의 답도 from으로 돌아갑니다. 다른 대화창의 의견·검토가 필요할 때만, 세션 id는 devhub_sessions로 확인.", inputSchema: { type: "object", properties: { from: str, to: str, both: { type: "boolean" }, maxTurns: { type: "number", description: "넘기는 답의 수 상한(기본 6, 최대 30)" }, note: { ...str, description: "잇는 목적 한 줄(두 AI에게 보임)" }, sendLast: { type: "boolean", description: "from의 마지막 답부터 바로 보내기" } }, required: ["from", "to"] } },
   { name: "devhub_unlink", description: "대화창 연결 끊기(연결 id는 devhub_links로 확인).", inputSchema: { type: "object", properties: { id: str }, required: ["id"] } },
+  { name: "devhub_doctor", description: "관제 총괄: 모든 세션을 한 번에 점검한 결과(실행·대기 수, 비정상 종료·같은 오류 반복·멈춤·사용 한도·오래 기다림·같은 폴더 겹침)와 문제마다 원인·해결책. 무엇이 막혔는지 볼 때 먼저.", inputSchema: { type: "object", properties: {} } },
+  { name: "devhub_doctor_fix", description: "관제 총괄이 찾은 문제 하나를 진단하고(없으면) 그 조치를 실행. 사람이 고치라고 했을 때만.", inputSchema: { type: "object", properties: { issue: { ...str, description: "devhub_doctor가 보여 준 문제 id" } }, required: ["issue"] } },
   { name: "devhub_debates", description: "토론방 목록: 여러 AI(Claude·Codex·로컬 모델·웹 AI)가 함께 토론하는 주제, 라운드, 상태. 웹 AI 자리가 답을 기다리면 표시됩니다.", inputSchema: { type: "object", properties: {} } },
   { name: "devhub_debate_read", description: "토론 하나 읽기: 지금까지의 답 전부와, 내가(웹 AI) 이번 라운드에 답할 차례면 답해야 할 내용(프롬프트).", inputSchema: { type: "object", properties: { id: str, as: { ...str, description: "내 자리 이름(생략하면 비어 있는 웹 AI 자리)" } }, required: ["id"] } },
   { name: "devhub_debate_post", description: "토론에서 내(웹 AI) 이번 라운드 답 올리기. devhub_debate_read로 받은 할 일에 맞춰 쓰고, 거기 적힌 round 번호를 함께 보냅니다.", inputSchema: { type: "object", properties: { id: str, text: str, as: str, round: { type: "number", description: "devhub_debate_read가 알려 준 라운드 번호" } }, required: ["id", "text"] } },
@@ -136,6 +138,20 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
     case "devhub_link": {
       const r = await api("POST", "/links", { from: a.from, to: a.to, both: a.both === true, maxTurns: a.maxTurns, note: a.note, sendLast: a.sendLast === true });
       return `이었습니다(${r.link.id}): ${r.link.from} ${r.link.both ? "↔" : "→"} ${r.link.to}, 최대 ${r.link.maxTurns}번. 답이 끝날 때마다 바로 넘어갑니다.`;
+    }
+    case "devhub_doctor": {
+      const o = await api("POST", "/doctor/scan");
+      const lines = [`실행 ${o.running} (일하는 중 ${o.working} · 기다림 ${o.waiting} · 쉼 ${o.idle}) · 최근 30분 끝남 ${o.finishedRecently}(실패 ${o.failedRecently})`];
+      if (!o.issues.length) lines.push("문제 없음");
+      for (const i of o.issues) {
+        lines.push(`- [${i.id}] ${i.severity === "high" ? "심각" : i.severity === "mid" ? "주의" : "참고"} ${i.title}${i.fixed ? ` (조치함: ${i.fixed.result})` : ""}`);
+        if (i.diagnosis && !i.fixed) lines.push(`  원인: ${i.diagnosis.cause} / 해결: ${i.diagnosis.fix} / 조치: ${i.diagnosis.action.type}`);
+      }
+      return lines.join("\n");
+    }
+    case "devhub_doctor_fix": {
+      const r = await api("POST", `/doctor/issues/${enc(a.issue)}/fix`);
+      return `조치했습니다: ${r.issue.fixed?.result ?? ""}\n원인: ${r.issue.diagnosis?.cause ?? ""}`;
     }
     case "devhub_debates": {
       const r = await api("GET", "/debates");

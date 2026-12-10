@@ -12,6 +12,7 @@ import { QueueBar } from "@/components/control/queue-bar";
 import { LinksBar } from "@/components/control/links-bar";
 import { TakeoverView } from "@/components/control/takeover-view";
 import { DebateView } from "@/components/control/debate-view";
+import { DoctorBar } from "@/components/control/doctor-bar";
 import { PmView } from "@/components/control/pm-view";
 import { CatchupBar } from "@/components/control/catchup-bar";
 import { CrewView } from "@/components/control/crew-view";
@@ -123,6 +124,7 @@ export function ControlView() {
       {tab === "chat" && <RoomView runner={runner} onOpenTerminal={setTermId} onOpenLog={() => openSection("log")} />}
       {tab === "work" && (
         <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
+          <DoctorBar runner={runner} onOpenTerminal={setTermId} />
           <CatchupBar runner={runner} />
           <QueueBar runner={runner} />
           <SessionsSection runner={runner} />

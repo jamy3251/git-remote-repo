@@ -33,6 +33,7 @@ import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
 import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
 import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
+import { Doctor } from "./doctor.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
@@ -317,6 +318,53 @@ export function createRunnerServer(cfg: RunnerConfig) {
     playbook: (q) => playbook.search(q, 5),
     liveFolders: () => listFolder(cfg.cwdRoot, null, folderContext()).live,
     overlaps: (cwd) => findOverlaps(cwd, sessions.list(), cfg.cwdRoot),
+    doctor: {
+      status: async () => {
+        await doctor.scan();
+        return doctor.text();
+      },
+      diagnose: async (id) => {
+        const i = await doctor.diagnose(id);
+        return `원인: ${i.diagnosis?.cause}\n해결: ${i.diagnosis?.fix}\n조치: ${i.diagnosis?.action.type}`;
+      },
+      fix: async (id) => (await doctor.fix(id)).fixed?.result ?? "조치함",
+    },
+  });
+  // The overall watch: every session at once, problems found, diagnosed and fixed with a yes (doctor.ts).
+  const doctor = new Doctor({
+    list: () => sessions.list(),
+    tail: (id, n) => sessions.tail(id, n),
+    complete: (system, prompt) => brain.complete(system, [{ role: "user", content: prompt }]),
+    playbook: (q) => playbook.search(q, 3),
+    send: (id, text) => sessions.write(id, `${text}\r`),
+    interrupt: (id) => sessions.write(id, "\x1b"),
+    restart: (id, note) => {
+      const s = sessions.get(id);
+      if (!s) throw new Error("그 세션이 없습니다");
+      const message = note ? `${note}${s.promptLine ? ` (원래 지시: ${s.promptLine})` : ""}` : (s.promptLine ?? undefined);
+      const interactive = s.interactive && (s.agent === "claude" || s.agent === "codex");
+      const req: CreateSessionRequest = {
+        preset: s.preset,
+        cwd: s.cwd,
+        name: `${s.name} (다시)`,
+        goal: s.goal ?? undefined,
+        tags: [...s.tags.filter((t) => !t.startsWith("doctor")), "doctor-restart"],
+        policy: s.policy,
+        ...(interactive
+          ? { initialMessage: message, ...(s.agent === "claude" && s.claudeSessionId ? { resume: s.claudeSessionId } : {}) }
+          : { prompt: [note, s.promptLine].filter(Boolean).join("\n\n") || "직전 세션이 비정상 종료됐습니다. 원인을 확인하고 하던 일을 이어서 하세요." }),
+        ...(s.preset === "custom" ? { command: s.command } : {}),
+      };
+      if (s.status === "running") sessions.kill(id);
+      const r = startSession(req, "system", "관제 재시작");
+      if ("overlaps" in r) throw new Error(overlapMessage(r.overlaps));
+      if ("queued" in r) return "대기열에 넣었습니다";
+      broadcast({ type: "created", session: r.session });
+      return `다시 시작했습니다: ${r.session.id}${req.resume ? " (같은 대화를 이어서)" : ""}`;
+    },
+    notify: (text) => void notifier.send(text, "wait").catch(() => {}),
+    log: (level, sid, text) => supervisor.log(level, sid, "supervisor", text),
+    auto: process.env.DOCTOR_AUTO === "1",
   });
   let boundTunnelPort = 0;
   const tunnel = new TunnelManager({ port: () => boundTunnelPort, token: cfg.token, dashboardPath: cfg.dashboardPath, ngrokDomain: cfg.ngrokDomain ?? null });
@@ -969,6 +1017,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   scheduleBriefing();
   tunnel.on("warn", (m: string) => supervisor.log("warn", null, "system", m));
   supervisor.start();
+  if (process.env.DOCTOR !== "off") doctor.start(Number(process.env.DOCTOR_INTERVAL_MS) > 0 ? Number(process.env.DOCTOR_INTERVAL_MS) : 30_000);
 
   const authFailed = (client: string): { locked: boolean; remaining: number } => lockout.recordFailure(client);
   /** Unexpected failures: the masked detail goes to the event log only, the client gets the trace id. */
@@ -1383,6 +1432,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if ("queued" in r) return json(202, { queued: r.queued });
         broadcast({ type: "created", session: r.session });
         return json(201, { session: r.session });
+      }
+      if (route === "/doctor" && req.method === "GET") return json(200, doctor.overview());
+      if (route === "/doctor/scan" && req.method === "POST") {
+        await doctor.scan();
+        return json(200, doctor.overview());
+      }
+      const docRoute = route.match(/^\/doctor\/issues\/([A-Za-z0-9_:,-]{1,200})\/(diagnose|fix)$/);
+      if (docRoute && req.method === "POST") {
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "doctor rate limit");
+        try {
+          const id = decodeURIComponent(docRoute[1]);
+          const issue = docRoute[2] === "diagnose" ? await doctor.diagnose(id) : await doctor.fix(id, "human");
+          return json(200, { issue, overview: doctor.overview() });
+        } catch (e) {
+          if (e instanceof RunnerError) throw e;
+          return fail("bad_request", (e as Error).message);
+        }
       }
       if (route === "/debates" && req.method === "GET") return json(200, { debates: debates.list(), local: localModel });
       if (route === "/debates" && req.method === "POST") {
@@ -1929,6 +1995,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         for (const t of limitTimers.values()) clearTimeout(t);
         for (const t of budgetTimers.values()) clearInterval(t);
         supervisor.stop();
+        doctor.stop();
         links.close();
         tunnel.stop();
         sessions.killAll();
