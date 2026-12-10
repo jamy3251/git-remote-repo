@@ -76,7 +76,7 @@ describe("handoff records from a running runner", () => {
   });
 
   it("a project that has not opted in has no records and gets no file", async () => {
-    expect(await get<{ projects: HandoffProject[] }>(`/handoffs?cwd=${encodeURIComponent(api)}`)).toEqual({ projects: [] });
+    expect(await get<{ projects: HandoffProject[] }>(`/handoffs?cwd=${encodeURIComponent(api)}`)).toEqual({ projects: [], conversations: { sessions: 0, wrote: 0 } });
     await runAndWait({ preset: "custom", command: `node "${speaker}"`, cwd: plain });
     expect(fs.existsSync(path.join(plain, ".devhub"))).toBe(false);
     expect(fs.existsSync(path.join(scratch, ".devhub"))).toBe(false);
@@ -87,7 +87,7 @@ describe("handoff records from a running runner", () => {
     expect((await post("/handoffs/init", { cwd: path.dirname(scratch) })).status).toBe(403);
     const r = await post("/handoffs/init", { cwd: proj });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ projects: [{ root: proj, entries: [] }] });
+    expect(await r.json()).toMatchObject({ projects: [{ root: proj, entries: [] }] });
     expect(fs.existsSync(path.join(proj, ".devhub", "README.md"))).toBe(true);
   });
 

@@ -8,6 +8,8 @@ import type { Handoff, HandoffProject } from "./protocol";
 
 export interface HandoffResponse {
   projects: HandoffProject[];
+  /** Conversations that changed files, and how many wrote their own record. */
+  conversations?: { sessions: number; wrote: number };
 }
 
 /** Last part of a folder path, for either slash. */

@@ -7,7 +7,7 @@ import { runnerFetch } from "@/lib/runner/settings";
 import { HANDOFF_SECTIONS, authorsOf, continuePrompt, openWork, preview, projectName, projectSummary, recordFolder, takeoverPrompt, type HandoffResponse } from "@/lib/runner/handoff";
 import type { DraftRequest } from "./worklog-view";
 
-type Load = { state: "loading" } | { state: "ready"; projects: HandoffProject[] } | { state: "error"; message: string };
+type Load = { state: "loading" } | { state: "ready"; projects: HandoffProject[]; conversations?: { sessions: number; wrote: number } } | { state: "error"; message: string };
 
 const dateText = (ts: number) => new Date(ts).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
 
@@ -29,7 +29,7 @@ export function HandoffView({ runner, onDraft, className = "" }: { runner: Runne
     if (!open || demo) return;
     let stale = false;
     runnerFetch<HandoffResponse>(settings, "/handoffs")
-      .then((r) => !stale && setLoad({ state: "ready", projects: r.projects }))
+      .then((r) => !stale && setLoad({ state: "ready", projects: r.projects, conversations: r.conversations }))
       .catch((e: Error) => !stale && setLoad({ state: "error", message: e.message }));
     return () => {
       stale = true;
@@ -46,6 +46,11 @@ export function HandoffView({ runner, onDraft, className = "" }: { runner: Runne
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-border px-3 py-2.5">
         <h2 className="text-sm font-medium">인계 기록</h2>
         <span className="text-xs text-muted">세션이 끝날 때 프로젝트에 남기는 기록. 다음 세션이 먼저 읽습니다.</span>
+        {open && load.state === "ready" && load.conversations && load.conversations.sessions > 0 && (
+          <span className="ml-auto text-[11px] text-muted" title="파일을 바꾼 대화형 세션 중 스스로 기록 파일을 남긴 비율">
+            대화창이 직접 남긴 기록 {load.conversations.wrote}/{load.conversations.sessions}
+          </span>
+        )}
       </header>
       {!open && <p className="px-3 py-6 text-center text-sm text-muted">러너에 연결되면 표시됩니다</p>}
       {open && load.state === "loading" && <p className="px-3 py-6 text-center text-sm text-muted">읽는 중…</p>}

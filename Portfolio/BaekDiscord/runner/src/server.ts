@@ -849,6 +849,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }
 
   /** Records of the project `cwd` belongs to, or of every project the runner has worked in. */
+  /**
+   * Do conversations (interactive sessions, told to write their own record file) actually write it?
+   * Counted over finished ones that changed files in a project that keeps records (TODOS 인계 기록 후속).
+   */
+  function conversationRecordRate(): { sessions: number; wrote: number } {
+    let n = 0;
+    let wrote = 0;
+    for (const e of worklog.list(500)) {
+      if (!["claude", "claude-continue", "codex"].includes(e.preset) || !e.git?.files.length) continue;
+      const root = findHandoffRoot(e.worktree?.original ?? e.cwd, cfg.cwdRoot);
+      if (!root) continue;
+      n += 1;
+      if (ownRecord(root, e.id)) wrote += 1;
+    }
+    return { sessions: n, wrote };
+  }
+
   function handoffProjects(cwdInput: string | null): HandoffProject[] {
     const folders = cwdInput ? [sessions.resolveCwd(cwdInput)] : [...sessions.list().map((s) => s.cwd), ...worklog.list(300).map((e) => e.worktree?.original ?? e.cwd)];
     const roots = new Set<string>();
@@ -1423,7 +1440,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const results = await sendDigest();
         return json(200, { results: results ?? [], sent: results !== null });
       }
-      if (route === "/handoffs" && req.method === "GET") return json(200, { projects: handoffProjects(url.searchParams.get("cwd")) });
+      if (route === "/handoffs" && req.method === "GET") return json(200, { projects: handoffProjects(url.searchParams.get("cwd")), conversations: conversationRecordRate() });
       if (route === "/where" && req.method === "GET") {
         const cwd = url.searchParams.get("cwd");
         if (!cwd) return fail("bad_request", "cwd required");
