@@ -14,7 +14,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "eval:supervisor": "tsx src/eval-supervisor-cli.ts"
+    "eval:supervisor": "tsx src/eval-supervisor-cli.ts",
+    "bench:output": "tsx scripts/bench-output.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

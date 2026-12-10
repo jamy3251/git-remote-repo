@@ -58,9 +58,7 @@
 - **Effort:** 사람 M / CC S. **Priority:** P3.
 
 ## 출력 방송 성능 측정
-- **What:** 세션 출력이 폭주할 때 러너 메모리와 지연을 재는 측정.
-- **Context:** 역압 한도(클라이언트당 4MB)는 넣지만 실제 수치는 없다. 이 PC는 메모리 부족 이력이 있다.
-- **Effort:** 사람 S / CC S. **Priority:** P3.
+- 완료(2026-12-10): 역압 한도가 실제로는 없었음 → 클라이언트당 4MB(`RUNNER_OUTPUT_BACKLOG`) 넘으면 그 화면에만 출력을 건너뛰고, 따라잡으면 "일부를 건너뜀" 안내. 측정 `npm run bench:output -- 40`(이 PC, Windows ConPTY): 40MB 폭주 + 안 읽는 클라이언트 1개에서 러너 메모리 증가 한도 켬 +48MB / 끔 +174MB, 이벤트 루프 지연 최대 0.3초, 읽는 클라이언트는 전부 받음. ConPTY 자체가 0.4~2.5MB/s로 느려 그 이상은 러너가 아니라 터미널이 병목.
 
 ## Codex 세션의 구조화 신호
 - 완료(2026-11-28): Codex 0.15x hook(SessionStart·UserPromptSubmit·PermissionRequest·PostToolUse·Stop)을 실행별 `-c`로 붙여 확정 신호와 인계 기록 맥락을 받음. 실물 확인(0.154). 남은 것: Codex 권한 요청 자율 승인(Codex 승인 키 확인 필요, hook의 PermissionRequest decision 응답 활용 검토) **Priority:** P2. (Codex 세션 비용은 2026-11-30 완료)

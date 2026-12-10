@@ -91,7 +91,13 @@ interface ClientState {
   listener: Listener;
   /** Answered the last server ping. */
   alive: boolean;
+  /** Sessions whose output was skipped for this client because it could not keep up. */
+  skipped?: Set<string>;
 }
+
+/** A client that has this much unsent is too slow: its terminal output is skipped (not queued) until it catches up. */
+export const OUTPUT_BACKLOG_MAX = Number(process.env.RUNNER_OUTPUT_BACKLOG ?? 4 * 1024 * 1024) || 4 * 1024 * 1024;
+const OUTPUT_SKIP_NOTE = "\r\n\x1b[33m[DevHub] 출력이 너무 빨라 이 화면에서 일부를 건너뛰었습니다. 세션을 다시 열면 최근 기록이 보입니다.\x1b[0m\r\n";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -854,7 +860,18 @@ export function createRunnerServer(cfg: RunnerConfig) {
     for (const c of clients) if (c.authed && (!filter || filter(c))) send(c, msg);
   };
 
-  sessions.on("output", (id: string, data: string) => broadcast({ type: "output", id, data }, (c) => c.attached.has(id)));
+  // Terminal output is the one stream that can flood: a slow client (a phone on a weak line) gets gaps, never an unbounded queue.
+  sessions.on("output", (id: string, data: string) => {
+    for (const c of clients) {
+      if (!c.authed || !c.attached.has(id) || c.ws.readyState !== WebSocket.OPEN) continue;
+      if (c.ws.bufferedAmount > OUTPUT_BACKLOG_MAX) {
+        (c.skipped ??= new Set()).add(id);
+        continue;
+      }
+      if (c.skipped?.delete(id)) send(c, { type: "output", id, data: OUTPUT_SKIP_NOTE });
+      send(c, { type: "output", id, data });
+    }
+  });
   sessions.on("exit", (id: string, exitCode: number | null, status) => {
     broadcast({ type: "exit", id, exitCode, status });
     clearTimeout(limitTimers.get(id));
@@ -1017,6 +1034,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
         continue;
       }
       c.alive = false;
+      // A client that caught up after a flood hears that it missed some, even when no new output comes.
+      if (c.skipped?.size && c.ws.bufferedAmount < OUTPUT_BACKLOG_MAX / 4) {
+        for (const id of c.skipped) send(c, { type: "output", id, data: OUTPUT_SKIP_NOTE });
+        c.skipped.clear();
+      }
       try {
         c.ws.ping();
       } catch {

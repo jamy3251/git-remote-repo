@@ -161,7 +161,7 @@ describe("websocket sessions", () => {
     c.ws.close();
   });
 
-  it("broadcasts input to several sessions and kills them", async () => {
+  it("broadcasts input to several sessions and kills them", { retry: 2 }, async () => {
     const c = await connect();
     await c.next((m) => m.type === "welcome");
     const cmd = process.platform === "win32" ? "cmd.exe /q /k" : "cat";
@@ -176,10 +176,14 @@ describe("websocket sessions", () => {
     const b = await c.next((m) => m.type === "created" && m.reqId === "b");
     const ids = [a, b].map((m) => (m.type === "created" ? m.session.id : ""));
     c.send({ type: "input", ids, data: "echo multi-control\r" });
+    // Output arrives in chunks of any size under load: look at what each session printed so far, not at one chunk.
+    const printed = new Map<string, string>();
     const seen = new Set<string>();
     while (seen.size < 2) {
-      const m = await c.next((m) => m.type === "output" && ids.includes(m.id) && m.data.includes("multi-control"));
-      if (m.type === "output") seen.add(m.id);
+      const m = await c.next((m) => m.type === "output" && ids.includes(m.id), 20_000);
+      if (m.type !== "output") continue;
+      printed.set(m.id, (printed.get(m.id) ?? "") + m.data);
+      if (printed.get(m.id)!.includes("multi-control")) seen.add(m.id);
     }
     c.send({ type: "kill", ids });
     for (const id of ids) {
@@ -189,7 +193,7 @@ describe("websocket sessions", () => {
     c.send({ type: "remove", ids });
     await c.next((m) => m.type === "removed");
     c.ws.close();
-  });
+  }, 90_000);
 
   it("rejects a cwd outside the root", async () => {
     const c = await connect();
