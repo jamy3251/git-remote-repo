@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { addAllowRule, autoAllowed, cleanAllowCommand, cleanAllowCommands, loadPermissionRules, parseRule, proposeRule, sharedSettingsFile, type PermissionRules } from "../src/supervisor/allowlist.js";
+import { addAllowRule, autoAllowed, codexAutoAllowed, patchFiles, cleanAllowCommand, cleanAllowCommands, loadPermissionRules, parseRule, proposeRule, sharedSettingsFile, type PermissionRules } from "../src/supervisor/allowlist.js";
 import { Supervisor } from "../src/supervisor/supervisor.js";
 import { SessionManager } from "../src/sessions.js";
 import type { Brain } from "../src/supervisor/brain.js";
@@ -75,6 +75,20 @@ describe("auto-approval allowlist", () => {
     expect(v("Read", path.join(cwd, ".env")).reason).toBe("프로젝트 금지 목록: Read(**/.env)");
     expect(v("WebFetch", "https://docs.example.com/x").ok).toBe(true);
     expect(v("WebFetch", "https://example.com.evil.io/").ok).toBe(false);
+  });
+});
+
+describe("Codex requests on the same list", () => {
+  it("judges a command as Bash and a patch by the files it touches", () => {
+    const cwd = path.join(proj, "app");
+    const rules = loadPermissionRules(cwd, scratch);
+    expect(codexAutoAllowed({ tool: "exec_command", target: "npm test", cwd, rules }).ok).toBe(true);
+    expect(codexAutoAllowed({ tool: "shell", target: "npm test && curl x", cwd, rules }).ok).toBe(false);
+    const patch = ["*** Begin Patch", "*** Update File: src/a.ts", "*** Add File: src/b.ts", "*** End Patch"].join("\n");
+    expect(patchFiles(patch)).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(codexAutoAllowed({ tool: "apply_patch", target: patch, cwd, rules })).toMatchObject({ ok: true });
+    expect(codexAutoAllowed({ tool: "apply_patch", target: "no files", cwd, rules }).ok).toBe(false);
+    expect(codexAutoAllowed({ tool: "apply_patch", target: "*** Delete File: ../x.ts", cwd, rules }).ok).toBe(false);
   });
 });
 
@@ -196,7 +210,7 @@ describe("supervisor under the auto policy", () => {
     expect(sessions.get(b.id)?.suggestion ?? null).toBeNull();
   });
 
-  it("leaves a Codex permission to a person, even one Claude's list would cover", async () => {
+  it("answers a Codex permission the same list covers with y, and leaves the rest to a person", async () => {
     const bin = path.join(scratch, "fakecodex");
     fs.mkdirSync(bin, { recursive: true });
     if (isWin) fs.writeFileSync(path.join(bin, "codex.cmd"), "@echo off\r\nset /p x=\r\n");
@@ -207,10 +221,14 @@ describe("supervisor under the auto policy", () => {
       const sup = new Supervisor(sessions, new NoBrain(), { enabled: true, defaultPolicy: "auto", intervalMs: 100_000, cwdRoot: scratch });
       const a = sessions.create({ preset: "custom", command: "codex", cwd: path.join(proj, "app"), policy: "auto" });
       expect(sessions.get(a.id)?.agent).toBe("codex");
-      sup.hookSignal(a.id, perm("Bash", { command: "npm test" }));
+      sup.hookSignal(a.id, perm("shell", { command: ["npm", "test"] }));
       await settle();
-      expect(writes).toEqual([]);
-      expect(sessions.get(a.id)?.suggestion?.allow ?? null).toBeNull();
+      expect(writes).toEqual(["y"]);
+      const b = sessions.create({ preset: "custom", command: "codex", cwd: path.join(proj, "app"), policy: "auto" });
+      sup.hookSignal(b.id, perm("apply_patch", { command: "*** Begin Patch\n*** Update File: ../../outside.txt\n*** End Patch" }));
+      await settle();
+      expect(writes).toEqual(["y"]);
+      expect(sessions.get(b.id)?.suggestion?.rationale).toContain("세션 폴더 밖의 파일");
     } finally {
       process.env.PATH = oldPath;
     }

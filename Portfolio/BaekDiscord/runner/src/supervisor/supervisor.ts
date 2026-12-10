@@ -9,7 +9,7 @@ import { redactSecrets } from "../security.js";
 import { displayName } from "../notify.js";
 import { JUDGE_PROMPT_HASH } from "./brain.js";
 import type { DecisionLog } from "./decisions.js";
-import { addAllowRule, autoAllowed, loadPermissionRules, proposeRule, sharedSettingsFile, type AllowVerdict } from "./allowlist.js";
+import { addAllowRule, autoAllowed, codexAutoAllowed, ruleToolFor, loadPermissionRules, proposeRule, sharedSettingsFile, type AllowVerdict } from "./allowlist.js";
 import path from "node:path";
 
 export interface SupervisorOptions {
@@ -233,8 +233,8 @@ export class Supervisor extends EventEmitter {
         return s;
       }
       this.opts.decisions?.verdict(id, "approved");
-      // Approve this one request too ("1" = yes, once).
-      this.sessions.write(id, "1");
+      // Approve this one request too ("1" = yes once in Claude Code, "y" = yes just this once in Codex).
+      this.sessions.write(id, s.agent === "codex" ? "y" : "1");
       this.invalidate(id);
       return this.sessions.patch(id, { suggestion: null });
     }
@@ -380,12 +380,13 @@ export class Supervisor extends EventEmitter {
       // ("1", not "don't ask again"); anything else waits for a person, whatever the engine proposed.
       const hookPermission = t.signal === "hook" && t.hook?.kind === "permission";
       let allow: AllowVerdict | null = null;
-      // Only Claude: its prompt takes "1" for yes and its rules live in .claude/settings.json. A Codex request waits for a person.
-      if (hookPermission && !j.danger && current.agent !== "codex") {
+      // Claude's prompt takes "1" for yes once; Codex's takes "y" (yes, just this once). Both read the project's .claude/settings.json rules.
+      if (hookPermission && !j.danger) {
         const rules = loadPermissionRules(current.cwd, this.opts.cwdRoot ?? null);
         const root = rules.files.length ? path.dirname(path.dirname(rules.files[rules.files.length - 1])) : current.cwd;
-        allow = autoAllowed({ tool: t.hook?.tool ?? null, target: t.hook?.target ?? "", cwd: current.cwd, rules, root });
-        if (allow.ok) suggestion = { kind: "respond", input: "1", label: "허용 목록에 있는 요청 승인", rationale: allow.reason, confidence: 0.9, source: "heuristic" };
+        const ask = { tool: t.hook?.tool ?? null, target: t.hook?.target ?? "", cwd: current.cwd, rules, root };
+        allow = current.agent === "codex" ? codexAutoAllowed(ask) : autoAllowed(ask);
+        if (allow.ok) suggestion = { kind: "respond", input: current.agent === "codex" ? "y" : "1", label: "허용 목록에 있는 요청 승인", rationale: allow.reason, confidence: 0.9, source: "heuristic" };
       }
       if (!suggestion) {
         this.recordDecision(current, j, tail, t, now, null, false, false, engine);
@@ -405,7 +406,8 @@ export class Supervisor extends EventEmitter {
         // A request outside the list (not one the project denies): offer the narrowest rule that covers it.
         if (allow && !allow.reason.startsWith("프로젝트 금지 목록")) {
           const file = sharedSettingsFile(current.cwd, this.opts.cwdRoot ?? null);
-          const rule = proposeRule(t.hook?.tool ?? null, t.hook?.target ?? "", path.dirname(path.dirname(file)));
+          const ruleTool = ruleToolFor(current.agent, t.hook?.tool ?? null);
+          const rule = ruleTool ? proposeRule(ruleTool, t.hook?.target ?? "", path.dirname(path.dirname(file))) : null;
           if (rule) full.allow = { rule, file };
         }
       }

@@ -153,6 +153,43 @@ export function autoAllowed(opts: { tool: string | null; target: string; cwd: st
   return { ok: false, reason: "허용 목록에 없음" };
 }
 
+/** Codex's names for running a command (its hook reports them the way Claude Code reports Bash). */
+const CODEX_SHELL = new Set(["Bash", "shell", "local_shell", "exec_command", "shell_command", "unified_exec"]);
+
+/** The Claude Code tool name a rule for this Codex tool is written with (null: no rule, e.g. a patch). */
+export function ruleToolFor(agent: string, tool: string | null): string | null {
+  if (agent !== "codex") return tool;
+  if (tool && CODEX_SHELL.has(tool)) return "Bash";
+  return null;
+}
+
+/** Files an apply_patch touches: its `*** Add/Update/Delete File:` and `*** Move to:` lines. */
+export function patchFiles(patch: string): string[] {
+  const out: string[] = [];
+  for (const m of patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) out.push(m[1].trim());
+  return out;
+}
+
+/**
+ * The same list for a Codex permission request: a command is judged as Bash (same project rules, no
+ * chaining), a patch only when every file it touches is inside the session folder.
+ */
+export function codexAutoAllowed(opts: { tool: string | null; target: string; cwd: string; rules: PermissionRules; root?: string }): AllowVerdict {
+  const { tool, target, cwd } = opts;
+  if (!tool) return { ok: false, reason: "어떤 도구인지 모름" };
+  if (CODEX_SHELL.has(tool)) return autoAllowed({ ...opts, tool: "Bash" });
+  if (tool === "apply_patch" || tool === "ApplyPatch") {
+    const files = patchFiles(target);
+    if (!files.length) return { ok: false, reason: "패치가 고칠 파일을 알 수 없음" };
+    const outside = files.find((f) => !inside(cwd, f));
+    if (outside) return { ok: false, reason: `세션 폴더 밖의 파일: ${outside}` };
+    const denied = opts.rules.deny.find((r) => files.some((f) => ruleMatches(r, "Edit", f, opts.root ?? cwd)));
+    if (denied) return { ok: false, reason: `프로젝트 금지 목록: ${denied}` };
+    return { ok: true, reason: `세션 폴더 안의 편집(${files.length}개 파일)` };
+  }
+  return autoAllowed(opts);
+}
+
 /** The shared settings file a new rule goes into: `.claude/settings.json` at the repository root (or the folder itself). */
 export function sharedSettingsFile(cwd: string, stopAt: string | null = null): string {
   let dir = path.resolve(cwd);

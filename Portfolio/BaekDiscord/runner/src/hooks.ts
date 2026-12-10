@@ -124,6 +124,11 @@ export function toolInputSummary(tool: string | null, input: Record<string, unkn
   if (tool === "Bash" || tool === "PowerShell") return String(input.command ?? "");
   if (tool && FILE_TOOLS.has(tool)) return String(input.file_path ?? input.notebook_path ?? input.path ?? "");
   if (typeof input.url === "string") return input.url;
+  // Codex names its tools differently (shell, exec_command, apply_patch) but carries the same command or patch text.
+  if (typeof input.command === "string") return input.command;
+  if (Array.isArray(input.command) && input.command.every((x) => typeof x === "string")) return (input.command as string[]).join(" ");
+  if (typeof input.patch === "string") return input.patch;
+  if (typeof input.input === "string") return input.input;
   try {
     return JSON.stringify(input);
   } catch {
