@@ -95,4 +95,27 @@ describe("takeover routes", () => {
     ]);
     expect((await fetch(`${base}/conversations/claude/${OUT}`, { headers: auth })).status).toBeGreaterThanOrEqual(400);
   });
+
+  it("lets an external agent in with its own key only, and answers A2A", async () => {
+    const root = base.replace(/\/runner$/, "");
+    const card = (await (await fetch(`${root}/.well-known/agent-card.json`)).json()) as { url: string; skills: unknown[] };
+    expect(card.url).toMatch(/\/runner\/a2a$/);
+    expect((await fetch(`${base}/agent/openapi.json`)).status).toBe(200);
+    expect((await fetch(`${base}/agent/status`, { headers: { authorization: "Bearer test-token" } })).status).toBe(401);
+    const made = (await (await fetch(`${base}/agents`, { method: "POST", headers: auth, body: JSON.stringify({ name: "Pickle" }) })).json()) as { key: string };
+    const ah = { authorization: `Bearer ${made.key}`, "content-type": "application/json" };
+    // the agent key does not open the admin API
+    expect((await fetch(`${base}/sessions`, { headers: ah })).status).toBe(401);
+    const st = (await (await fetch(`${base}/agent/status`, { headers: ah })).json()) as { text: string };
+    expect(st.text).toContain("실행");
+    const rpc = (await (await fetch(`${base}/a2a`, { method: "POST", headers: ah, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", messageId: "m1", parts: [{ kind: "text", text: "지금 상황 알려줘" }] } } }) })).json()) as { id: number; result: { kind: string; status: { state: string } } };
+    expect(rpc.id).toBe(1);
+    expect(rpc.result.kind).toBe("task");
+    expect(["completed", "failed"]).toContain(rpc.result.status.state);
+    const unknown = (await (await fetch(`${base}/a2a`, { method: "POST", headers: ah, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "nope" }) })).json()) as { error: { code: number } };
+    expect(unknown.error.code).toBe(-32601);
+    const list = (await (await fetch(`${base}/agents`, { headers: auth })).json()) as { agents: Array<{ name: string; uses: number }>; tasks: unknown[] };
+    expect(list.agents[0]).toMatchObject({ name: "Pickle" });
+    expect(list.tasks).toHaveLength(1);
+  });
 });

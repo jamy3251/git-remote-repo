@@ -13,6 +13,7 @@ import { LinksBar } from "@/components/control/links-bar";
 import { TakeoverView } from "@/components/control/takeover-view";
 import { DebateView } from "@/components/control/debate-view";
 import { DoctorBar } from "@/components/control/doctor-bar";
+import { AgentsPanel } from "@/components/control/agents-panel";
 import { PmView } from "@/components/control/pm-view";
 import { CatchupBar } from "@/components/control/catchup-bar";
 import { CrewView } from "@/components/control/crew-view";
@@ -35,7 +36,7 @@ import { needsAttention, policyLabel, policyOptions } from "@/components/control
 type Filter = "all" | "running" | "attention";
 /** Three places, the same on a phone and a PC: talk, watch the work, everything else. */
 type Tab = "chat" | "work" | "more";
-type Section = "new" | "takeover" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Section = "new" | "takeover" | "agents" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -101,6 +102,7 @@ export function ControlView() {
     { id: "playbook", title: "난제 해결 사전", hint: "겪은 문제와 푼 방법", body: <PlaybookView key={playbookDraft ? "draft" : "list"} runner={runner} draft={playbookDraft} onDraftConsumed={() => setPlaybookDraft(null)} /> },
     { id: "products", title: "제품", hint: "이 PC의 프로젝트", body: <ProductsView runner={runner} onDraft={fromProduct} /> },
     { id: "pm", title: "방향과 팀 기억", hint: "프로젝트 PM", body: <PmView runner={runner} /> },
+    { id: "agents", title: "에이전트 연결", hint: "Pickle 같은 외부 AI가 DevHub를 손발로", body: <AgentsPanel runner={runner} /> },
     { id: "remote", title: "원격 접속", hint: "폰 연결 QR · 웹 AI 연결", body: <RemotePanel tunnel={runner.tunnel} runner={runner} /> },
     {
       id: "notify",

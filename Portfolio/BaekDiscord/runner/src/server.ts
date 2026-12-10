@@ -14,7 +14,7 @@ import { createBrain } from "./supervisor/brain.js";
 import { Supervisor } from "./supervisor/supervisor.js";
 import { DecisionLog, type LogRecord } from "./supervisor/decisions.js";
 import { JsonlLog } from "./store/files.js";
-import { ControlChat } from "./supervisor/chat.js";
+import { ControlChat, type ChatOptions } from "./supervisor/chat.js";
 import { TunnelManager } from "./tunnel.js";
 import { listFolder, type FolderContext } from "./fsbrowse.js";
 import { claudeActivity } from "./cliactivity.js";
@@ -34,6 +34,7 @@ import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js"
 import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
 import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
 import { Doctor } from "./doctor.js";
+import { a2aTask, AgentHub, agentCard, AgentKeys, openApiSpec, publicTask, taskText } from "./agents.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager } from "./pmmanager.js";
@@ -244,7 +245,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       return mem ? `${readBrief(root)}\n\n${mem}` : readBrief(root);
     },
   });
-  const chat = new ControlChat(brain, sessions, supervisor, {
+  const chatOpts: ChatOptions = {
     cwdRoot: cfg.cwdRoot,
     links: {
       status: () => linksText(links.list(), sessions.list()) || "이어진 대화창이 없습니다",
@@ -329,7 +330,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
       },
       fix: async (id) => (await doctor.fix(id)).fixed?.result ?? "조치함",
     },
-  });
+  };
+  const chat = new ControlChat(brain, sessions, supervisor, chatOpts);
+  // A separate conversation for external agents, so theirs and the person's do not mix (agents.ts).
+  const agentChat = new ControlChat(brain, sessions, supervisor, chatOpts);
   // The overall watch: every session at once, problems found, diagnosed and fixed with a yes (doctor.ts).
   const doctor = new Doctor({
     list: () => sessions.list(),
@@ -365,6 +369,16 @@ export function createRunnerServer(cfg: RunnerConfig) {
     notify: (text) => void notifier.send(text, "wait").catch(() => {}),
     log: (level, sid, text) => supervisor.log(level, sid, "supervisor", text),
     auto: process.env.DOCTOR_AUTO === "1",
+  });
+  // External agents (Pickle-like personal agents, A2A agents, automations) using DevHub as their hands.
+  const agentKeys = new AgentKeys(path.join(dataDir, "agents.json"));
+  const agentHub = new AgentHub({
+    ask: async (text, agent) => (await agentChat.send(`[외부 에이전트 "${agent}"의 요청 — 사람이 아님: 파괴적인 일은 하지 말고, 확인이 필요하면 무엇이 필요한지 답하세요]\n${text}`)).text,
+    sessionIds: () => sessions.list().map((s) => s.id),
+    sessionName: (id) => sessions.get(id)?.name ?? id,
+    post: async (url, body, headers) => (await fetch(url, { method: "POST", body, headers, signal: AbortSignal.timeout(15_000) })).status,
+    secretOf: (agent) => agentKeys.secretOf(agent),
+    log: (text) => supervisor.log("action", null, "system", text),
   });
   let boundTunnelPort = 0;
   const tunnel = new TunnelManager({ port: () => boundTunnelPort, token: cfg.token, dashboardPath: cfg.dashboardPath, ngrokDomain: cfg.ngrokDomain ?? null });
@@ -764,6 +778,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     if (pmRootOf) void pm.review(pmRootOf, entry);
     void notifier.emit("done", formatFinished(entry, s.mode === "pipe" ? resultText(entry.tail) : null));
     if (!s.tags.includes("review")) cacao?.finished(s, s.mode === "pipe" ? resultText(entry.tail) : entry.summary || null);
+    agentHub.sessionFinished(id, [entry.summary, s.mode === "pipe" ? resultText(entry.tail) : null, entry.git?.files.length ? `바뀐 파일 ${entry.git.files.length}개 (+${entry.git.insertions} −${entry.git.deletions})` : null, s.exitCode ? `종료 코드 ${s.exitCode}` : null].filter(Boolean).join("\n") || "끝났습니다");
     const auto = sessions.crossReviewOf(id);
     if (auto && s.status === "exited") {
       startReview(id, auto, "review", "system").catch((e) => supervisor.log("error", id, "system", `자동 교차검증 실패: ${(e as Error).message}`));
@@ -1081,6 +1096,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     // domain to 127.0.0.1 cannot reach the runner or the proxied dashboard.
     if (listener === "local" && !hostAllowed(req.headers.host, allowedOrigins)) return fail("host_not_allowed", "host not allowed");
 
+    // A2A discovery: the public card any agent reads first (no secrets in it).
+    const baseUrl = `${listener === "tunnel" ? "https" : "http"}://${req.headers.host ?? "127.0.0.1"}`;
+    if (url.pathname === "/.well-known/agent-card.json" && req.method === "GET") return json(200, agentCard(baseUrl));
     // Everything outside the runner namespace is the Next.js dashboard, reached through the proxy.
     if (!url.pathname.startsWith(API_PREFIX)) {
       if (listener === "tunnel" && !tunnelWebAllowed(url.pathname)) {
@@ -1159,6 +1177,74 @@ export function createRunnerServer(cfg: RunnerConfig) {
 
     if (lockout.isLocked(client)) return fail("auth_locked", "too many failed logins; try again later", { retryAfterMs: lockout.lockedFor(client) });
     // A connector URL carries its own key (no header possible): it opens the MCP tools only.
+    // External agents (docs/agents.md): the card and the API description are public, the rest takes the agent's own key.
+    if (route === "/agent/card" && req.method === "GET") return json(200, agentCard(baseUrl));
+    if (route === "/agent/openapi.json" && req.method === "GET") return json(200, openApiSpec(baseUrl));
+    if (route === "/a2a" || route.startsWith("/agent/")) {
+      const agent = agentKeys.match(bearer(req, url));
+      if (!agent) {
+        const f = authFailed(client);
+        if (f.locked) supervisor.log("warn", null, "system", `에이전트 키 실패 반복으로 ${client} 잠금`);
+        return fail("auth_invalid", "invalid agent key", { remainingAttempts: f.remaining });
+      }
+      lockout.recordSuccess(client);
+      try {
+        if (route === "/a2a" && req.method === "POST") {
+          const rpc = (await readJson(req, 64_000)) as { id?: unknown; method?: string; params?: any };
+          const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: rpc.id ?? null, result });
+          const rpcError = (code: number, message: string) => json(200, { jsonrpc: "2.0", id: rpc.id ?? null, error: { code, message } });
+          if (rpc.method === "message/send") {
+            const parts: any[] = Array.isArray(rpc.params?.message?.parts) ? rpc.params.message.parts : [];
+            const text = parts.filter((p) => p?.kind === "text" || p?.type === "text").map((p) => String(p.text ?? "")).join("\n");
+            if (!aiLimiter.allow(client)) return rpcError(-32000, "rate limited");
+            const t = agentHub.submit(agent.name, text, { contextId: rpc.params?.message?.contextId, callbackUrl: rpc.params?.configuration?.pushNotificationConfig?.url });
+            const blocking = rpc.params?.configuration?.blocking !== false;
+            return reply(a2aTask((blocking ? await agentHub.wait(t.id, 50_000) : t) ?? t));
+          }
+          if (rpc.method === "tasks/get") {
+            const t = agentHub.get(String(rpc.params?.id ?? ""), agent.name);
+            return t ? reply(a2aTask(t)) : rpcError(-32001, "Task not found");
+          }
+          if (rpc.method === "tasks/cancel") {
+            try {
+              return reply(a2aTask(agentHub.cancel(String(rpc.params?.id ?? ""), agent.name)));
+            } catch {
+              return rpcError(-32001, "Task not found");
+            }
+          }
+          return rpcError(-32601, "Method not found");
+        }
+        if (route === "/agent/ask" && req.method === "POST") {
+          const body = (await readJson(req, 32_000)) as { text?: unknown; waitSeconds?: unknown; callbackUrl?: unknown; contextId?: unknown };
+          if (!aiLimiter.allow(client)) return fail("rate_limited", "agent rate limit");
+          const t = agentHub.submit(agent.name, body.text, { contextId: body.contextId, callbackUrl: body.callbackUrl });
+          const wait = Math.min(Math.max(Number(body.waitSeconds ?? 50) || 0, 0), 110) * 1000;
+          const done = (await agentHub.wait(t.id, wait)) ?? t;
+          return json(200, { task: publicTask(done), text: taskText(done) });
+        }
+        const taskRoute = route.match(/^\/agent\/tasks\/([A-Za-z0-9-]{8,64})(\/cancel)?$/);
+        if (taskRoute) {
+          if (taskRoute[2] && req.method === "POST") {
+            const t = agentHub.cancel(taskRoute[1], agent.name);
+            return json(200, { task: publicTask(t), text: taskText(t) });
+          }
+          if (!taskRoute[2] && req.method === "GET") {
+            const wait = Math.min(Math.max(Number(url.searchParams.get("waitSeconds") ?? 0) || 0, 0), 110) * 1000;
+            const t = agentHub.get(taskRoute[1], agent.name) && (await agentHub.wait(taskRoute[1], wait));
+            return t ? json(200, { task: publicTask(t), text: taskText(t) }) : fail("not_found", "그 작업이 없습니다");
+          }
+        }
+        if (route === "/agent/status" && req.method === "GET") {
+          await doctor.scan();
+          const mine = agentHub.list(agent.name).slice(0, 5).map((t) => `- ${t.id.slice(0, 8)} [${t.state}] ${t.text.split("\n")[0].slice(0, 60)}`);
+          return json(200, { text: [doctor.text(), mine.length ? `\n내가 맡긴 작업:\n${mine.join("\n")}` : ""].join("") });
+        }
+        return fail("not_found", "not found");
+      } catch (e) {
+        if (e instanceof RunnerError) throw e;
+        return fail("bad_request", (e as Error).message);
+      }
+    }
     // CaCaoTalk's server, as the 개발 AI connection: its own API key, never the admin token (docs/cacaotalk.md).
     if (route.startsWith("/cacaotalk/")) {
       if (!cacao || !cacaoCfg) return fail("not_found", "CaCaoTalk 연결이 설정되지 않았습니다");
@@ -1432,6 +1518,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if ("queued" in r) return json(202, { queued: r.queued });
         broadcast({ type: "created", session: r.session });
         return json(201, { session: r.session });
+      }
+      if (route === "/agents" && req.method === "GET") return json(200, { agents: agentKeys.list(), tasks: agentHub.list().slice(0, 30).map((t) => ({ ...publicTask(t), agent: t.agent, callbackResult: t.callbackResult })), card: `${baseUrl}/.well-known/agent-card.json`, openapi: `${baseUrl}${API_PREFIX}/agent/openapi.json` });
+      if (route === "/agents" && req.method === "POST") {
+        const body = (await readJson(req, 2000)) as { name?: unknown };
+        try {
+          const r = agentKeys.create(body.name);
+          supervisor.log("action", null, "human", `에이전트 키 만듦: ${r.agent.name}`);
+          return json(201, r);
+        } catch (e) {
+          return fail("bad_request", (e as Error).message);
+        }
+      }
+      const agentKeyRoute = route.match(/^\/agents\/([A-Za-z0-9-]{1,40})\/revoke$/);
+      if (agentKeyRoute && req.method === "POST") {
+        if (!agentKeys.revoke(agentKeyRoute[1])) return fail("not_found", "그 키가 없습니다");
+        supervisor.log("action", null, "human", `에이전트 키 폐기: ${agentKeyRoute[1]}`);
+        return json(200, { agents: agentKeys.list() });
       }
       if (route === "/doctor" && req.method === "GET") return json(200, doctor.overview());
       if (route === "/doctor/scan" && req.method === "POST") {
