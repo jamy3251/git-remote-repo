@@ -234,6 +234,39 @@ describe("supervisor under the auto policy", () => {
     }
   });
 
+  it("holds a permission menu read off the screen (no hooks) to the same list", async () => {
+    const bin = path.join(scratch, "fakeclaude");
+    fs.mkdirSync(bin, { recursive: true });
+    // prints the menu Claude Code shows, for the command given as its argument, then waits
+    fs.writeFileSync(
+      path.join(bin, "menu.mjs"),
+      "const c = process.argv[2]; console.log(' Bash command'); console.log('   ' + c); console.log(' Do you want to proceed?'); console.log(' ❯ 1. Yes'); console.log('   2. No'); process.stdin.resume();",
+    );
+    if (isWin) fs.writeFileSync(path.join(bin, "claude.cmd"), `@"${process.execPath}" "%~dp0menu.mjs" %*\r\n`);
+    else fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/menu.mjs" "$@"\n`, { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
+    try {
+      const sup = new Supervisor(sessions, new NoBrain(), { enabled: true, defaultPolicy: "auto", intervalMs: 100_000, cwdRoot: scratch, hooksEnabled: false });
+      const cwd = path.join(proj, "app");
+      const ok = sessions.create({ preset: "custom", command: 'claude "npm test"', cwd, policy: "auto" });
+      const no = sessions.create({ preset: "custom", command: 'claude "npm run deploy"', cwd, policy: "auto" });
+      expect(sessions.get(ok.id)?.agent).toBe("claude");
+      const until = Date.now() + 8000;
+      while (![ok.id, no.id].every((id) => sessions.tail(id, 10).some((l) => l.includes("2. No")))) {
+        if (Date.now() > until) throw new Error("menu never showed");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await sup.tick(Date.now() + 30_000);
+      await settle();
+      expect(writes).toEqual(["1"]);
+      expect(sessions.get(no.id)?.suggestion?.rationale).toContain("자율 승인 안 함: 허용 목록에 없음");
+      expect(sessions.get(no.id)?.suggestion?.allow?.rule).toBe("Bash(npm run deploy)");
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+
   it("offers no rule for a request the project denies", async () => {
     const sup = new Supervisor(sessions, new NoBrain(), { enabled: true, defaultPolicy: "auto", intervalMs: 100_000, cwdRoot: scratch });
     const a = sessions.create({ preset: "custom", command: idle, cwd: path.join(proj, "app"), policy: "auto" });

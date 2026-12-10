@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AgentState, Policy, SessionInfo, StateSignal, Suggestion, SupervisorConfig, SupervisorEvent } from "../protocol.js";
 import type { SessionManager } from "../sessions.js";
 import type { Brain, BrainDecision } from "./brain.js";
-import { detectPrompt, heuristicSuggestion, isSafeAutoInput, judgeHeuristically, type Judgment } from "./heuristics.js";
+import { detectPrompt, heuristicSuggestion, isSafeAutoInput, judgeHeuristically, screenPermission, type Judgment } from "./heuristics.js";
 import { answersPermission, nextHookPhase, type HookPhase, type HookSignal } from "../hooks.js";
 import { redactSecrets } from "../security.js";
 import { displayName } from "../notify.js";
@@ -379,12 +379,14 @@ export class Supervisor extends EventEmitter {
       // A permission Claude Code asked for through its hook: what the allowlist covers is approved once
       // ("1", not "don't ask again"); anything else waits for a person, whatever the engine proposed.
       const hookPermission = t.signal === "hook" && t.hook?.kind === "permission";
+      // Without hooks, a Claude Code permission menu is read off the screen and held to the same list.
+      const permission = hookPermission ? { tool: t.hook?.tool ?? null, target: t.hook?.target ?? "" } : current.agent === "claude" ? screenPermission(tail) : null;
       let allow: AllowVerdict | null = null;
       // Claude's prompt takes "1" for yes once; Codex's takes "y" (yes, just this once). Both read the project's .claude/settings.json rules.
-      if (hookPermission && !j.danger) {
+      if (permission && !j.danger) {
         const rules = loadPermissionRules(current.cwd, this.opts.cwdRoot ?? null);
         const root = rules.files.length ? path.dirname(path.dirname(rules.files[rules.files.length - 1])) : current.cwd;
-        const ask = { tool: t.hook?.tool ?? null, target: t.hook?.target ?? "", cwd: current.cwd, rules, root };
+        const ask = { tool: permission.tool, target: permission.target, cwd: current.cwd, rules, root };
         allow = current.agent === "codex" ? codexAutoAllowed(ask) : autoAllowed(ask);
         if (allow.ok) suggestion = { kind: "respond", input: current.agent === "codex" ? "y" : "1", label: "허용 목록에 있는 요청 승인", rationale: allow.reason, confidence: 0.9, source: "heuristic" };
       }
@@ -400,14 +402,14 @@ export class Supervisor extends EventEmitter {
         !j.danger &&
         full.confidence >= 0.7 &&
         (full.source === "brain" || isSafeAutoInput(full.input));
-      if (hookPermission && !allow?.ok) {
+      if (permission && !allow?.ok) {
         wouldAuto = false;
         if (allow) full.rationale = `${full.rationale} · 자율 승인 안 함: ${allow.reason}`;
         // A request outside the list (not one the project denies): offer the narrowest rule that covers it.
         if (allow && !allow.reason.startsWith("프로젝트 금지 목록")) {
           const file = sharedSettingsFile(current.cwd, this.opts.cwdRoot ?? null);
-          const ruleTool = ruleToolFor(current.agent, t.hook?.tool ?? null);
-          const rule = ruleTool ? proposeRule(ruleTool, t.hook?.target ?? "", path.dirname(path.dirname(file))) : null;
+          const ruleTool = ruleToolFor(current.agent, permission.tool);
+          const rule = ruleTool ? proposeRule(ruleTool, permission.target, path.dirname(path.dirname(file))) : null;
           if (rule) full.allow = { rule, file };
         }
       }

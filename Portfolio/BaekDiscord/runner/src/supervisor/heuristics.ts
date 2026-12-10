@@ -76,6 +76,33 @@ function detectDanger(tail: string[]): { danger: boolean; reason: string | null 
   return detectDangerText(tail.slice(-25).join("\n"));
 }
 
+const SCREEN_TOOL: Array<[RegExp, string]> = [
+  [/^bash command$/i, "Bash"],
+  [/^powershell command$/i, "PowerShell"],
+  [/^edit file$/i, "Edit"],
+  [/^(create|write) file$/i, "Write"],
+  [/^read file$/i, "Read"],
+  [/^(web )?fetch$/i, "WebFetch"],
+];
+
+/**
+ * A Claude Code permission menu read off the screen (a session without hooks): which tool and on
+ * what, from the box above "Do you want to proceed?". null when the screen shows no permission menu;
+ * tool null when it does but the request cannot be read (then a person decides).
+ */
+export function screenPermission(tail: string[]): { tool: string | null; target: string } | null {
+  const lines = tail.slice(-30).map((l) => l.replace(/[│╭╮╰╯─]/g, "").trim());
+  if (!CLAUDE_PERMISSION.test(lines.slice(-14).join("\n"))) return null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const hit = SCREEN_TOOL.find(([re]) => re.test(lines[i]));
+    if (!hit) continue;
+    const target = lines.slice(i + 1).find((l) => l.length > 0) ?? "";
+    if (!target || CLAUDE_PERMISSION.test(target)) return { tool: null, target: "" };
+    return { tool: hit[1], target };
+  }
+  return { tool: null, target: "" };
+}
+
 export function detectPrompt(tail: string[]): Judgment["prompt"] {
   const lines = tail.filter((l) => !CLAUDE_IDLE_BOX.test(l) || /\d+[.)]\s/.test(l));
   const last = lines[lines.length - 1] ?? "";
