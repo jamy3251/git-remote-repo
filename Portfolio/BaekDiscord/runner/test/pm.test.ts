@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { PmDecision, WorkLogEntry } from "../src/protocol.js";
 import { BRIEF_TEMPLATE, consultPrompt, extractConsult, findPmRoot, initBrief, listDecisionLines, mergePlan, parsePlan, parseReview, parseSynth, readPlan, renderPlan, reviewPrompt, writeDecision, writePlan } from "../src/pm.js";
-import { PmManager, type PmDeps } from "../src/pmmanager.js";
+import { PmManager, pmScope, type PmDeps } from "../src/pmmanager.js";
 import type { Brain } from "../src/supervisor/brain.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-pm-"));
@@ -184,10 +184,42 @@ describe("PM manager", () => {
     expect(notes[0]).toContain("다음 작업 제안: 영수증 메일");
     expect(brain.calls[0]).toContain("결제 오류 줄이기");
 
+    // The open proposal is in plan.md for the team, and never reads back as a task.
+    const planText = fs.readFileSync(path.join(root, ".devhub", "plan.md"), "utf8");
+    expect(planText).toContain("## 제안됨");
+    expect(planText).toContain("- 제안: 영수증 메일 — 계획 순서");
+    expect(readPlan(root)).toHaveLength(2);
     // Starting it marks the task as being worked on.
     pm.started(root, p.proposals[0].id, "sess1");
+    expect(fs.readFileSync(path.join(root, ".devhub", "plan.md"), "utf8")).not.toContain("## 제안됨");
     expect(readPlan(root).find((t) => t.title === "영수증 메일")).toEqual({ title: "영수증 메일", status: "doing", sessionId: "sess1" });
     expect(() => pm.started(root, p.proposals[0].id, "again")).toThrow(/이미/);
+  });
+
+  it("charges its own judgment calls to the project", async () => {
+    const root = project("m-cost");
+    const seen: string[] = [];
+    let pm: PmManager;
+    const brain: Brain = {
+      kind: "claude-cli",
+      model: null,
+      judge: async () => null,
+      complete: async () => {
+        // what the runner's usage counter does: charge the call to whichever project it was for
+        const scope = pmScope.getStore();
+        if (scope) {
+          seen.push(scope.root);
+          pm.addUsage(scope.root, 1000, 200);
+        }
+        return JSON.stringify({ note: "괜찮음", plan: [], next: null, decision: null, ask_user: null });
+      },
+    };
+    pm = new PmManager(deps(brain).d);
+    await pm.review(root, entry());
+    pm.addUsage(root, 500, 100, 0.12);
+    expect(seen).toEqual([root]);
+    expect(pm.project(root).usage).toMatchObject({ calls: 2, inputTokens: 1500, outputTokens: 300, costUsd: 0.12 });
+    expect(pmScope.getStore()).toBeUndefined();
   });
 
   it("without a judgment engine it says so instead of guessing", async () => {

@@ -743,6 +743,8 @@ export interface PmProject {
   lastReviewAt: number | null;
   /** Why the last review could not run (no judgment engine, an error). */
   error: string | null;
+  /** The PM's own judgment-engine use for this project: calls and tokens since `since`. */
+  usage?: { calls: number; inputTokens: number; outputTokens: number; costUsd?: number; since: number } | null;
   /** Team memory (`.devhub/memory.md`): proposed, confirmed and set-aside entries. */
   memory: MemoryEntry[];
   /** Ids of entries whose topic has differing live entries; a person picks one. */

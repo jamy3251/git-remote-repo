@@ -38,7 +38,7 @@ import { Doctor } from "./doctor.js";
 import { a2aTask, AgentHub, agentCard, AgentKeys, openApiSpec, publicTask, taskText } from "./agents.js";
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
-import { PmManager } from "./pmmanager.js";
+import { PmManager, pmScope } from "./pmmanager.js";
 import { findPmRoot, initBrief, readBrief } from "./pm.js";
 import { codexRolloutUsage, codexSessionUsage, findCodexRollout, sessionUsage } from "./usage.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
@@ -216,6 +216,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       return front ? `${front}\n${wrapped}` : wrapped;
     },
   });
+  let pmRef: PmManager | null = null;
   const brain = createBrain({
     preference: cfg.supervisor.brain,
     model: cfg.supervisor.brainModel,
@@ -224,6 +225,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     onUsage: (input, output) => {
       supervisor.usage.inputTokens += input;
       supervisor.usage.outputTokens += output;
+      // A PM call is also charged to its project (pmmanager.ts pmScope).
+      const scope = pmScope.getStore();
+      if (scope) pmRef?.addUsage(scope.root, input, output);
     },
   });
   // Decision records are never rotated: they are the golden set for `npm run eval:supervisor`.
@@ -462,6 +466,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     log: (level, text) => supervisor.log(level, null, "supervisor", text),
     me: (root) => authorOf(root),
   });
+  pmRef = pm;
   // ---- crew: several kinds of AI sharing one project's work ----
   let localModel: { endpoint: string; model: string } | null = null;
   const probeLocalModel = async () => {
@@ -724,6 +729,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const reviewOf = s.tags.find((t) => t.startsWith("review-of:"));
     if (reviewOf) return finishReview(id, reviewOf.slice("review-of:".length));
     const consultOf = s.tags.find((t) => t.startsWith("pm-consult:"));
+    if (consultOf) {
+      // what the consulting AI spent belongs to the project's PM as well
+      try {
+        const u = s.agent === "codex" ? codexSessionUsage(s.cwd, s.createdAt, Date.now()) : sessionUsage(s.claudeSessionId);
+        if (u) pm.addUsage(s.cwd, u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens, u.outputTokens, u.priced ? u.costUsd : 0);
+      } catch {
+        /* usage unknown: the consultation still counts */
+      }
+    }
     if (consultOf) return void pm.consulted(consultOf.slice("pm-consult:".length), id, sessions.history(id), s.status === "exited" && s.exitCode === 0);
     const git = await gitSummary(s.cwd, 0).catch(() => null);
     const after = gitChangesSync(s.cwd);

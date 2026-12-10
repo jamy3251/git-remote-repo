@@ -1,5 +1,6 @@
 "use client";
 
+import { fmtTokens } from "@/lib/runner/usage";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { MemoryEntry, MemoryKind, PmDecision, PmProject, PmProposal, PmTask } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
@@ -161,7 +162,13 @@ function Project({ p, runner, onChanged }: { p: PmProject; runner: RunnerApi; on
         </div>
         {p.note && <p className="mt-1 text-[13px] text-foreground/90">{p.note}</p>}
         {p.error && <p className="mt-1 text-xs text-danger">{p.error}</p>}
-        {err && <p className="mt-1 text-xs text-danger">{err}</p>}
+        {p.usage && p.usage.calls > 0 && (
+          <p className="mt-1 text-[11px] text-muted" title="PM의 검토·결정 정리 호출과 자문 세션이 이 프로젝트에 쓴 양">
+            PM 비용: {p.usage.calls}번 · 토큰 {fmtTokens(p.usage.inputTokens + p.usage.outputTokens)}
+            {p.usage.costUsd ? ` · 약 $${p.usage.costUsd.toFixed(2)}` : ""}
+          </p>
+        )}
+        {err &&<p className="mt-1 text-xs text-danger">{err}</p>}
       </div>
 
       {openProposals.map((x) => (

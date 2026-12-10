@@ -93,11 +93,18 @@ export function parsePlan(text: string): PmTask[] {
   return tasks.slice(0, MAX_TASKS);
 }
 
-export function renderPlan(tasks: PmTask[], note: string | null, now = Date.now()): string {
+/** Open proposals shown under the plan so the team sees them in git too; not checkboxes, so they never read back as tasks. */
+export type PlanProposal = { name: string; reason: string };
+
+export function renderPlan(tasks: PmTask[], note: string | null, now = Date.now(), proposals: PlanProposal[] = []): string {
   const day = new Date(now).toISOString().slice(0, 10);
   const lines = ["# 계획", "", `PM AI가 고칩니다. 사람이 고쳐도 됩니다(다음 검토 때 읽음). 마지막 갱신 ${day}.`, ""];
   if (note) lines.push(`> ${note.replace(/\s+/g, " ").slice(0, 300)}`, "");
   for (const t of tasks.slice(0, MAX_TASKS)) lines.push(`- [${MARK[t.status]}] ${t.title.replace(/\s+/g, " ")}${t.sessionId ? ` (세션 ${t.sessionId})` : ""}`);
+  if (proposals.length) {
+    lines.push("", "## 제안됨", "", "PM이 다음 작업으로 제안했고 아직 아무도 시작하지 않았습니다. 관제 화면에서 시작하거나 넘깁니다.", "");
+    for (const p of proposals.slice(0, 5)) lines.push(`- 제안: ${p.name.replace(/\s+/g, " ").slice(0, 120)}${p.reason ? ` — ${p.reason.replace(/\s+/g, " ").slice(0, 200)}` : ""}`);
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -109,10 +116,10 @@ export function readPlan(root: string): PmTask[] {
   }
 }
 
-export function writePlan(root: string, tasks: PmTask[], note: string | null, now = Date.now()): void {
+export function writePlan(root: string, tasks: PmTask[], note: string | null, now = Date.now(), proposals: PlanProposal[] = []): void {
   const file = path.join(root, PM_DIR, PLAN_FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, renderPlan(tasks, note, now));
+  fs.writeFileSync(file, renderPlan(tasks, note, now, proposals));
 }
 
 /** Decisions already taken, newest first, as one line each (for the PM's prompt). */

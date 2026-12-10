@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PmDecision, PmOpinion, PmProject, PmProposal, PmTask, WorkLogEntry } from "./protocol.js";
 import type { Brain } from "./supervisor/brain.js";
 import { RunnerError } from "./errors.js";
@@ -31,7 +32,12 @@ interface RootState {
   note: string | null;
   lastReviewAt: number | null;
   error: string | null;
+  /** The PM's own judgment-engine calls for this project (reviews, decision summaries). */
+  usage?: { calls: number; inputTokens: number; outputTokens: number; costUsd?: number; since: number };
 }
+
+/** Which project a judgment-engine call is for, so the runner's usage counter can charge it to that PM. */
+export const pmScope = new AsyncLocalStorage<{ root: string }>();
 
 export interface PmDeps {
   brain: Brain;
@@ -107,6 +113,21 @@ export class PmManager {
   }
 
   /** Remember a project (a PM was just set up there) so it is listed before any session ran in it. */
+  /** Tokens of a PM call (the runner's usage counter calls this inside pmScope). */
+  addUsage(root: string, inputTokens: number, outputTokens: number, costUsd = 0): void {
+    const s = this.root(root);
+    const u = (s.usage ??= { calls: 0, inputTokens: 0, outputTokens: 0, since: this.now() });
+    u.calls += 1;
+    u.inputTokens += inputTokens;
+    u.outputTokens += outputTokens;
+    if (costUsd > 0) u.costUsd = Math.round(((u.costUsd ?? 0) + costUsd) * 10000) / 10000;
+    this.save(root);
+  }
+
+  private think(root: string, system: string, content: string): Promise<string | null> {
+    return pmScope.run({ root }, () => this.deps.brain.complete(system, [{ role: "user", content }]));
+  }
+
   register(root: string): void {
     this.root(root);
     this.save(root);
@@ -131,6 +152,7 @@ export class PmManager {
       reviewing: this.reviewing.has(root),
       lastReviewAt: s.lastReviewAt,
       error: s.error,
+      usage: s.usage ?? null,
       memory,
       memoryConflicts: [...conflicts(memory).values()].flat(),
       me: this.deps.me?.(root) ?? "나",
@@ -167,7 +189,7 @@ export class PmManager {
         pendingDecisions: s.decisions.filter((d) => d.status === "consulting" || d.status === "ready"),
         memory: memoryContext(readMemory(root), this.now()),
       });
-      const text = await this.deps.brain.complete(PM_SYSTEM, [{ role: "user", content: prompt }]);
+      const text = await this.think(root, PM_SYSTEM, prompt);
       const r = text ? parseReview(text) : null;
       if (!r) {
         s.error = "PM 답을 읽지 못했습니다";
@@ -176,7 +198,6 @@ export class PmManager {
       s.error = null;
       s.note = r.note;
       s.lastReviewAt = this.now();
-      if (r.plan) writePlan(root, mergePlan(tasks, r.plan), r.note, this.now());
       const told: string[] = [];
       if (r.next) {
         // One open proposal at a time: a new one replaces the old.
@@ -185,6 +206,7 @@ export class PmManager {
         s.proposals.push(p);
         told.push(`다음 작업 제안: ${p.name}${p.reason ? ` — ${p.reason}` : ""}`);
       }
+      if (r.plan || r.next) this.syncPlan(root, r.plan ? mergePlan(tasks, r.plan) : undefined);
       if (r.decision && !s.decisions.some((d) => d.question === r.decision!.question && d.status !== "dismissed")) {
         s.decisions.push(this.newDecision(r.decision.question, r.decision.why));
         told.push(`정할 것: ${r.decision.question}`);
@@ -236,13 +258,25 @@ export class PmManager {
     const tasks = readPlan(root);
     const t = tasks.find((x) => x.title === p.name);
     const nextTasks: PmTask[] = t ? tasks.map((x) => (x === t ? { ...x, status: "doing", sessionId } : x)) : [...tasks, { title: p.name, status: "doing", sessionId }];
-    writePlan(root, nextTasks, s.note, this.now());
+    this.syncPlan(root, nextTasks);
     this.save(root);
   }
 
   dismiss(root: string, id: string): void {
     this.proposal(root, id).status = "dismissed";
+    this.syncPlan(root);
     this.save(root);
+  }
+
+  /** Rewrite plan.md: the tasks (as given, or as they are now), the note, and the proposals nobody started yet. */
+  private syncPlan(root: string, tasks?: PmTask[]): void {
+    const s = this.root(root);
+    const open = s.proposals.filter((p) => p.status === "open").map((p) => ({ name: p.name, reason: p.reason }));
+    try {
+      writePlan(root, tasks ?? readPlan(root), s.note, this.now(), open);
+    } catch {
+      /* a read-only folder: the runner still has it */
+    }
   }
 
   /** Ask both AIs (whichever is installed) about a decision, new or one the PM raised. */
@@ -292,7 +326,7 @@ export class PmManager {
       }
       if (this.deps.brain.kind !== "heuristic" && d.opinions.some((x) => x.status === "done")) {
         try {
-          const text = await this.deps.brain.complete(SYNTH_SYSTEM, [{ role: "user", content: synthPrompt(d, readBrief(root)) }]);
+          const text = await this.think(root, SYNTH_SYSTEM, synthPrompt(d, readBrief(root)));
           const r = text ? parseSynth(text) : null;
           if (r) {
             d.options = r.options;
