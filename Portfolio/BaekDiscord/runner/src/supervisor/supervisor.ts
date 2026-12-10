@@ -278,7 +278,6 @@ export class Supervisor extends EventEmitter {
   async tick(now = Date.now()): Promise<void> {
     for (const s of this.sessions.list()) {
       const t = this.track(s, now);
-      if (!this.enabled) continue;
       const { j, tail, signal } = this.judge(s, t, now);
       await this.apply(s, j, tail, t, now, signal);
     }
@@ -287,7 +286,7 @@ export class Supervisor extends EventEmitter {
   /** Judge one session now instead of at the next tick (a hook just arrived, or a prompt was answered). */
   private async evaluate(id: string, now = Date.now()): Promise<void> {
     const s = this.sessions.get(id);
-    if (!s || !this.enabled) return;
+    if (!s) return;
     const t = this.track(s, now);
     const { j, tail, signal } = this.judge(s, t, now);
     await this.apply(s, j, tail, t, now, signal);
@@ -331,6 +330,9 @@ export class Supervisor extends EventEmitter {
     } else if (j.reason !== s.stateReason) {
       this.sessions.patch(s.id, { stateReason: j.reason });
     }
+    // Switched off, the supervisor still keeps each session's state current (cards, links, notices
+    // read it); it only stops recording, notifying and answering.
+    if (!this.enabled) return;
 
     if (j.state !== "waiting_input" || s.policy === "manual") {
       if (changed && j.state === "waiting_input" && s.policy === "manual") {

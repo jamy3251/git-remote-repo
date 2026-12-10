@@ -219,6 +219,17 @@ describe("Supervisor with hook signals", () => {
     expect(sup.config().hooks).toEqual({ enabled: true, received: 2, rejected: 0 });
   });
 
+  it("keeps hook states current while switched off, without suggesting anything", async () => {
+    const sup = new Supervisor(sessions, new NoBrain(), { enabled: false, defaultPolicy: "auto", intervalMs: 100_000, hooksEnabled: true });
+    const s = sessions.create({ preset: "custom", command: idle, cwd: os.tmpdir(), policy: "auto" });
+    sup.hookSignal(s.id, sig("UserPromptSubmit", {}, Date.now()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sessions.get(s.id)).toMatchObject({ state: "working", signal: "hook" });
+    sup.hookSignal(s.id, sig("PermissionRequest", { payload: { tool_name: "Bash", tool_input: { command: "rm -rf build" } } }, Date.now() + 1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sessions.get(s.id)).toMatchObject({ state: "waiting_input", suggestion: null });
+  });
+
   it("escalates a dangerous permission request and returns to working when it is answered", async () => {
     const sup = new Supervisor(sessions, new NoBrain(), { enabled: true, defaultPolicy: "auto", intervalMs: 100_000 });
     const s = sessions.create({ preset: "custom", command: idle, cwd: os.tmpdir(), policy: "auto" });
