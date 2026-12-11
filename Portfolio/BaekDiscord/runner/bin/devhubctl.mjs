@@ -10,6 +10,7 @@
  *   devhubctl send <id> "text" [--no-enter]
  *   devhubctl output <id> [--lines 60]
  *   devhubctl kill <id>
+ *   devhubctl wrapup <id>        (AI가 인계 기록을 쓴 뒤 닫기)
  *   devhubctl workspace <id>
  *   devhubctl events [--limit 50]
  *   devhubctl chat "지시" [--confirm]
@@ -417,6 +418,11 @@ async function main() {
       if (!a1) throw new Error("usage: kill <id>");
       await api("POST", `/sessions/${a1}/kill`);
       return console.log("killed");
+    }
+    case "wrapup": {
+      if (!a1) throw new Error("usage: wrapup <id>");
+      const r = await api("POST", `/sessions/${a1}/wrapup`);
+      return console.log(r.mode === "asked" ? `기록을 쓰게 했습니다 (${r.file}). 쓰면 닫힙니다.` : "닫았습니다");
     }
     case "workspace": {
       if (!a1) throw new Error("usage: workspace <id>");

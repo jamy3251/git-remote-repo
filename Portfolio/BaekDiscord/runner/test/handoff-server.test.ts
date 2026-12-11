@@ -112,3 +112,86 @@ describe("handoff records from a running runner", () => {
     expect(fs.readdirSync(path.join(proj, ".devhub", "handoffs"))).toHaveLength(1);
   });
 });
+
+describe("closing a conversation after it leaves its record (wrap-up)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-wrapup-"));
+  const proj2 = path.join(dir, "proj");
+  const loose = path.join(dir, "loose");
+  fs.mkdirSync(path.join(proj2, ".devhub", "handoffs"), { recursive: true });
+  fs.mkdirSync(loose);
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  // An interactive "claude": writes the record file it is told about, unless told to stay quiet.
+  fs.writeFileSync(
+    path.join(bin, "fake.mjs"),
+    String.raw`import fs from "node:fs";
+const quiet = process.argv.includes("quiet");
+let buf = "";
+console.log("ready");
+process.stdin.on("data", (d) => {
+  buf += d.toString();
+  const m = /handoffs[\\/]([^\s\\/]+?\.md)/.exec(buf);
+  if (m && !quiet) {
+    fs.writeFileSync(process.cwd() + "/.devhub/handoffs/" + m[1], ["---", "title: wrapped", "---", "- done"].join(String.fromCharCode(10)));
+    console.log("wrote");
+    buf = "";
+  }
+});
+`,
+  );
+  if (process.platform === "win32") fs.writeFileSync(path.join(bin, "claude.cmd"), `@"${process.execPath}" "%~dp0fake.mjs" %*\r\n`);
+  else fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/fake.mjs" "$@"\n`, { mode: 0o755 });
+
+  let runner: ReturnType<typeof createRunnerServer>;
+  let base = "";
+  const oldPath = process.env.PATH;
+  const auth = { authorization: "Bearer test-token", "content-type": "application/json" };
+  const post = (route: string, body: unknown) => fetch(`${base}${route}`, { method: "POST", headers: auth, body: JSON.stringify(body) });
+  const ended = async (id: string) => ((await (await fetch(`${base}/worklog`, { headers: auth })).json()) as { entries: Array<{ id: string }> }).entries.some((e) => e.id === id);
+  const status = async (id: string) => ((await (await fetch(`${base}/sessions`, { headers: auth })).json()) as { sessions: Array<{ id: string; status: string }> }).sessions.find((s) => s.id === id)?.status;
+  async function start(cwd: string, args = ""): Promise<string> {
+    const r = await post("/sessions", { preset: "custom", command: `claude ${args}`.trim(), cwd, handoff: false });
+    expect(r.status).toBe(201);
+    return ((await r.json()) as { session: { id: string } }).session.id;
+  }
+  async function until(fn: () => Promise<boolean>, ms = 15_000) {
+    const end = Date.now() + ms;
+    while (!(await fn())) {
+      if (Date.now() > end) throw new Error("timed out");
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+
+  beforeAll(async () => {
+    process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
+    process.env.RUNNER_WRAPUP_MS = "3000";
+    runner = createRunnerServer({ ...config, cwdRoot: dir });
+    base = `http://127.0.0.1:${await runner.listen()}/runner`;
+  });
+  afterAll(async () => {
+    await runner.close();
+    process.env.PATH = oldPath;
+    delete process.env.RUNNER_WRAPUP_MS;
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+
+  it("asks for the record, and closes once the file is there", async () => {
+    const id = await start(proj2);
+    await new Promise((r) => setTimeout(r, 800));
+    const r = (await (await post(`/sessions/${id}/wrapup`, {})).json()) as { mode: string; file: string };
+    expect(r.mode).toBe("asked");
+    expect(r.file).toContain(id);
+    await until(async () => (await ended(id)));
+    expect(fs.readFileSync(r.file, "utf8")).toContain("title: wrapped");
+  });
+
+  it("closes without a record when none comes in time, and at once where no records are kept", async () => {
+    const quiet = await start(proj2, "quiet");
+    await new Promise((r) => setTimeout(r, 800));
+    expect(((await (await post(`/sessions/${quiet}/wrapup`, {})).json()) as { mode: string }).mode).toBe("asked");
+    await until(async () => (await ended(quiet)));
+    const other = await start(loose);
+    expect(((await (await post(`/sessions/${other}/wrapup`, {})).json()) as { mode: string }).mode).toBe("closed");
+    await until(async () => (await ended(other)), 5000);
+  });
+});

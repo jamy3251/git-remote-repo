@@ -866,6 +866,63 @@ export function createRunnerServer(cfg: RunnerConfig) {
     return { sessions: n, wrote };
   }
 
+  /**
+   * Close a conversation after it writes its handoff record: it is asked to write the file it was told
+   * about at the start (with the format again, in case it never got that), and closed once the file is
+   * there and it has stopped, or after RUNNER_WRAPUP_MS. Anything else is closed at once.
+   */
+  const wrapping = new Set<string>();
+  function wrapUp(id: string): { mode: "asked" | "closed"; file?: string } {
+    const s = sessions.get(id);
+    const close = (note: string) => {
+      wrapping.delete(id);
+      if (sessions.get(id)?.status !== "running") return;
+      sessions.kill(id);
+      supervisor.noteHumanKill(id);
+      supervisor.log("action", id, "human", `종료(기록 남기고 끝내기): ${note}`);
+    };
+    const root = s && s.interactive && (s.agent === "claude" || s.agent === "codex") ? findHandoffRoot(s.cwd, cfg.cwdRoot) : null;
+    if (!s || !root || ownRecord(root, id)) {
+      close(root ? "기록이 이미 있음" : "인계 기록을 쓰지 않는 세션");
+      return { mode: "closed" };
+    }
+    const author = authorOf(s.cwd);
+    const file = path.join(root, HANDOFF_DIR, `${recordName(s.createdAt, author, id)}.md`);
+    if (wrapping.has(id)) return { mode: "asked", file };
+    wrapping.add(id);
+    const ask = [
+      "[끝내기 전에] 이 세션을 곧 닫습니다. 지금까지 한 일을 아래 파일에 인계 기록으로 남기고, 다른 일은 시작하지 마세요.",
+      conversationContext([], { file, author, folder: relFolder(root, s.cwd), branch: null, agent: s.preset }),
+    ].join("\n");
+    sessions.write(id, ask);
+    setTimeout(() => sessions.get(id)?.status === "running" && sessions.write(id, "\r"), 300);
+    supervisor.log("action", id, "human", `기록 남기고 끝내기: ${relFolder(root, file)}`);
+    const limit = Date.now() + (Number(process.env.RUNNER_WRAPUP_MS) || 180_000);
+    let seenAt = 0;
+    const timer = setInterval(() => {
+      const cur = sessions.get(id);
+      if (!cur || cur.status !== "running") {
+        clearInterval(timer);
+        wrapping.delete(id);
+        return;
+      }
+      if (ownRecord(root, id)) {
+        seenAt ||= Date.now();
+        // written: close once it stops (waits for input, or its output goes quiet), or soon after if it keeps going
+        const now = Date.now();
+        if (cur.state === "waiting_input" || now - Math.max(cur.lastOutputAt ?? 0, seenAt) > 4000 || now - seenAt > 30_000) {
+          clearInterval(timer);
+          close("기록을 씀");
+        }
+      } else if (Date.now() > limit) {
+        clearInterval(timer);
+        close("시간 안에 기록이 없어 본 것만 기록");
+      }
+    }, 1000);
+    timer.unref?.();
+    return { mode: "asked", file };
+  }
+
   function handoffProjects(cwdInput: string | null): HandoffProject[] {
     const folders = cwdInput ? [sessions.resolveCwd(cwdInput)] : [...sessions.list().map((s) => s.cwd), ...worklog.list(300).map((e) => e.worktree?.original ?? e.cwd)];
     const roots = new Set<string>();
@@ -1843,7 +1900,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (done) supervisor.log("action", null, "human", `인계 기록 정리: ${done.folded}건을 하나로 묶음 @ ${root}`);
         return json(200, { folded: done?.folded ?? 0, projects: handoffProjects(root) });
       }
-      const sessionRoute = route.match(/^\/sessions\/([A-Za-z0-9_-]{1,64})\/(input|kill|output|workspace)$/);
+      const sessionRoute = route.match(/^\/sessions\/([A-Za-z0-9_-]{1,64})\/(input|kill|output|workspace|wrapup)$/);
       if (sessionRoute) {
         const [, id, action] = sessionRoute;
         const s = sessions.get(id);
@@ -1868,6 +1925,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
           supervisor.noteHumanKill(id);
           supervisor.log("action", id, "human", "종료(HTTP)");
           return json(200, { ok: true });
+        }
+        if (action === "wrapup" && req.method === "POST") {
+          if (s.status !== "running") return fail("bad_request", "session is not running");
+          return json(200, wrapUp(id));
         }
       }
       if (route === "/chat" && req.method === "POST") {

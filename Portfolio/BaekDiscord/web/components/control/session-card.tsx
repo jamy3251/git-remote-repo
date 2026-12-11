@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Policy, SessionInfo, WorkspaceInfo } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
+import { runnerFetch } from "@/lib/runner/settings";
 import { Sparkline } from "./sparkline";
 import { TerminalScreen } from "./terminal-screen";
 import { CodePlaceLine, useCodePlace } from "./code-place";
@@ -22,6 +23,17 @@ export function SessionCard({ session: s, workspace, runner }: Props) {
   const [, tick] = useState(0);
   const meta = stateMeta[s.state];
   const running = s.status === "running";
+  // A conversation can be closed after it writes its handoff record (the runner asks it, then closes).
+  const canWrap = running && s.interactive && (s.agent === "claude" || s.agent === "codex");
+  const [wrap, setWrap] = useState<"idle" | "asked" | "error">("idle");
+  async function wrapUp() {
+    try {
+      const r = await runnerFetch<{ mode: "asked" | "closed" }>(runner.settings, `/sessions/${s.id}/wrapup`, { method: "POST", body: "{}" });
+      setWrap(r.mode === "asked" ? "asked" : "idle");
+    } catch {
+      setWrap("error");
+    }
+  }
   const [place] = useCodePlace(runner, s.cwd);
 
   // Elapsed-time ticker for running sessions.
@@ -187,6 +199,16 @@ export function SessionCard({ session: s, workspace, runner }: Props) {
           <button className={`btn min-h-9 px-2 text-xs ${showTerm ? "border-accent text-foreground" : ""}`} onClick={() => setShowTerm((v) => !v)}>
             터미널
           </button>
+          {canWrap && (
+            <button
+              className="btn min-h-9 px-2 text-xs"
+              disabled={wrap === "asked"}
+              title="AI에게 인계 기록을 쓰게 한 뒤 닫습니다. 기록을 쓰지 않는 폴더면 바로 닫습니다."
+              onClick={() => void wrapUp()}
+            >
+              {wrap === "asked" ? "기록 쓰는 중…" : wrap === "error" ? "다시 시도" : "기록 남기고 종료"}
+            </button>
+          )}
           <button className="btn btn-danger min-h-9 px-2 text-xs" onClick={() => (running ? runner.kill([s.id]) : runner.remove([s.id]))}>
             {running ? "종료" : "닫기"}
           </button>
