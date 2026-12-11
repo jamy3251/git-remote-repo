@@ -30,6 +30,13 @@ describe("session usage from a Claude transcript", () => {
     expect(u.costUsd).toBeCloseTo(0.029 + 0.005 + 0.1025, 4);
   });
 
+  it("prices fast mode at twice the standard rate", () => {
+    const std = usageFromTranscript(line("a", "claude-opus-5-5", { input_tokens: 1_000_000, output_tokens: 100_000, speed: "standard" } as never))!;
+    const fast = usageFromTranscript(line("b", "claude-opus-5-5", { input_tokens: 1_000_000, output_tokens: 100_000, speed: "fast" } as never))!;
+    expect(std.costUsd).toBeCloseTo(4 + 2, 4);
+    expect(fast.costUsd).toBeCloseTo(8 + 4, 4);
+  });
+
   it("counts tokens of an unknown model but says its cost is missing", () => {
     const u = usageFromTranscript(line("x", "claude-future-9", { input_tokens: 10, output_tokens: 5 }))!;
     expect(u).toMatchObject({ inputTokens: 10, outputTokens: 5, costUsd: 0, priced: false });

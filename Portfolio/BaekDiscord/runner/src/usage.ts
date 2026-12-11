@@ -69,6 +69,8 @@ interface RawUsage {
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
   cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number };
+  /** "fast": fast mode, twice the standard rate on every model that offers it. */
+  speed?: string;
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -108,7 +110,8 @@ export function usageFromTranscript(text: string): SessionUsage | null {
       out.priced = false;
       continue;
     }
-    out.costUsd += (input * p.input + output * p.output + read * p.cacheRead + (write - write1h) * p.input * 1.25 + write1h * p.input * 2) / 1_000_000;
+    const rate = u.speed === "fast" ? 2 : 1;
+    out.costUsd += (rate * (input * p.input + output * p.output + read * p.cacheRead + (write - write1h) * p.input * 1.25 + write1h * p.input * 2)) / 1_000_000;
   }
   out.models = [...models].sort();
   out.costUsd = Math.round(out.costUsd * 10000) / 10000;
