@@ -15,6 +15,8 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
@@ -164,11 +166,56 @@ class MainActivity : ComponentActivity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 pageTrusted = url != null && Uri.parse(url).host == c.host
             }
+
+            // The dashboard itself failing (runner refused, tunnel down) gets a screen with a way out,
+            // not a raw error body the user cannot leave.
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (!request.isForMainFrame) return
+                val code = response.statusCode
+                val why = when (code) {
+                    401, 403 -> "러너가 이 연결을 받지 않았습니다(코드 $code). 토큰이 바뀌었거나 주소가 터널 주소가 아닐 수 있습니다."
+                    404 -> "대시보드를 찾지 못했습니다(코드 404). 터널 주소가 바뀌었을 수 있습니다."
+                    else -> "러너가 오류로 답했습니다(코드 $code)."
+                }
+                showProblem(c, why)
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (!request.isForMainFrame) return
+                showProblem(c, "러너에 닿지 못했습니다: ${error.description}. PC에서 DevHub와 터널이 켜져 있는지 확인하세요.")
+            }
         }
         w.addJavascriptInterface(Bridge(), "DevHubApp")
         w.loadUrl(c.dashboardUrl(), mapOf("ngrok-skip-browser-warning" to "1"))
         web = w
         setContentView(w)
+    }
+
+    /** The dashboard could not be shown: say why, and offer to try again or connect anew. */
+    private fun showProblem(c: Connection, why: String) {
+        web?.destroy()
+        web = null
+        pageTrusted = false
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(48), dp(24), dp(24))
+            setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.bg))
+        }
+        root.addView(TextView(this).apply {
+            text = "연결할 수 없습니다"
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.fg))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        root.addView(TextView(this).apply {
+            text = "$why\n\n${c.base}"
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.muted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(0, dp(12), 0, dp(24))
+        })
+        root.addView(button("다시 시도", true) { showDashboard(c) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+        root.addView(button("다시 연결하기 (QR·링크)", false) { resetConnection() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(10) })
+        setContentView(root)
     }
 
     fun resetConnection() {

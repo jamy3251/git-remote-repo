@@ -124,7 +124,7 @@ docs/     설계 문서
 - **백그라운드 알림**: 세션 탭의 앱 칸에서 켭니다. Firebase 없이 앱이 러너와 WebSocket 하나를 유지하면서 입력 대기·오류·작업 완료·교차검증 결과를 알림으로 띄웁니다. 답하면 입력 대기 알림은 사라집니다. 켜 둔 동안 "DevHub 알림 대기" 상태 알림이 보입니다.
 - **ngrok**: 앱은 브라우저가 아닌 User-Agent를 써서 ngrok 경고 페이지 없이 바로 열립니다.
 - **빌드**: `cd android && JAVA_HOME="C:/Program Files/Android/Android Studio/jbr" ./gradlew.bat assembleDebug` → `android/app/build/outputs/apk/debug/app-debug.apk`. `android/local.properties`에 `sdk.dir`가 필요합니다.
-- 에뮬레이터에서 PC 러너를 볼 때는 `http://10.0.2.2:7331/control#rt=<토큰>`으로 연결하고, 러너를 `RUNNER_ALLOWED_ORIGINS`에 `http://10.0.2.2:7331`을 더해 띄웁니다.
+- 에뮬레이터(또는 USB로 연결한 폰)에서 PC 러너를 볼 때는 `adb reverse tcp:7331 tcp:7331`을 건 뒤 `http://127.0.0.1:7331/control#rt=<토큰>`으로 연결합니다. 러너는 Host가 localhost·127.0.0.1·터널 주소일 때만 받으므로 `10.0.2.2`로는 403이 납니다.
 
 ### PC 창과 폰이 같은 Claude Code를 보기 (`dclaude`)
 `runner/bin`을 PATH에 넣고 `claude` 대신 `dclaude`로 실행합니다. 인자는 그대로 넘어갑니다(`dclaude --continue`, `dclaude --resume <id>`).
