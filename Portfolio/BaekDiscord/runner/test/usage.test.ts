@@ -17,14 +17,17 @@ describe("session usage from a Claude transcript", () => {
       line("m1", "claude-opus-5-5", { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000, cache_creation: { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 1000 } }),
       // The same message again (one line per content block).
       line("m1", "claude-opus-5-5", { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000, cache_creation: { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 1000 } }),
-      line("m2", "claude-haiku-5-5", { input_tokens: 1_000_000, output_tokens: 0 }),
+      line("m2", "claude-haiku-5-5", { input_tokens: 50_000, output_tokens: 0 }),
+      // a prompt over 100k tokens is priced at Haiku 5.5's long rate ($0.50 / $2.50)
+      line("m4", "claude-haiku-5-5", { input_tokens: 200_000, output_tokens: 1000 }),
       line("m3", "<synthetic>", { input_tokens: 99, output_tokens: 99 }),
       "{broken",
     ].join("\n");
     const u = usageFromTranscript(text)!;
-    expect(u).toMatchObject({ inputTokens: 1_001_000, outputTokens: 500, cacheReadTokens: 10000, cacheWriteTokens: 2000, models: ["claude-haiku-5-5", "claude-opus-5-5"], priced: true });
-    // opus 5.5: 1000*4 + 500*20 + 10000*0.2 + 1000*4*1.25 + 1000*4*2 = 29000 per million; haiku: 0.1
-    expect(u.costUsd).toBeCloseTo(0.029 + 0.1, 4);
+    expect(u).toMatchObject({ inputTokens: 251_000, outputTokens: 1500, cacheReadTokens: 10000, cacheWriteTokens: 2000, models: ["claude-haiku-5-5", "claude-opus-5-5"], priced: true });
+    // opus 5.5: 1000*4 + 500*20 + 10000*0.2 + 1000*4*1.25 + 1000*4*2 = 29000 per million;
+    // haiku: 50k*0.1 = 0.005, and the long one 200k*0.5 + 1000*2.5 = 0.1025
+    expect(u.costUsd).toBeCloseTo(0.029 + 0.005 + 0.1025, 4);
   });
 
   it("counts tokens of an unknown model but says its cost is missing", () => {

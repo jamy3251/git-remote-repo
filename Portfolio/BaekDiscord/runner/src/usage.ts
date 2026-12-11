@@ -13,7 +13,8 @@ import type { SessionUsage } from "./protocol.js";
  */
 
 /** $ per million tokens: input, output, cache read. Cache writes are 1.25x input (5 min) or 2x (1 h). */
-const PRICES: Array<{ match: RegExp; input: number; output: number; cacheRead?: number }> = [
+/** `long`: a dearer rate for a request whose prompt (input + cache) is over `above` tokens. */
+const PRICES: Array<{ match: RegExp; input: number; output: number; cacheRead?: number; long?: { above: number; input: number; output: number } }> = [
   { match: /fable-5-2|mythos-5-2/, input: 8, output: 40, cacheRead: 0.2 },
   { match: /fable-5|mythos-5/, input: 10, output: 50 },
   { match: /opus-5-5/, input: 4, output: 20, cacheRead: 0.2 },
@@ -22,7 +23,7 @@ const PRICES: Array<{ match: RegExp; input: number; output: number; cacheRead?: 
   { match: /sonnet-5-5/, input: 2, output: 10, cacheRead: 0.1 },
   { match: /sonnet-5/, input: 2, output: 10 },
   { match: /sonnet/, input: 3, output: 15 },
-  { match: /haiku-5-5/, input: 0.1, output: 0.5 },
+  { match: /haiku-5-5/, input: 0.1, output: 0.5, long: { above: 100_000, input: 0.5, output: 2.5 } },
   { match: /haiku-4/, input: 1, output: 5 },
 ];
 
@@ -55,9 +56,11 @@ function extraPrices(raw = process.env.DEVHUB_PRICES): typeof PRICES {
   }
 }
 
-export function priceOf(model: string): { input: number; output: number; cacheRead: number } | null {
+export function priceOf(model: string, promptTokens = 0): { input: number; output: number; cacheRead: number } | null {
   const p = [...extraPrices(), ...PRICES].find((x) => x.match.test(model));
-  return p ? { input: p.input, output: p.output, cacheRead: p.cacheRead ?? p.input * 0.1 } : null;
+  if (!p) return null;
+  if (p.long && promptTokens > p.long.above) return { input: p.long.input, output: p.long.output, cacheRead: p.long.input * 0.1 };
+  return { input: p.input, output: p.output, cacheRead: p.cacheRead ?? p.input * 0.1 };
 }
 
 interface RawUsage {
@@ -100,7 +103,7 @@ export function usageFromTranscript(text: string): SessionUsage | null {
     out.outputTokens += output;
     out.cacheReadTokens += read;
     out.cacheWriteTokens += write;
-    const p = priceOf(model);
+    const p = priceOf(model, input + read + write);
     if (!p) {
       out.priced = false;
       continue;
