@@ -171,6 +171,29 @@ describe("ControlChat", () => {
     sessions.killAll();
   });
 
+  it("finds a named session in the whole work log, not only the last few", async () => {
+    const sessions = manager();
+    const brain = new FakeBrain(null);
+    const sup = new Supervisor(sessions, brain, { enabled: false, defaultPolicy: "assist", intervalMs: 100_000 });
+    // newest first: 40 test runs pushed the Codex session out of the last 20
+    const log = [...Array.from({ length: 40 }, (_, i) => ({ id: `t${i}`, name: "echo", cwd: "C:/tmp", summary: "정상 종료" })), { id: "cx1", name: "Codex 자율 승인 실물", cwd: "D:/p", summary: "중간에 종료됨" }].map(
+      (e, i) => ({ ...e, status: "exited", exitCode: 0, endedAt: 1_000_000 - i }) as unknown as import("../src/protocol.js").WorkLogEntry,
+    );
+    const chat = new ControlChat(brain, sessions, sup, { cwdRoot: os.tmpdir(), worklog: (n) => log.slice(0, n) });
+    (log[40] as unknown as { tail: string[] }).tail = ["• Ran cmd /c npm --version", "[runner] process killed"];
+    brain.completions = [
+      JSON.stringify({ tool: "list_worklog", args: { query: "codex 자율" } }),
+      JSON.stringify({ tool: "list_worklog", args: { query: "없는 이름" } }),
+      JSON.stringify({ tool: "read_output", args: { id: "cx1" } }),
+      JSON.stringify({ final: "ok" }),
+    ];
+    const turn = await chat.send("아까 Codex 세션 왜 끝났어?");
+    expect(turn.actions?.[0].result).toContain("cx1 Codex 자율 승인 실물");
+    expect(turn.actions?.[1].result).toContain("최근 500건에서 찾음");
+    // removed from the list: the work log's last output stands in
+    expect(turn.actions?.[2].result).toMatch(/목록에서 지워졌습니다[\s\S]*process killed/);
+  });
+
   it("rejects list_dirs outside the root", async () => {
     const sessions = manager();
     const brain = new FakeBrain(null);

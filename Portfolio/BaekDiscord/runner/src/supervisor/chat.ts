@@ -91,7 +91,7 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - list_dirs {"path":"..."} — 폴더 목록(루트 안만). 프로젝트 폴더를 찾을 때.
 - list_presets {} — 사용 가능한 프리셋.
 - live_folders {} — 지금 세션이 돌거나 최근 30분 안에 Claude Code가 작업한 폴더. "하던 거", "아까 그 프로젝트"를 찾을 때 먼저 보세요.
-- list_worklog {"limit":10} — 끝난 작업 내역(이름, 폴더, 결과 요약, 변경량, 교차검증 결과). "뭐 했지", "결과 어때"에 답할 때.
+- list_worklog {"limit":10,"query":"선택: 이름·폴더·요약에 든 말"} — 끝난 작업 내역(이름, 폴더, 결과 요약, 변경량, 교차검증 결과). "뭐 했지", "결과 어때"에 답할 때. 특정 세션을 찾을 때는 query로 전체(최근 500건)를 찾고, 최근 목록에 없다는 이유로 없다고 단정하지 마세요.
 - list_products {"filter":"all|attention|active|dormant"} — 사용자가 만든 프로덕트(프로젝트 폴더) 목록: 단계, 상태(활발·정체·방치), 마지막 활동, 손볼 것(미커밋·미푸시·배포 다운·실패), 배포 주소, 메모. "뭐 방치됐어", "손볼 거", "어디까지 했지"에.
 - search_playbook {"query":"..."} — 난제 해결 사전(이전에 해결한 문제의 증상·원인·해결책)을 검색. 에러나 막힌 상황을 만나면 해결을 시도하기 전에 먼저 찾아보세요. 맞는 항목이 있으면 그 해결책을 지시서에 넣으세요.
 - pm_status {} — 프로젝트별 PM: 상황 한 줄, 계획(진행·할 일), 시작을 기다리는 제안(id), 정할 것(id, 선택지, PM 추천). "PM", "다음에 뭐 해", "계획", "정할 거"에.
@@ -223,7 +223,21 @@ export class ControlChat {
       case "list_presets":
         return JSON.stringify(presetInfos().map((p) => ({ id: p.id, label: p.label, available: p.available, acceptsPrompt: p.acceptsPrompt })));
       case "read_output": {
-        if (!this.sessions.get(id)) return `세션 ${id} 없음`;
+        if (!this.sessions.get(id)) {
+          // Removed from the list: what the work log kept of its end, and what the supervisor saw of it.
+          const e = (this.opts.worklog?.(500) ?? []).find((x) => x.id === id);
+          if (!e) return `세션 ${id} 없음`;
+          const events = this.supervisor
+            .recentEvents(500)
+            .filter((ev) => ev.sessionId === id)
+            .slice(-12)
+            .map((ev) => `${new Date(ev.ts).toLocaleTimeString("ko-KR")} [${ev.actor}] ${ev.message.slice(0, 160)}`);
+          return [
+            `세션 ${id}은(는) 목록에서 지워졌습니다. 작업 내역: [${e.status}${e.exitCode !== null ? ` ${e.exitCode}` : ""}] ${e.summary.slice(0, 240)}`,
+            events.length ? `관제 기록:\n${events.join("\n")}` : "관제 기록: 없음(러너를 다시 켠 뒤라 지워졌을 수 있음)",
+            `마지막 출력:\n${compactTail(e.tail ?? [], 3000).join("\n") || "(없음)"}`,
+          ].join("\n");
+        }
         const n = Math.max(5, Math.min(120, Number(args.lines) || 40));
         return compactTail(this.sessions.tail(id, n), 6000).join("\n") || "(출력 없음)";
       }
@@ -290,8 +304,12 @@ export class ControlChat {
       }
       case "list_worklog": {
         const limit = Math.max(1, Math.min(30, Number(args.limit) || 10));
-        const entries = this.opts.worklog?.(limit) ?? [];
-        if (!entries.length) return "작업 내역 없음";
+        const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+        // A named session may be older than the last few: a query searches the whole log.
+        const entries = query
+          ? (this.opts.worklog?.(500) ?? []).filter((e) => `${e.id} ${e.name} ${e.cwd} ${e.summary}`.toLowerCase().includes(query)).slice(0, limit)
+          : (this.opts.worklog?.(limit) ?? []);
+        if (!entries.length) return query ? `"${query}"에 맞는 작업 내역 없음 (최근 500건에서 찾음)` : "작업 내역 없음";
         return entries
           .map((e) => {
             const r = e.reviews?.[e.reviews.length - 1];
