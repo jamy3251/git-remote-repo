@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import type { ServerMessage } from "../src/protocol.js";
 
 const cfg: RunnerConfig = {
   host: "127.0.0.1",
+  dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "devhub-test-data-")),
   port: 0,
   tunnelPort: 0,
   tunnelIdleMs: 60 * 60_000,

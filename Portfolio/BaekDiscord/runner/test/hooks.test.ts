@@ -265,6 +265,7 @@ describe("POST /runner/hooks", () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-fakeclaude-"));
   const cfg: RunnerConfig = {
     host: "127.0.0.1",
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "devhub-test-data-")),
     port: 0,
     tunnelPort: 0,
     tunnelIdleMs: 0,
@@ -308,7 +309,7 @@ describe("POST /runner/hooks", () => {
     expect(s).toMatchObject({ agent: "claude", interactive: true, command: "claude" });
     const secret = runner.sessions.hookSecretOf(s.id)!;
     expect(secret.length).toBeGreaterThan(20);
-    const settings = path.join(process.cwd(), ".data", "hooks", `${s.id}.json`);
+    const settings = path.join(cfg.dataDir!, "hooks", `${s.id}.json`);
     expect(JSON.parse(fs.readFileSync(settings, "utf8")).hooks.Stop).toBeDefined();
     // The session really received --settings, and the secret is masked wherever text is redacted.
     const until = Date.now() + 8000;

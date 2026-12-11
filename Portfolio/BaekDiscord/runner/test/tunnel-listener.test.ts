@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import http from "node:http";
 import os from "node:os";
@@ -22,6 +23,7 @@ let tunnelPort = 0;
 function cfgFor(webPort: number): RunnerConfig {
   return {
     host: "127.0.0.1",
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "devhub-test-data-")),
     port: 0,
     tunnelPort: 0,
     tunnelIdleMs: 60 * 60_000,

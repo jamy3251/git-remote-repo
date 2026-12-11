@@ -165,7 +165,7 @@ process.stdin.on("data", (d) => {
   beforeAll(async () => {
     process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
     process.env.RUNNER_WRAPUP_MS = "3000";
-    runner = createRunnerServer({ ...config, cwdRoot: dir });
+    runner = createRunnerServer({ ...config, cwdRoot: dir, dataDir: path.join(dir, ".data") });
     base = `http://127.0.0.1:${await runner.listen()}/runner`;
   });
   afterAll(async () => {
