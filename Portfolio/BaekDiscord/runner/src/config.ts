@@ -45,7 +45,7 @@ export interface RunnerConfig {
     enabled: boolean;
     defaultPolicy: "manual" | "assist" | "auto";
     intervalMs: number;
-    brain: "auto" | "api" | "claude-cli" | "heuristic";
+    brain: "auto" | "api" | "claude-cli" | "local" | "heuristic";
     brainModel: string | null;
     apiKey: string | null;
     cliTimeoutMs: number;
@@ -138,8 +138,8 @@ function asPolicy(v: string | undefined): "manual" | "assist" | "auto" | null {
   return v === "manual" || v === "assist" || v === "auto" ? v : null;
 }
 
-function asBrain(v: string | undefined): "auto" | "api" | "claude-cli" | "heuristic" | null {
-  return v === "auto" || v === "api" || v === "claude-cli" || v === "heuristic" ? v : null;
+function asBrain(v: string | undefined): "auto" | "api" | "claude-cli" | "local" | "heuristic" | null {
+  return v === "auto" || v === "api" || v === "claude-cli" || v === "local" || v === "heuristic" ? v : null;
 }
 
 export const isWindows = os.platform() === "win32";

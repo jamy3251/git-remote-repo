@@ -33,7 +33,7 @@ export function writeBoard(root: string, b: Stored): void {
   const file = path.join(root, BOARD_FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ goal: b.goal, createdAt: b.createdAt, auto: b.auto === true, tasks: b.tasks, thread: (b.thread ?? []).slice(-MAX_THREAD) }, null, 2)}\n`, "utf8");
+  fs.writeFileSync(tmp, `${JSON.stringify({ goal: b.goal, createdAt: b.createdAt, auto: b.auto === true, ...(b.localOnly ? { localOnly: true } : {}), tasks: b.tasks, thread: (b.thread ?? []).slice(-MAX_THREAD) }, null, 2)}\n`, "utf8");
   fs.renameSync(tmp, file);
 }
 
@@ -59,6 +59,7 @@ export function viewBoard(root: string, b: Stored, roster: CrewMember[], book: R
     error: extra.error ?? null,
     thread: Array.isArray(b.thread) ? b.thread : [],
     auto: b.auto === true,
+    localOnly: b.localOnly === true,
   };
 }
 
@@ -155,7 +156,7 @@ export function reviewTask(code: Pick<CrewTask, "id" | "title" | "done">): CrewT
  * Fill in routing for tasks not started. In order, so a review sees who took the work it checks; a
  * review is routed again from who actually did that work, unless a person picked its member.
  */
-export function assign(tasks: CrewTask[], roster: CrewMember[], book: RecordBook, all = false): CrewTask[] {
+export function assign(tasks: CrewTask[], roster: CrewMember[], book: RecordBook, all = false, local = false): CrewTask[] {
   const out: CrewTask[] = [];
   const byId = new Map<string, CrewTask>();
   for (const t of tasks) {
@@ -163,7 +164,7 @@ export function assign(tasks: CrewTask[], roster: CrewMember[], book: RecordBook
     let next = t;
     if (t.status === "todo" && again) {
       const checkedVendors = t.role === "review" ? t.deps.map((d) => roster.find((m) => m.id === (byId.get(d)?.by ?? byId.get(d)?.assignee))?.vendor).filter((v): v is CrewMember["vendor"] => !!v) : [];
-      const c = route(t, roster, book, { checkedVendors })[0];
+      const c = route(t, roster, book, { checkedVendors, local })[0];
       next = c ? { ...t, assignee: c.member, why: c.why, estUsd: c.estUsd } : { ...t, assignee: null, why: "이 역할을 맡을 수 있는 참여자가 없습니다", estUsd: 0 };
     }
     out.push(next);
@@ -180,11 +181,15 @@ export const PICKED = "사람이 고름";
 export const RESULT_TAG = "RESULT:";
 export const VERDICT_TAG = "VERDICT:";
 
-export function taskPrompt(goal: string, t: CrewTask, tasks: CrewTask[], roster: CrewMember[], forWeb = false, said: string[] = []): string {
+/**
+ * The instruction a member gets. `narrow`: a small local model reads the shared goal as its own job and does
+ * every task at once; it gets its task first and the goal last, as context it must not act on.
+ */
+export function taskPrompt(goal: string, t: CrewTask, tasks: CrewTask[], roster: CrewMember[], forWeb = false, said: string[] = [], narrow = false): string {
   const name = (id: string | null) => roster.find((m) => m.id === id)?.name ?? id ?? "?";
   const before = t.deps.map((d) => tasks.find((x) => x.id === d)).filter((x): x is CrewTask => !!x && x.status === "done");
   const others = tasks.filter((x) => x.id !== t.id && !t.deps.includes(x.id) && x.status !== "skipped");
-  const lines = ["## 작업반 공동 목표", goal, "", `## 당신이 맡은 일 (${ROLE_LABEL[t.role]})`, t.title, t.detail];
+  const lines = narrow ? [`## 당신이 할 일 (${ROLE_LABEL[t.role]}) — 이것만 합니다`, t.title, t.detail] : ["## 작업반 공동 목표", goal, "", `## 당신이 맡은 일 (${ROLE_LABEL[t.role]})`, t.title, t.detail];
   if (t.done) lines.push(`완료 기준: ${t.done}`);
   if (said.length) lines.push("", "## 사람이 대화방에서 한 말 (최근, 지켜야 함)", ...said.map((x) => `- ${x.slice(0, 400)}`));
   if (before.length) lines.push("", "## 앞 작업 결과 (다른 참여자가 한 일, 그대로 믿지 말고 필요하면 확인)", ...before.map((x) => `- [${name(x.by ?? x.assignee)}] ${x.title}: ${x.result.slice(0, 600) || "(결과 없음)"}`));
@@ -195,6 +200,7 @@ export function taskPrompt(goal: string, t: CrewTask, tasks: CrewTask[], roster:
   // A test that runs and fails is a finding about the code, not a finished task.
   if (t.role === "test") lines.push("- 테스트를 실행할 수 있으면 실행합니다. 실패한 테스트를 통과시키려고 기대값을 코드에 맞춰 바꾸지 않습니다.", `- 마지막 줄에 ${VERDICT_TAG} pass(모두 통과) 또는 ${VERDICT_TAG} fail <실패한 것과 이유 한 줄>`);
   lines.push(`- 마지막에 ${RESULT_TAG} 한두 줄로 무엇을 했고 다음 사람이 알아야 할 것을 씁니다.`);
+  if (narrow) lines.push("", "## 참고: 전체 목표 (이 중 위 \"할 일\" 밖의 부분은 다른 참여자가 합니다. 하지 마세요)", goal);
   if (forWeb) lines.push("- 이 대화창은 프로젝트 파일을 볼 수 없습니다. 위 정보만으로 답하고, 모르는 것은 모른다고 쓰세요.", "- 답은 DevHub 작업판에 그대로 붙여 넣어 다음 참여자가 읽습니다.");
   return redactSecrets(lines.join("\n"));
 }

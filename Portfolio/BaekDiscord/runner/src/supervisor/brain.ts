@@ -4,8 +4,9 @@ import type { AgentState } from "../protocol.js";
 import { binaryAvailable } from "../presets.js";
 import { isWindows } from "../config.js";
 import type { Judgment } from "./heuristics.js";
+import { LOCAL_CANDIDATES, probeLocal } from "../localmodel.js";
 
-export type BrainKind = "api" | "claude-cli" | "heuristic";
+export type BrainKind = "api" | "claude-cli" | "local" | "heuristic";
 
 export interface BrainMessage {
   role: "user" | "assistant";
@@ -46,6 +47,9 @@ export interface BrainConfig {
   model: string | null;
   apiKey: string | null;
   cliTimeoutMs: number;
+  /** Local servers to try (OpenAI-compatible, ending in /v1) and the model to ask for; used by "local". */
+  localUrls?: string[];
+  localModel?: string | null;
   /** Token accounting callback (input, output). */
   onUsage?: (inputTokens: number, outputTokens: number) => void;
 }
@@ -209,6 +213,64 @@ class ClaudeCliBrain implements Brain {
   }
 }
 
+/**
+ * This PC's own model behind an OpenAI-compatible server (Ollama, LM Studio, llama.cpp): judgments, plans
+ * and summaries without paying for an API. The server and model are looked up on first use, so the runner
+ * can start before Ollama does.
+ */
+export class LocalBrain implements Brain {
+  kind: BrainKind = "local";
+  model: string | null;
+  private endpoint: string | null = null;
+  constructor(
+    private readonly urls: string[],
+    model: string | null,
+    private readonly timeoutMs = 180_000,
+    private readonly onUsage?: BrainConfig["onUsage"],
+    private readonly f: typeof fetch = fetch,
+  ) {
+    this.model = model;
+  }
+
+  /** The server and model to use, or null when no local server answers. */
+  async resolve(): Promise<{ endpoint: string; model: string } | null> {
+    if (this.endpoint && this.model) return { endpoint: this.endpoint, model: this.model };
+    const found = await probeLocal(this.urls, this.model, this.f);
+    if (!found) return null;
+    this.endpoint = found.endpoint;
+    this.model = found.model;
+    return found;
+  }
+
+  async complete(system: string, messages: BrainMessage[]): Promise<string | null> {
+    const at = await this.resolve();
+    if (!at) return null;
+    const res = await this.f(`${at.endpoint}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      // Thinking off by default: on an 8GB GPU it turns a one-second judgment into a minute (CREW_LOCAL_THINK=1 keeps it).
+      body: JSON.stringify({ model: at.model, stream: false, temperature: 0.2, ...(process.env.CREW_LOCAL_THINK === "1" ? {} : { reasoning_effort: "none" }), messages: [{ role: "system", content: system }, ...messages] }),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok) throw new Error(`로컬 모델 ${res.status}`);
+    const body = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    this.onUsage?.(body.usage?.prompt_tokens ?? 0, body.usage?.completion_tokens ?? 0);
+    // Reasoning models may wrap their thinking in <think>…</think>: only the answer counts.
+    const text = (body.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    return text || null;
+  }
+
+  async judge(input: BrainJudgeInput): Promise<BrainDecision | null> {
+    const text = await this.complete(JUDGE_SYSTEM, [{ role: "user", content: judgePrompt(input) }]).catch(() => null);
+    if (!text) return null;
+    try {
+      return normalizeDecision(extractJson(text));
+    } catch {
+      return null;
+    }
+  }
+}
+
 class NoBrain implements Brain {
   kind: BrainKind = "heuristic";
   model = null;
@@ -222,6 +284,7 @@ class NoBrain implements Brain {
 
 export function createBrain(cfg: BrainConfig): Brain {
   const want = cfg.preference;
+  if (want === "local") return new LocalBrain(cfg.localUrls ?? LOCAL_CANDIDATES, cfg.localModel ?? null, Math.max(cfg.cliTimeoutMs, 180_000), cfg.onUsage);
   if ((want === "auto" || want === "api") && cfg.apiKey) return new ApiBrain(cfg.model ?? "claude-opus-5", cfg.apiKey, cfg.onUsage);
   if (want === "api") return new NoBrain();
   if ((want === "auto" || want === "claude-cli") && binaryAvailable("claude")) return new ClaudeCliBrain(cfg.model, cfg.cliTimeoutMs, cfg.onUsage);
@@ -233,5 +296,6 @@ export { extractJson as parseBrainJson };
 /** The same brain with a longer wait, for long jobs (research summaries) that a judgment never needs. */
 export function withTimeout(b: Brain, ms: number): Brain {
   if (b instanceof ClaudeCliBrain) return new ClaudeCliBrain(b.model, ms, (b as unknown as { onUsage?: BrainConfig["onUsage"] }).onUsage);
+  // A local model on a small GPU is slow on long prompts: it keeps its own (long) wait.
   return b;
 }

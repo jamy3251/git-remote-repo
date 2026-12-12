@@ -57,7 +57,7 @@ export interface ChatLinks {
 /** Duet ("맡겨 두기"): hand over a goal and leave; it stops only where a person should decide. */
 export interface ChatDuet {
   status: () => string;
-  start: (root: string, goal: string, budgetUsd: number | null) => string;
+  start: (root: string, goal: string, budgetUsd: number | null, localOnly: boolean) => string;
   away: (on: boolean) => string;
 }
 
@@ -111,7 +111,7 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - pm_remember {"root":"...","text":"한 줄","kind":"rule|fact|term|decision","topic":"짧은 주제"} — 팀 기억으로 제안. 사용자가 "기억해", "앞으로는 ~로 하자"라고 할 때. 다른 사람이 확인해야 확정됨.
 - pm_confirm_memory {"root":"...","id":"<기억 id>"} — 제안된 팀 기억을 사용자 이름으로 확정. 사용자가 확정하라고 했을 때만. 자기가 제안한 것은 확정 못 함.
 - duet_status {} — 맡겨 두기: 자리 비움 여부, 맡긴 일마다 진행·비용, 사람 확인을 기다리는 지점. "맡긴 일 어때", "나 없는 동안 뭐 했어"에.
-- duet_start {"root":"...","goal":"...","budgetUsd":숫자 또는 생략} — 일을 맡김. 작업으로 나눈 뒤 작은 일은 바로 자동 진행, 큰 계획·위험한 동작·질문·비용 상한·막힘·동의 대기에서만 멈춰 사람에게 물음. 사용자가 "맡길게", "알아서 해 둬"라고 할 때만.
+- duet_start {"root":"...","goal":"...","budgetUsd":숫자 또는 생략,"local":true|false} — local=true면 이 PC 모델로만(API 요금 없음, 느리고 약함). 사용자가 "무료로", "로컬로", "내 모델로"라고 하면 true. 일을 맡김. 작업으로 나눈 뒤 작은 일은 바로 자동 진행, 큰 계획·위험한 동작·질문·비용 상한·막힘·동의 대기에서만 멈춰 사람에게 물음. 사용자가 "맡길게", "알아서 해 둬"라고 할 때만.
 - duet_away {"on":true|false} — 자리 비움 켜기/끄기. 켜면 확인이 필요한 순간이 다시 보내는 알림으로 감, 끄면 비운 사이 요약을 돌려줌. 확인 지점을 대신 승인하는 도구는 없습니다(사람만 화면·폰에서 처리).
 - crew_status {} — 작업반: 프로젝트별 목표, 작업마다 역할·담당 AI·상태·결과, 추정 비용. "작업반", "누가 뭐 하고 있어", "분업"에.
 - crew_plan {"root":"...","goal":"..."} — 목표를 작업으로 나누고 역할마다 가장 싼 적합한 AI(Claude·Codex·로컬 모델·웹 LLM)에 배정(1분쯤). 사용자가 여러 AI로 나눠 하자고 할 때.
@@ -387,7 +387,7 @@ export class ControlChat {
         const root = typeof args.root === "string" ? args.root : "";
         const goal = typeof args.goal === "string" ? args.goal.slice(0, 2000) : "";
         if (!root || !goal.trim()) return "root(프로젝트 폴더)와 goal이 필요합니다";
-        return d.start(root, goal, typeof args.budgetUsd === "number" && args.budgetUsd > 0 ? args.budgetUsd : null);
+        return d.start(root, goal, typeof args.budgetUsd === "number" && args.budgetUsd > 0 ? args.budgetUsd : null, args.local === true);
       }
       case "duet_away":
         return this.opts.duet ? this.opts.duet.away(args.on === true) : "맡겨 두기를 쓸 수 없습니다";

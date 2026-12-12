@@ -50,6 +50,21 @@ export function buildRoster(o: RosterOptions): CrewMember[] {
       endpoint: o.local?.endpoint ?? null,
       model: o.local?.model ?? null,
     },
+    {
+      // Claude Code's tools with this PC's model thinking: real file work at no API cost (slower, weaker).
+      id: "local-coder",
+      name: o.local ? `Claude Code + 로컬 (${o.local.model})` : "Claude Code + 로컬",
+      kind: "cli",
+      vendor: "local",
+      roles: ["code", "test", "docs", "review", "research", "plan"],
+      tier: "free",
+      writes: true,
+      available: !!o.local && o.claude,
+      note: !o.local ? "Ollama가 켜져 있지 않습니다" : !o.claude ? missing("claude") : `${o.local.endpoint.replace(/\/v1$/, "")} · Anthropic 호환 API`,
+      preset: "claude-local",
+      model: o.local?.model ?? null,
+      localOnly: true,
+    },
     { id: "web", name: "웹 LLM (붙여넣기)", kind: "web", vendor: "other", roles: ["research", "plan", "summarize"], tier: "free", writes: false, available: true, note: "ChatGPT·Claude·Gemini 웹에 꾸러미를 붙이고 답을 다시 붙입니다" },
   ];
   return out;
@@ -75,12 +90,14 @@ export function estimate(m: CrewMember, role: CrewRole, book: RecordBook): numbe
 export interface RouteContext {
   /** Vendors of the members that did the work this task checks (for a review). */
   checkedVendors?: string[];
+  /** A board kept on this PC: members marked localOnly may be picked. */
+  local?: boolean;
 }
 
 /** Members that can take a task, cheapest suitable first, each with the reason. */
 export function route(task: Pick<CrewTask, "role" | "risk">, roster: CrewMember[], book: RecordBook, ctx: RouteContext = {}): CrewCandidate[] {
   const role = task.role;
-  let pool = roster.filter((m) => m.available && m.roles.includes(role) && (!WRITE_ROLES.has(role) || m.writes));
+  let pool = roster.filter((m) => m.available && m.roles.includes(role) && (!WRITE_ROLES.has(role) || m.writes) && (!m.localOnly || ctx.local === true));
   if (!pool.length) return [];
   const reasons = new Map<string, string[]>();
   const say = (id: string, text: string) => reasons.set(id, [...(reasons.get(id) ?? []), text]);

@@ -53,6 +53,8 @@ export interface SessionManagerOptions {
   mcpConfigFor?: (info: SessionInfo) => string | null;
   /** Text actually sent to a run-once session in place of its instruction. The stored instruction stays as written. */
   wrapPrompt?: (info: SessionInfo, prompt: string, req: CreateSessionRequest) => string;
+  /** This PC's model server for "local" presets: Anthropic-compatible base URL (no /v1) and default model. */
+  localAgent?: () => { base: string; model: string } | null;
   /** Attach Claude Code hooks to interactive Claude sessions. Off when null or absent. */
   hooks?: SessionHookOptions | null;
 }
@@ -74,6 +76,28 @@ const SESSION_ENV_DENY = [
   "CLAUDE_PID",
   "CLAUDE_EFFORT",
 ];
+
+/** Ollama-style model names: "qwen3.5:9b", "hf.co/org/model:Q4_K_M". */
+export const LOCAL_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+
+/**
+ * Claude Code pointed at a local Anthropic-compatible server: every model tier it asks for (opus, sonnet,
+ * haiku, subagents) maps to the one local model, and no Anthropic key is sent.
+ */
+export function localAgentEnv(base: string, model: string): Record<string, string> {
+  return {
+    ANTHROPIC_BASE_URL: base.replace(/\/v1\/?$/, "").replace(/\/+$/, ""),
+    ANTHROPIC_AUTH_TOKEN: "ollama",
+    ANTHROPIC_API_KEY: "",
+    ANTHROPIC_MODEL: model,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+    CLAUDE_CODE_SUBAGENT_MODEL: model,
+    // Nothing goes to Anthropic's servers from a local session (no telemetry, no update checks).
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  };
+}
 
 /** Environment for a spawned session: the runner's environment minus its credentials, plus session markers. */
 export function sessionEnv(base: NodeJS.ProcessEnv, id: string): Record<string, string> {
@@ -156,6 +180,13 @@ export class SessionManager extends EventEmitter {
     }
     const preset = findPreset(req.preset);
     if (!preset) throw new RunnerError("preset_unknown", `unknown preset: ${req.preset}`);
+    // Checked before anything is registered, so a missing local server leaves no half-made session.
+    let localEnv: Record<string, string> | null = null;
+    if (preset.local) {
+      const at = this.opts.localAgent?.() ?? null;
+      if (!at) throw new RunnerError("bad_request", "이 PC의 로컬 모델 서버(Ollama)가 켜져 있지 않습니다. ollama serve 후 다시 하세요");
+      localEnv = localAgentEnv(at.base, typeof req.model === "string" && LOCAL_MODEL_RE.test(req.model) ? req.model : at.model);
+    }
     const command = (preset.command || req.command || "").trim();
     if (!command) throw new RunnerError("bad_request", "command is required for custom preset");
     const cwd = opts.cwd ?? this.resolveCwd(req.cwd);
@@ -195,6 +226,7 @@ export class SessionManager extends EventEmitter {
     this.sessions.set(id, session);
 
     const env = sessionEnv(process.env, id);
+    if (localEnv) Object.assign(env, localEnv);
     // Hooks ride on a per-session settings file; the user's own settings are merged by Claude Code, not replaced.
     let spawnCommand = command;
     const hooks = this.opts.hooks;
@@ -245,7 +277,8 @@ export class SessionManager extends EventEmitter {
     }
     if (tools.length) spawnCommand = `${spawnCommand} --allowedTools ${tools.join(" ")}`;
     // A model chosen for the work (a cheap one for summaries, a strong one for risky code).
-    const model = typeof req.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.model) ? req.model : null;
+    // A local preset gets its model through the environment (names like "qwen3.5:9b" are not CLI-safe as --model here).
+    const model = !preset.local && typeof req.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.model) ? req.model : null;
     if (model && info.agent === "claude" && !/--model\b/.test(spawnCommand)) spawnCommand = `${spawnCommand} --model ${model}`;
     else if (model && info.agent === "codex" && !/\s-m\s|--model\b/.test(spawnCommand)) spawnCommand = spawnCommand.replace(/^codex(\s+exec)?/, (m) => `${m} -m ${model}`);
     // Taking over (takeover.ts): the same AI goes on with its own conversation; any AI can be handed a first message.

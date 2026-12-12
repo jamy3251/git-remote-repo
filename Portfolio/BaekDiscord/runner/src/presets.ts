@@ -14,6 +14,8 @@ export interface Preset {
   acceptsPrompt: boolean;
   /** Used by the runner itself (cross-verification); hidden from the new-task picker. */
   internal?: boolean;
+  /** Runs Claude Code against this PC's own model (Ollama's Anthropic-compatible API): no API charges. */
+  local?: boolean;
 }
 
 export const PRESETS: Preset[] = [
@@ -95,6 +97,28 @@ export const PRESETS: Preset[] = [
     binary: "claude",
     acceptsPrompt: true,
     internal: true,
+  },
+  {
+    // Claude Code as the agent, this PC's model as the brain (Ollama 0.14+ speaks the Anthropic API).
+    id: "claude-local",
+    label: "Claude Code + 이 PC 모델 (무료)",
+    description: "Claude Code 도구(파일 읽기·편집)를 그대로 쓰고, 생각은 이 PC의 로컬 모델(Ollama)이 합니다. API 요금이 나가지 않습니다. 셸 명령은 막힙니다.",
+    mode: "pipe",
+    command: "claude -p --permission-mode acceptEdits --output-format text",
+    binary: "claude",
+    acceptsPrompt: true,
+    local: true,
+  },
+  {
+    id: "claude-local-read",
+    label: "Claude Code + 이 PC 모델 (읽기 전용)",
+    description: "편집·셸 도구를 막고 로컬 모델로 조사·검토만 합니다.",
+    mode: "pipe",
+    command: 'claude -p --permission-mode default --disallowedTools "Edit Write NotebookEdit Bash" --output-format text',
+    binary: "claude",
+    acceptsPrompt: true,
+    internal: true,
+    local: true,
   },
   {
     id: "codex-review",

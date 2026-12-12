@@ -22,6 +22,8 @@ const REPLY_SYSTEM = `당신은 여러 AI가 함께 일하는 작업반의 반�
 
 export interface CrewDeps {
   brain: Brain;
+  /** This PC's model, for boards kept local ("이 PC 모델로만"). */
+  localBrain?: Brain | null;
   /** `.data/crew.json`: records per member and role, projects with a board. Null in tests. */
   file: string | null;
   roster: () => CrewMember[];
@@ -89,7 +91,8 @@ export class CrewManager {
   candidates(root: string, taskId: string) {
     const b = this.board(root);
     const t = this.task(b.tasks, taskId);
-    return route(t, this.deps.roster(), this.book, { checkedVendors: this.checkedVendors(b.tasks, t) });
+    // A person choosing sees every member that could take it, the local coder included.
+    return route(t, this.members(root), this.book, { checkedVendors: this.checkedVendors(b.tasks, t), local: true });
   }
 
   private board(root: string) {
@@ -135,30 +138,40 @@ export class CrewManager {
   }
 
   /** Split a goal into tasks and route each. Replaces a finished or idle board, never one with work running. */
-  async plan(root: string, goal: string): Promise<void> {
+  /** Members a board may use: only this PC's models when it was planned "local only". */
+  private members(root: string | null, localOnly?: boolean): CrewMember[] {
+    const all = this.deps.roster();
+    const only = localOnly ?? (root ? readBoard(root)?.localOnly === true : false);
+    return only ? all.filter((m) => m.vendor === "local") : all;
+  }
+
+  async plan(root: string, goal: string, opts: { localOnly?: boolean } = {}): Promise<void> {
+    const localOnly = opts.localOnly === true;
+    const brain = localOnly ? this.deps.localBrain : this.deps.brain;
     const text = goal.trim();
     if (!text) throw new RunnerError("bad_request", "목표를 쓰세요");
     if (this.planning.has(root)) throw new RunnerError("busy", "이미 나누는 중입니다");
     const old = readBoard(root);
     if (old?.tasks.some((t) => t.status === "running")) throw new RunnerError("busy", "진행 중인 작업이 있습니다. 끝난 뒤에 새 목표를 나누세요");
-    if (this.deps.brain.kind === "heuristic") throw new RunnerError("bad_request", "목표를 나누려면 판단 엔진(API 키 또는 Claude Code CLI)이 필요합니다");
+    if (!brain || brain.kind === "heuristic") throw new RunnerError("bad_request", localOnly ? "이 PC 모델이 없습니다. Ollama를 켜고 모델을 받으세요" : "목표를 나누려면 판단 엔진(API 키 또는 Claude Code CLI)이 필요합니다");
+    if (localOnly && !this.members(null, true).some((m) => m.available && m.writes)) throw new RunnerError("bad_request", "파일을 고칠 로컬 참여자가 없습니다(Ollama와 Claude Code CLI가 필요)");
     this.planning.add(root);
     this.errors.delete(root);
     this.roots.add(root);
     this.deps.changed(root);
     try {
-      const roster = this.deps.roster();
-      const answer = await this.deps.brain.complete(PLAN_SYSTEM, [{ role: "user", content: planPrompt(text, { ...this.deps.context(root), members: roster }) }]);
+      const roster = this.members(null, localOnly);
+      const answer = await brain.complete(PLAN_SYSTEM, [{ role: "user", content: planPrompt(text, { ...this.deps.context(root), members: roster }) }]);
       const parsed = answer ? parsePlan(answer) : null;
       if (!parsed) {
         this.errors.set(root, "반장이 작업을 나누지 못했습니다(답을 읽지 못함). 다시 해 보세요");
         this.pending.delete(root);
         return;
       }
-      const tasks = assign(withReviews(parsed.map((p) => newTask(p)), (code) => reviewTask(code)), roster, this.book);
+      const tasks = assign(withReviews(parsed.map((p) => newTask(p)), (code) => reviewTask(code)), roster, this.book, false, localOnly);
       // The room goes on across goals: what was said before (and while planning) stays.
       const before = readBoard(root);
-      const next: Stored = { goal: text, createdAt: this.now(), tasks, thread: [...(before?.thread ?? []), ...(this.pending.get(root) ?? [])], auto: before?.auto === true };
+      const next: Stored = { goal: text, createdAt: this.now(), tasks, thread: [...(before?.thread ?? []), ...(this.pending.get(root) ?? [])], auto: before?.auto === true, ...(localOnly ? { localOnly: true } : {}) };
       this.pending.delete(root);
       this.post(next, { who: "반장", kind: "ai", text: `"${text.slice(0, 120)}"을 작업 ${tasks.length}개로 나눴습니다.\n${tasks.map((t) => `- ${ROLE_LABEL[t.role]} · ${t.title} → ${this.nameOf(t.assignee)}`).join("\n")}` });
       this.save(root, next);
@@ -178,7 +191,7 @@ export class CrewManager {
     const b = this.board(root);
     const t = this.task(b.tasks, taskId);
     if (t.status !== "todo") throw new RunnerError("bad_request", "시작 전 작업만 담당을 바꿀 수 있습니다");
-    const m = this.deps.roster().find((x) => x.id === memberId);
+    const m = this.members(root).find((x) => x.id === memberId);
     if (!m || !m.roles.includes(t.role) || (WRITE_ROLES.has(t.role) && !m.writes)) throw new RunnerError("bad_request", "그 참여자는 이 역할을 맡을 수 없습니다");
     const c = route(t, [m], this.book)[0];
     t.assignee = m.id;
@@ -196,7 +209,7 @@ export class CrewManager {
     const roster = this.deps.roster();
     // What people said in the room since this goal was set goes in front of every task's instruction.
     const said = (b.thread ?? []).filter((x) => x.kind === "person" && x.at >= b.createdAt).slice(-5).map((x) => x.text);
-    const prompt = taskPrompt(b.goal, t, b.tasks, roster, m.kind === "web", said);
+    const prompt = taskPrompt(b.goal, t, b.tasks, roster, m.kind === "web", said, m.vendor === "local");
     t.startedAt = this.now();
     this.post(b, { who: "DevHub", kind: "system", text: m.kind === "web" ? `${m.name}: "${t.title}" 꾸러미를 만들었습니다. 웹 AI에 붙이고 답을 넣어 주세요` : `${m.name}가 "${t.title}"을 맡았습니다 (${who})`, taskId: t.id });
     if (m.kind === "web") {
@@ -337,7 +350,7 @@ export class CrewManager {
     this.deps.log(ok ? "info" : "warn", `작업반(${path.basename(root)}): ${t.title} ${tag}`);
     // Tasks still waiting for work behind this one get routed with what is known now.
     const fresh = readBoard(root)!;
-    fresh.tasks = assign(fresh.tasks, this.deps.roster(), this.book, false);
+    fresh.tasks = assign(fresh.tasks, this.members(root), this.book, false, fresh.localOnly === true);
     this.save(root, fresh);
     if (fresh.tasks.every((x) => ["done", "skipped"].includes(x.status))) {
       const v = this.view(root)!;
@@ -466,7 +479,7 @@ export class CrewManager {
         this.addNote(t, "DevHub", `고칠 점을 "${fix.title}"로 넘김`);
         b.tasks.splice(b.tasks.indexOf(t) + 1, 0, fix, again);
       }
-      b.tasks = assign(b.tasks, this.deps.roster(), this.book);
+      b.tasks = assign(b.tasks, this.members(root), this.book, false, b.localOnly === true);
     } else {
       Object.assign(t, { status: "todo", sessionId: null, result: "", costUsd: null, by: null, startedAt: null, endedAt: null });
     }

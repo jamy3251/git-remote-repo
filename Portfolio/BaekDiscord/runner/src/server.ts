@@ -12,7 +12,7 @@ import { presetInfos } from "./presets.js";
 import { languageInfos } from "./compiler/languages.js";
 import { compileAndRun, judge, Semaphore } from "./compiler/run.js";
 import { NOTIFY_EVENTS, Notifier, buildChannels, formatDigest, formatFinished, displayName, formatReview, formatStarted, resultText, type NotifyConfig, type SendResult } from "./notify.js";
-import { createBrain } from "./supervisor/brain.js";
+import { LocalBrain, createBrain } from "./supervisor/brain.js";
 import { Supervisor } from "./supervisor/supervisor.js";
 import { DecisionLog, type LogRecord } from "./supervisor/decisions.js";
 import { JsonlLog } from "./store/files.js";
@@ -193,7 +193,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
       return null;
     }
   };
+  // This PC's model server (Ollama 11434, LM Studio 1234, or CREW_LOCAL_URL): found at start and again on demand.
+  const localUrls = () => {
+    const want = process.env.CREW_LOCAL_URL?.trim();
+    return want ? [want] : LOCAL_CANDIDATES;
+  };
+  const localWant = () => process.env.CREW_LOCAL_MODEL?.trim() || null;
+  let localModel: { endpoint: string; model: string } | null = null;
   const sessions = new SessionManager({
+    localAgent: () => (localModel ? { base: localModel.endpoint, model: localModel.model } : null),
     hooks: cfg.hooks
       ? {
           dir: path.join(dataDir, "hooks"),
@@ -230,6 +238,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     model: cfg.supervisor.brainModel,
     apiKey: cfg.supervisor.apiKey,
     cliTimeoutMs: cfg.supervisor.cliTimeoutMs,
+    localUrls: localUrls(),
+    localModel: localWant(),
     onUsage: (input, output) => {
       supervisor.usage.inputTokens += input;
       supervisor.usage.outputTokens += output;
@@ -295,9 +305,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     },
     duet: {
       status: () => duet.summary(),
-      start: (root, goal, budgetUsd) => {
+      start: (root, goal, budgetUsd, localOnly) => {
         const r = crewRoot(root);
-        const e = duet.start({ root: r, goal, by: authorOf(r), budgetUsd });
+        const e = duet.start({ root: r, goal, by: authorOf(r), budgetUsd, localOnly });
         return `맡김: ${e.project} (${e.id}). 나눈 뒤 작은 일은 바로 진행하고, 큰 계획·위험한 동작·비용 상한·막힘·동의 대기에서만 멈춰 묻습니다`;
       },
       away: (on) => {
@@ -515,10 +525,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
   });
   pmRef = pm;
   // ---- crew: several kinds of AI sharing one project's work ----
-  let localModel: { endpoint: string; model: string } | null = null;
   const probeLocalModel = async () => {
-    const want = process.env.CREW_LOCAL_URL?.trim();
-    localModel = await probeLocal(want ? [want] : LOCAL_CANDIDATES, process.env.CREW_LOCAL_MODEL?.trim() || null).catch(() => null);
+    localModel = await probeLocal(localUrls(), localWant()).catch(() => null);
   };
   void probeLocalModel();
   // The debate room: CLI agents, local models and web AIs argue a question out (debate.ts).
@@ -536,8 +544,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
     dataDir,
   );
   const roster = () => buildRoster({ claude: binaryAvailable("claude"), codex: binaryAvailable("codex"), local: localModel });
+  // Planning and judging for work kept on this PC ("이 PC 모델로만"): never an API call.
+  const localBrain = new LocalBrain(localUrls(), localWant());
   const crew = new CrewManager({
     brain,
+    localBrain,
     file: path.join(dataDir, "crew.json"),
     roster,
     context: (root) => {
@@ -559,7 +570,21 @@ export function createRunnerServer(cfg: RunnerConfig) {
       // Work that changes nothing runs read-only, whoever takes it: safer, and it can run beside a writer.
       const readOnly = !WRITE_ROLES.has(task.role);
       const preset =
-        member.preset === "claude-print" ? (readOnly ? (member.model ? "claude-read" : "claude-review") : "claude-print") : member.preset === "codex-exec" ? (readOnly ? "codex-review" : "codex-write") : (member.preset ?? "claude-print");
+        member.preset === "claude-print"
+          ? readOnly
+            ? member.model
+              ? "claude-read"
+              : "claude-review"
+            : "claude-print"
+          : member.preset === "codex-exec"
+            ? readOnly
+              ? "codex-review"
+              : "codex-write"
+            : member.preset === "claude-local"
+              ? readOnly
+                ? "claude-local-read"
+                : "claude-local"
+              : (member.preset ?? "claude-print");
       const r = startSession(
         { preset, model: member.model ?? undefined, cwd: root, prompt, name: `작업반 · ${task.title}`.slice(0, 60), goal: task.done || task.title, policy: "auto", tags: ["crew", `crew:${task.id}`], queue: true, handoff: false, allowCommands: task.allow ?? [] },
         "human",
@@ -740,7 +765,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     file: path.join(dataDir, "duet.json"),
     sessions: () => sessions.list(),
     board: (root) => crew.view(root),
-    plan: (root, goal) => crew.plan(root, goal),
+    plan: (root, goal, localOnly) => crew.plan(root, goal, { localOnly }),
     setAuto: (root, on) => {
       try {
         crew.setAuto(root, on);
@@ -1641,14 +1666,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }
       if (route === "/duet" && req.method === "GET") {
         duet.tick();
-        return json(200, { ...duet.state(), summary: duet.summary() });
+        if (url.searchParams.get("probe") === "1") await probeLocalModel();
+        return json(200, { ...duet.state(), local: localModel, summary: duet.summary() });
       }
       if (route === "/duet/start" && req.method === "POST") {
-        const body = (await readJson(req, 8000)) as { root?: string; goal?: string; budgetUsd?: number; confirmPlan?: boolean; who?: string };
+        const body = (await readJson(req, 8000)) as { root?: string; goal?: string; budgetUsd?: number; confirmPlan?: boolean; localOnly?: boolean; who?: string };
         if (!aiLimiter.allow(client)) return fail("rate_limited", "duet rate limit");
         const root = crewRoot(body.root);
         const who = typeof body.who === "string" && body.who.trim() ? body.who.trim().slice(0, 40) : authorOf(root);
-        const errand = duet.start({ root, goal: String(body.goal ?? ""), by: who, budgetUsd: typeof body.budgetUsd === "number" ? body.budgetUsd : null, confirmPlan: body.confirmPlan === true });
+        const errand = duet.start({ root, goal: String(body.goal ?? ""), by: who, budgetUsd: typeof body.budgetUsd === "number" ? body.budgetUsd : null, confirmPlan: body.confirmPlan === true, localOnly: body.localOnly === true });
         return json(202, { errand });
       }
       if (route === "/duet/away" && req.method === "POST") {

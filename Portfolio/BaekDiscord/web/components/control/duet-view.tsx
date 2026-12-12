@@ -47,6 +47,8 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
   const [goal, setGoal, clearGoal] = useDraft("duet:goal");
   const [budget, setBudget] = useState("");
   const [confirmPlan, setConfirmPlan] = useState(false);
+  // null = follow whether a local model is running (on when it is); a person's choice sticks.
+  const [localPick, setLocalPick] = useState<boolean | null>(null);
   const [state, setState] = useState<DuetState | null>(null);
   const [digest, setDigest] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -60,9 +62,13 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
   useEffect(() => {
     if (status !== "open" || info?.demo) return;
     let stale = false;
+    let first = true;
     const read = () =>
-      runnerFetch<DuetState>(settings, "/duet")
-        .then((r) => !stale && setState(r))
+      runnerFetch<DuetState>(settings, `/duet${first ? "?probe=1" : ""}`)
+        .then((r) => {
+          first = false;
+          if (!stale) setState(r);
+        })
         .catch((e: Error) => !stale && setErr(e.message));
     void read();
     const t = setInterval(read, 8000);
@@ -94,6 +100,8 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
   const errands = [...(state?.errands ?? [])].reverse();
   const active = errands.filter((e) => e.state !== "done" && e.state !== "stopped");
   const usd = Number(budget);
+  const local = state?.local ?? null;
+  const localOnly = localPick ?? !!local;
 
   return (
     <div className="space-y-3">
@@ -232,6 +240,10 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
             비용 상한 $
             <input className="input min-h-10 w-20 text-xs" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.replace(/[^0-9.]/g, ""))} placeholder="없음" />
           </label>
+          <label className="flex items-center gap-1.5 text-xs text-muted" title={local ? `${local.model} · ${local.endpoint}` : "Ollama가 켜져 있지 않습니다"}>
+            <input type="checkbox" checked={localOnly && !!local} disabled={!local} onChange={(e) => setLocalPick(e.target.checked)} />
+            이 PC 모델로만(무료)
+          </label>
           <label className="flex items-center gap-1.5 text-xs text-muted">
             <input type="checkbox" checked={confirmPlan} onChange={(e) => setConfirmPlan(e.target.checked)} />
             작아도 시작 전에 계획 보기
@@ -240,7 +252,7 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
             className="btn btn-primary min-h-10"
             disabled={!!busy || !goal.trim() || !cwd}
             onClick={() =>
-              void act("start", "/duet/start", { root: cwd, goal, budgetUsd: usd > 0 ? usd : undefined, confirmPlan }, () => {
+              void act("start", "/duet/start", { root: cwd, goal, budgetUsd: usd > 0 ? usd : undefined, confirmPlan, localOnly: localOnly && !!local }, () => {
                 clearGoal();
               })
             }
@@ -248,6 +260,13 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
             {busy === "start" ? "맡기는 중…" : "맡기기"}
           </button>
         </div>
+        <p className="text-[11px] leading-5 text-muted">
+          {local
+            ? localOnly
+              ? `나누기·판단·코딩 모두 이 PC의 ${local.model}이 합니다. API 요금과 구독 사용량이 나가지 않습니다. 대신 느리고, 큰 일에는 약합니다.`
+              : `이 PC 모델(${local.model})이 켜져 있습니다. 끄면 Claude·Codex 구독 또는 API로 돌립니다.`
+            : "이 PC 모델이 없어 Claude·Codex로 돌립니다. Ollama를 켜고 모델을 받으면 무료로 돌릴 수 있습니다."}
+        </p>
         {err && <p className="text-xs text-danger">{err}</p>}
         <details className="text-xs text-muted">
           <summary className="cursor-pointer">언제 멈춰서 묻나요</summary>
@@ -275,7 +294,10 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
                 <li key={e.id} className="px-3 py-2.5">
                   <div className="flex flex-wrap items-baseline gap-2 text-[13px]">
                     <span className={`w-16 shrink-0 text-[11px] ${STATE[e.state].tone}`}>{STATE[e.state].label}</span>
-                    <span className="min-w-0 flex-1">{e.goal.length > 140 ? `${e.goal.slice(0, 140)}…` : e.goal}</span>
+                    <span className="min-w-0 flex-1">
+                      {e.goal.length > 140 ? `${e.goal.slice(0, 140)}…` : e.goal}
+                      {e.localOnly && <span className="ml-1.5 rounded border border-border px-1 text-[10px] text-muted">이 PC 모델</span>}
+                    </span>
                     <span className="text-[11px] tabular-nums text-muted">
                       {e.project} · {e.tasks.done}/{e.tasks.total} · ${e.spentUsd.toFixed(2)}
                       {e.budgetUsd ? ` / $${e.budgetUsd}` : ""}

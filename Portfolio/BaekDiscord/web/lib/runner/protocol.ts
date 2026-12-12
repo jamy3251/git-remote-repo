@@ -202,7 +202,7 @@ export interface SupervisorConfig {
   enabled: boolean;
   defaultPolicy: Policy;
   /** Which judgment backend is active. */
-  brain: "api" | "claude-cli" | "heuristic";
+  brain: "api" | "claude-cli" | "local" | "heuristic";
   brainModel: string | null;
   notifyWebhook: boolean;
   /** Brain token accounting since the runner started. */
@@ -818,6 +818,8 @@ export interface CrewMember {
   kind: CrewKind;
   /** Company behind the model: a review goes to a different vendor than the work it checks. */
   vendor: "anthropic" | "openai" | "google" | "local" | "other";
+  /** Never picked by routing on an ordinary board (it would win on price alone): only on boards kept on this PC, or by a person. */
+  localOnly?: boolean;
   roles: CrewRole[];
   tier: CrewTier;
   /** Can it change files in the project. Read-only members never get code, test or docs work. */
@@ -891,6 +893,8 @@ export interface CrewBoard {
   thread: RoomMessage[];
   /** On: work that changes files also starts by itself, and a failed review goes to a fix by itself. */
   auto: boolean;
+  /** Planned and run only on this PC's models (no API, no subscription use). */
+  localOnly?: boolean;
 }
 
 /** One line of a board's conversation. */
@@ -1282,6 +1286,8 @@ export interface DuetErrand {
   budgetUsd: number | null;
   spentUsd: number;
   confirmPlan: boolean;
+  /** Planned and run only on this PC's models: no API charges, no subscription use. */
+  localOnly?: boolean;
   tasks: { total: number; done: number; running: number; failed: number };
   log: Array<{ at: number; text: string }>;
   /** Task outcomes already logged (internal). */
@@ -1313,6 +1319,8 @@ export interface DuetAway {
 }
 
 export interface DuetState {
+  /** This PC's model server when one answers (GET /duet only). */
+  local?: { endpoint: string; model: string } | null;
   away: DuetAway | null;
   errands: DuetErrand[];
   checkpoints: DuetCheckpoint[];

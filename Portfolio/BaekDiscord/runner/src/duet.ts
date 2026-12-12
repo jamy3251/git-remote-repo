@@ -32,7 +32,7 @@ export interface DuetDeps {
   sessions: () => SessionInfo[];
   board: (root: string) => CrewBoard | null;
   /** Split a goal into a board (async; the board shows planning, then tasks). */
-  plan: (root: string, goal: string) => Promise<void>;
+  plan: (root: string, goal: string, localOnly: boolean) => Promise<void>;
   setAuto: (root: string, on: boolean) => void;
   startReady: (root: string) => void;
   inbox: () => InboxItem[];
@@ -58,6 +58,8 @@ export interface StartErrand {
   budgetUsd?: number | null;
   /** Ask before starting even a small plan. */
   confirmPlan?: boolean;
+  /** Plan and run only on this PC's models. */
+  localOnly?: boolean;
 }
 
 export type Resolve =
@@ -146,15 +148,16 @@ export class Duet {
       budgetUsd: budget,
       spentUsd: 0,
       confirmPlan: req.confirmPlan === true,
+      localOnly: req.localOnly === true,
       tasks: { total: 0, done: 0, running: 0, failed: 0 },
       log: [],
       seen: [],
     };
-    this.note(e, `맡김: ${goal.slice(0, 120)}${budget ? ` (상한 $${budget})` : ""}`);
+    this.note(e, `맡김: ${goal.slice(0, 120)}${budget ? ` (상한 ${budget})` : ""}${e.localOnly ? " · 이 PC 모델로만" : ""}`);
     this.s.errands.push(e);
     this.save();
     this.d.log("action", `맡겨 두기(${e.project}): ${goal.slice(0, 80)}`);
-    void this.d.plan(req.root, goal).then(
+    void this.d.plan(req.root, goal, e.localOnly === true).then(
       () => this.planned(e.id),
       (err: Error) => {
         const x = this.s.errands.find((y) => y.id === e.id);

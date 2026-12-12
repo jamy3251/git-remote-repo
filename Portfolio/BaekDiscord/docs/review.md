@@ -217,3 +217,15 @@ MCP(작업 중인 AI): devhub_knowledge, devhub_minutes, devhub_usage가 더해�
 - 확인 지점은 사람만 처리한다(MCP로 온 요청은 거절). 관제 대화 도구는 상태·맡기기·자리 비움만 있고 대신 승인하는 도구는 없다.
 - 실검증: 임시 저장소에 실제 판단 엔진으로 "multiply 추가 + README" 맡김 → 작업 2개로 나눔 → 계획 확인에서 멈춤 → 화면에서 승인 → 3분, $0.01에 끝, 커밋은 하지 않음 → 돌아왔어요 요약까지 헤드리스 브라우저로 확인.
 - 남은 일: 끝 알림에서 바로 변경 보고서 만들기 버튼, 폰 앱 화면, 여러 폴더에 걸친 목표.
+
+## 이 PC 모델로 돌리기 (2026-12-12)
+
+API 요금 없이 듀엣·작업반을 돌린다. Ollama 0.14+가 Anthropic API를 직접 받으므로, Claude Code를 그대로 에이전트로 쓰고 생각만 로컬 모델이 한다.
+
+- 준비: Ollama 설치 → `ollama pull qwen3.5:9b` → `ollama create devhub-coder -f runner/local/Modelfile`(문맥 32k). 러너는 11434를 자동으로 찾고 `devhub-` 모델을 먼저 고른다. 다른 곳이면 `CREW_LOCAL_URL`, `CREW_LOCAL_MODEL`.
+- 판단 엔진: `SUPERVISOR_BRAIN=local`이면 관제 판단·요약·계획 전부 로컬(LocalBrain, OpenAI 호환). 생각 모드는 기본 끔(8GB GPU에서 71초 → 0.8초), `CREW_LOCAL_THINK=1`로 켬.
+- 프리셋 `claude-local`(편집 가능)·`claude-local-read`(읽기 전용): 세션 환경에만 ANTHROPIC_BASE_URL·모델 매핑을 넣는다. 사용자의 평소 Claude Code 설정은 바꾸지 않는다(`ollama launch claude --config`를 쓰지 않는 이유).
+- 작업반 참여자 `local-coder`: 보통 작업판에서는 값이 0이라 모든 일을 가져가 버리므로 자동 배정에서 빠진다(localOnly). "이 PC 모델로만" 작업판이거나 사람이 직접 고를 때만 맡는다.
+- 듀엣 "이 PC 모델로만(무료)": 로컬 모델이 켜져 있으면 기본으로 켜짐. 나누기·판단·코딩 모두 로컬.
+- 작은 모델 지시: 공동 목표를 먼저 주면 9B 모델이 모든 작업을 한꺼번에 해 버려 다음 작업이 "바뀐 파일 없음"으로 실패했다(실측). 로컬 참여자에게는 맡은 일을 먼저, 공동 목표는 끝에 "참고, 하지 마세요"로 준다. 고친 뒤 같은 일이 2분, $0로 끝남.
+- 실측(RTX 4060 Ti 8GB, 32GB RAM): devhub-coder 7.3GB, CPU 24%/GPU 76%. Claude Code 단독 편집 72초. 큰 리팩터링·여러 파일 설계에는 약하다: 그런 일은 계획 확인에서 사람이 Claude로 돌릴지 정한다.

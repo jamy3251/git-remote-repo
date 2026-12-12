@@ -26,7 +26,8 @@ export async function probeLocal(urls: string[], want: string | null = null, f: 
       const ids = (body.data ?? []).map((m) => m.id).filter((x): x is string => typeof x === "string" && !!x);
       // Embedding models cannot chat.
       const chat = ids.filter((id) => !/embed/i.test(id));
-      const model = want && ids.includes(want) ? want : (chat[0] ?? want);
+      // DevHub's own build (runner/local/Modelfile, longer context) goes first when present.
+      const model = want && ids.includes(want) ? want : (chat.find((id) => /^devhub-/.test(id)) ?? chat[0] ?? want);
       if (model) return { endpoint, model };
     } catch {
       /* not running */
@@ -40,7 +41,7 @@ export async function runLocal(endpoint: string, model: string, system: string, 
   const res = await f(`${normalizeBase(endpoint)}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model, stream: false, temperature: 0.2, messages: [{ role: "system", content: system }, { role: "user", content: prompt }] }),
+    body: JSON.stringify({ model, stream: false, temperature: 0.2, ...(process.env.CREW_LOCAL_THINK === "1" ? {} : { reasoning_effort: "none" }), messages: [{ role: "system", content: system }, { role: "user", content: prompt }] }),
     signal: AbortSignal.timeout(RUN_MS),
   });
   if (!res.ok) throw new Error(`로컬 모델 ${res.status}`);
