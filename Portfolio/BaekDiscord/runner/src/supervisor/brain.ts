@@ -229,3 +229,9 @@ export function createBrain(cfg: BrainConfig): Brain {
 }
 
 export { extractJson as parseBrainJson };
+
+/** The same brain with a longer wait, for long jobs (research summaries) that a judgment never needs. */
+export function withTimeout(b: Brain, ms: number): Brain {
+  if (b instanceof ClaudeCliBrain) return new ClaudeCliBrain(b.model, ms, (b as unknown as { onUsage?: BrainConfig["onUsage"] }).onUsage);
+  return b;
+}

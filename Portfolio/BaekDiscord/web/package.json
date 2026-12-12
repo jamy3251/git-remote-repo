@@ -21,6 +21,7 @@
     "next": "16.3.6",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "three": "^0.187.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
@@ -28,6 +29,7 @@
     "@types/node": "^22.10.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/three": "^0.187.0",
     "drizzle-kit": "^0.31.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.6",

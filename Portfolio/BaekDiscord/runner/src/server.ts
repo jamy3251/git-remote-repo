@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -49,6 +50,10 @@ import { buildCatchup } from "./catchup.js";
 import { CREW_TOOLS, McpKey, McpServer, linksText } from "./mcp.js";
 import { CrewManager } from "./crewmanager.js";
 import { LinkManager, answerFromFiles, type LinkRequest } from "./links.js";
+import { Control } from "./control.js";
+import { Insight } from "./insight.js";
+import { AlertBook } from "./alerts.js";
+import { Duet } from "./duet.js";
 import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
 import { WRITE_ROLES, buildRoster } from "./crew.js";
 import { LOCAL_CANDIDATES, probeLocal, runLocal } from "./localmodel.js";
@@ -76,6 +81,8 @@ export function tunnelWebAllowed(pathname: string): boolean {
   if (pathname === "/control" || pathname.startsWith("/control/")) return true;
   if (pathname.startsWith("/_next/")) return true;
   if (pathname.startsWith("/icons/")) return true;
+  // 3D AI office models (CC0 Kenney assets) for /control/office.
+  if (pathname.startsWith("/office/")) return true;
   return pathname === "/manifest.webmanifest" || pathname === "/sw.js" || pathname === "/offline.html" || pathname === "/favicon.ico";
 }
 
@@ -164,7 +171,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const mcp = new McpServer(async (method, route, body) => {
     const r = await fetch(`http://${loopHost}:${boundPort || cfg.port}${API_PREFIX}${route}`, {
       method,
-      headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json", "x-devhub-via": "mcp" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const out = (await r.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -286,6 +293,18 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return "연결을 끊었습니다";
       },
     },
+    duet: {
+      status: () => duet.summary(),
+      start: (root, goal, budgetUsd) => {
+        const r = crewRoot(root);
+        const e = duet.start({ root: r, goal, by: authorOf(r), budgetUsd });
+        return `맡김: ${e.project} (${e.id}). 나눈 뒤 작은 일은 바로 진행하고, 큰 계획·위험한 동작·비용 상한·막힘·동의 대기에서만 멈춰 묻습니다`;
+      },
+      away: (on) => {
+        const r = duet.setAway(on, "관제 대화");
+        return on ? "자리 비움: 확인이 필요한 순간은 확인할 때까지 다시 보내는 알림으로 갑니다" : (r.digest ?? "돌아왔습니다");
+      },
+    },
     crew: {
       status: () => {
         const roots = crew.knownRoots();
@@ -347,6 +366,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     playbook: (q) => playbook.search(q, 5),
     liveFolders: () => listFolder(cfg.cwdRoot, null, folderContext()).live,
     overlaps: (cwd) => findOverlaps(cwd, sessions.list(), cfg.cwdRoot),
+    extraTools: () => ({ ...control.chatTools(), ...(insight ? insight.chatTools() : {}) }),
     doctor: {
       status: async () => {
         await doctor.scan();
@@ -444,6 +464,32 @@ export function createRunnerServer(cfg: RunnerConfig) {
   });
   const worklog = new WorkLog(path.join(dataDir, "worklog.jsonl"));
   const queue = new JobQueue(path.join(dataDir, "queue.json"));
+  // Urgent alerts are kept until seen and sent again once (alerts.ts); they do not depend on the "done" event switch.
+  const alerts = new AlertBook({ file: path.join(dataDir, "alerts.json"), send: (text) => notifier.send(text, "alert"), channels: () => notifier.names.length, noTimers: Boolean(process.env.VITEST) && !process.env.DEVHUB_TEST_TIMERS });
+  // 총괄·통제: change reports, git scratch snapshots, shared skills, friction radar, freeze and budget (control.ts).
+  const control = new Control({
+    dataDir,
+    brain,
+    sessions: () => sessions.list(),
+    killSession: (id) => sessions.kill(id),
+    setPolicy: (id, policy) => {
+      supervisor.setPolicy(id, policy, "system");
+    },
+    queued: () => queue.size,
+    worklog: (limit) => worklog.list(limit),
+    events: () => supervisor.recentEvents(1000),
+    log: (level, sid, actor, message) => {
+      supervisor.log(level, sid, actor, message);
+    },
+    notify: (text) => notifier.emit("done", text),
+    resolveCwd: (cwd) => sessions.resolveCwd(cwd),
+    authorOf: (cwd) => authorOf(cwd),
+    saver: () => insight?.saver() ?? false,
+    alert: (key, level, text) => void alerts.raise(key, level, text),
+    knowledge: (root, q) => insight?.contextFor(root, q) ?? "",
+  });
+  // 총괄 보강 (insight.ts): usage, project knowledge, minutes, previews, patrol. Built after the debates and crew it reads.
+  let insight: Insight | null = null;
   const pm = new PmManager({
     brain,
     file: path.join(dataDir, "pm.json"),
@@ -601,6 +647,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
    * cannot collide), the queue when every slot is taken, and a worktree of its own when asked.
    */
   function startSession(req: CreateSessionRequest, actor: "human" | "system", via: string): StartResult {
+    control.guardStart(req, via);
     const overlaps = req.worktree ? [] : overlapsFor(req);
     if (overlaps.length) return { overlaps };
     if (req.queue === true && runningCount() >= cfg.maxSessions) {
@@ -622,7 +669,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }
 
   function drainQueue(): void {
-    if (!queue.size) return;
+    if (!queue.size || control.frozen()) return;
     queue.drain((job) => {
       if (runningCount() >= cfg.maxSessions) return { result: "full" };
       try {
@@ -668,6 +715,65 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const summarizing = new Set<string>();
   const playbook = new PlaybookStore(process.env.RUNNER_PLAYBOOK_DIR ?? path.resolve(process.cwd(), "..", "docs", "playbook"), brain);
   const products = new ProductStore(cfg.cwdRoot, path.join(dataDir, "products.json"), { worklog: () => worklog.list(500), brain });
+  insight = new Insight({
+    dataDir,
+    control,
+    brain,
+    worklog: (limit) => worklog.list(limit),
+    events: () => supervisor.recentEvents(1000),
+    log: (level, sid, actor, message) => {
+      supervisor.log(level, sid, actor, message);
+    },
+    notify: (text) => notifier.emit("done", text),
+    resolveCwd: (cwd) => sessions.resolveCwd(cwd),
+    authorOf: (cwd) => authorOf(cwd),
+    debates: () => debates.list(),
+    debate: (id) => debates.get(id),
+    crewThread: (root) => crew.view(root)?.thread ?? null,
+    playbookDir: process.env.RUNNER_PLAYBOOK_DIR ?? path.resolve(process.cwd(), "..", "docs", "playbook"),
+    runnerUsage: () => ({ inputTokens: supervisor.usage.inputTokens, outputTokens: supervisor.usage.outputTokens, calls: supervisor.usage.brainCalls, brain: brain.kind }),
+    noTimers: Boolean(process.env.VITEST) && !process.env.DEVHUB_TEST_TIMERS,
+    alerts,
+  });
+  // Duet ("맡겨 두기"): a goal runs on the work board in auto mode and stops only where a person should decide.
+  const duet = new Duet({
+    file: path.join(dataDir, "duet.json"),
+    sessions: () => sessions.list(),
+    board: (root) => crew.view(root),
+    plan: (root, goal) => crew.plan(root, goal),
+    setAuto: (root, on) => {
+      try {
+        crew.setAuto(root, on);
+      } catch {
+        /* no board yet */
+      }
+    },
+    startReady: (root) => {
+      try {
+        crew.startReady(root);
+      } catch (e) {
+        supervisor.log("warn", null, "system", `맡겨 두기 시작: ${(e as Error).message}`);
+      }
+    },
+    inbox: () => insight?.inbox() ?? [],
+    dirty: (root) => {
+      try {
+        return execFileSync("git", ["-c", "core.quotepath=false", "status", "--porcelain"], { cwd: root, encoding: "utf8", windowsHide: true, timeout: 10_000 })
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((l) => l.slice(3));
+      } catch {
+        return [];
+      }
+    },
+    send: (sid, text) => sessions.write(sid, text === "\x1b" ? text : `${text}\r`),
+    alert: (key, level, text) => void alerts.raise(key, level, text),
+    notify: (text) => void notifier.emit("crew", text),
+    changed: () => {},
+    log: (level, text) => supervisor.log(level, null, "system", text),
+    noTimers: Boolean(process.env.VITEST) && !process.env.DEVHUB_TEST_TIMERS,
+  });
+
 
   /** Have a different AI review a finished session, read-only. Returns the updated log entry. */
   async function startReview(entryId: string, requested?: ReviewerId | "auto", mode: ReviewMode = "review", actor: "human" | "chat" | "system" = "human"): Promise<WorkLogEntry> {
@@ -817,6 +923,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
     worklog.add(entry);
     broadcast({ type: "worklog_entry", entry });
+    // The overall AI writes a change report of what this session changed, when the project asks for it.
+    control.sessionEnded(entry, s.tags).catch((e: Error) => supervisor.log("error", id, "system", `변경 보고서를 만들지 못했습니다: ${e.message}`));
     // A crew task reports to its board; the board, not a PM review, decides what comes next.
     const crewTask = s.tags.includes("crew") && crew.sessionEnded(entry);
     const pmRootOf = crewTask ? null : findPmRoot(entry.worktree?.original ?? entry.cwd, cfg.cwdRoot);
@@ -1445,6 +1553,25 @@ export function createRunnerServer(cfg: RunnerConfig) {
     lockout.recordSuccess(client);
 
     try {
+      const viaMcp = req.headers["x-devhub-via"] === "mcp" && listener === "local";
+      // Insight first: its fixed routes (/skills/share, /skills/usage, /skills/suggest) would otherwise read as skill names.
+      const ins = insight ? await insight.handle(route, req.method ?? "GET", url, () => readJson(req, 300_000), viaMcp ? "mcp" : listener) : null;
+      if (ins) {
+        if ("bytes" in ins) {
+          res.writeHead(ins.status, { "content-type": ins.type, "cache-control": "no-store", ...SECURITY_HEADERS });
+          return res.end(ins.bytes);
+        }
+        return json(ins.status, ins.body);
+      }
+      const ctl = await control.handle(route, req.method ?? "GET", url, () => readJson(req, 300_000), viaMcp ? "mcp" : listener);
+      if (ctl) {
+        if ("html" in ctl) {
+          // The report page is self-contained: no scripts, inline styles and inline SVG only.
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...SECURITY_HEADERS, "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" });
+          return res.end(ctl.html);
+        }
+        return json(ctl.status, ctl.body);
+      }
       if (route === "/mcp") return handleMcp(req, res, listener === "tunnel" ? "원격" : "");
       if (route === "/mcp/key" && req.method === "GET") return json(200, { key: mcpKey.get(), path: mcpKey.get() ? `${API_PREFIX}/mcp/k/${mcpKey.get()}` : null });
       if (route === "/mcp/key" && req.method === "POST") {
@@ -1512,6 +1639,44 @@ export function createRunnerServer(cfg: RunnerConfig) {
         supervisor.log("action", null, "human", `코드 위치 메모: ${work}${code ? ` → ${code}` : ""}`);
         return json(200, { place: placeOf({ work }, whereBook) });
       }
+      if (route === "/duet" && req.method === "GET") {
+        duet.tick();
+        return json(200, { ...duet.state(), summary: duet.summary() });
+      }
+      if (route === "/duet/start" && req.method === "POST") {
+        const body = (await readJson(req, 8000)) as { root?: string; goal?: string; budgetUsd?: number; confirmPlan?: boolean; who?: string };
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "duet rate limit");
+        const root = crewRoot(body.root);
+        const who = typeof body.who === "string" && body.who.trim() ? body.who.trim().slice(0, 40) : authorOf(root);
+        const errand = duet.start({ root, goal: String(body.goal ?? ""), by: who, budgetUsd: typeof body.budgetUsd === "number" ? body.budgetUsd : null, confirmPlan: body.confirmPlan === true });
+        return json(202, { errand });
+      }
+      if (route === "/duet/away" && req.method === "POST") {
+        const body = (await readJson(req, 2000)) as { on?: boolean };
+        const r = duet.setAway(body.on === true, "사람");
+        supervisor.log("action", null, "human", body.on === true ? "자리 비움 켬(맡겨 두기)" : "자리로 돌아옴(맡겨 두기)");
+        return json(200, r);
+      }
+      const duetCp = route.match(/^\/duet\/checkpoints\/(cp-[a-z0-9]{8})$/);
+      if (duetCp && req.method === "POST") {
+        const body = (await readJson(req, 8000)) as { action?: string; text?: string; usd?: number };
+        // Only a person decides a checkpoint: an AI client (MCP) cannot clear its own stop.
+        if (viaMcp) return fail("bad_request", "확인 지점은 사람만 처리합니다");
+        const a = body.action;
+        const r =
+          a === "approve" || a === "reject" || a === "dismiss"
+            ? ({ action: a } as const)
+            : a === "answer"
+              ? ({ action: "answer", text: String(body.text ?? "").slice(0, 2000) } as const)
+              : a === "raise"
+                ? ({ action: "raise", usd: Number(body.usd) || 0 } as const)
+                : null;
+        if (!r) return fail("bad_request", "action: approve|reject|answer|raise|dismiss");
+        const checkpoint = duet.resolve(duetCp[1], r, "사람");
+        return json(200, { checkpoint, state: duet.state() });
+      }
+      const duetStop = route.match(/^\/duet\/errands\/(du-[a-z0-9]{8})\/stop$/);
+      if (duetStop && req.method === "POST") return json(200, { errand: duet.stop(duetStop[1], "사람"), state: duet.state() });
       if (route === "/crew" && req.method === "GET") {
         if (url.searchParams.get("probe") === "1") await probeLocalModel();
         const cwd = url.searchParams.get("cwd");
@@ -2291,6 +2456,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
         for (const t of limitTimers.values()) clearTimeout(t);
         for (const t of budgetTimers.values()) clearInterval(t);
         supervisor.stop();
+        insight?.close();
+        alerts.close();
+        duet.close();
         doctor.stop();
         issueWatch.stop();
         links.close();

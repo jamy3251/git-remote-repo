@@ -180,7 +180,7 @@ describe("crew on a running runner, and an MCP client joining it", () => {
     const url = (JSON.parse(fs.readFileSync(cfgFile, "utf8")) as { mcpServers: { devhub: { url: string } } }).mcpServers.devhub.url;
     const call = async (body: unknown) => (await (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as any;
     const list = await call({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(["devhub_board", "devhub_memory", "devhub_note", "devhub_remember", "devhub_say"]);
+    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(["devhub_board", "devhub_knowledge", "devhub_memory", "devhub_minutes", "devhub_note", "devhub_remember", "devhub_report_comment", "devhub_report_read", "devhub_report_submit", "devhub_reports", "devhub_say", "devhub_skill_propose", "devhub_skills", "devhub_snapshot", "devhub_usage"]);
     const refused = await call({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "devhub_sessions", arguments: {} } });
     expect(refused.result.isError).toBe(true);
     const board = await call({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "devhub_board", arguments: { cwd: proj } } });

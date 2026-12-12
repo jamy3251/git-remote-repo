@@ -1,0 +1,14 @@
+3D 전시관 모형 출처
+
+모든 모형은 Kenney(www.kenney.nl)의 CC0(퍼블릭 도메인) 자산이다. 출처 표기는 의무가 아니지만 남긴다.
+라이선스 원문은 같은 폴더의 kenney-*-LICENSE.txt에 있다. 받은 날 2026-11-22, kenney.nl 공식 내려받기.
+
+robot.glb, Textures/colormap.png
+  Mini Characters 2.0 / Models/GLB format/character-robot.glb, Textures/colormap.png
+
+furniture/*.glb
+  Furniture Kit 2.0 / Models/GLTF format/ 의 같은 이름 파일
+  bookcaseClosedWide, bookcaseOpen, books, cardboardBoxClosed, cardboardBoxOpen, desk, computerScreen,
+  chairDesk, lampSquareFloor, pottedPlant, loungeSofa, tableCoffee, bench, plantSmall1
+
+가구 색은 화면에서 DESIGN.md 색 토큰으로 다시 칠한다(원본 파일은 고치지 않는다).

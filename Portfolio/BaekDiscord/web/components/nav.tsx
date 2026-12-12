@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const links = [
   { href: "/", label: "소개" },
   { href: "/control", label: "관제" },
+  { href: "/pricing", label: "요금제" },
   { href: "/products", label: "프로덕트" },
   { href: "/console", label: "CLI 콘솔" },
 ];

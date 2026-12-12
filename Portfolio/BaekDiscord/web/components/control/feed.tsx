@@ -1,5 +1,6 @@
 "use client";
 
+import { useDraft } from "@/lib/use-draft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatTurn, CrossReview, SessionInfo, WorkLogEntry } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
@@ -31,7 +32,7 @@ function clock(ts: number): string {
  */
 export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Props) {
   const { chat, chatBusy, supervisor, status, sessions, worklog } = runner;
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft("feed:chat");
   const [confirm, setConfirm] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const noBrain = supervisor?.brain === "heuristic";

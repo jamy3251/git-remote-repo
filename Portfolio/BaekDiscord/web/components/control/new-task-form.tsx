@@ -1,5 +1,6 @@
 "use client";
 
+import { useDraft } from "@/lib/use-draft";
 import { useMemo, useState } from "react";
 import type { Policy, RefinedPrompt } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
@@ -36,7 +37,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
   const [open, setOpen] = useState(true);
   const [presetId, setPresetId] = useState("claude-print");
   const [cwd, setCwd] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useDraft("task:prompt");
   const [goal, setGoal] = useState("");
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");

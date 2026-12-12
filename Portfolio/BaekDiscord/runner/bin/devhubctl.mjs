@@ -41,6 +41,17 @@
  *                                               (= node runner/bin/devhub-mcp.mjs, docs/crew.md)
  *   devhubctl help | --help | -h                 이 도움말
  *
+ * 변경 보고서·임시 저장·통제 (docs/review.md). [폴더]를 빼면 지금 폴더:
+ *   devhubctl report [폴더] [--title "한 줄"] [--note "왜"] [--paths a.ts,b.ts]   바뀐 파일로 보고서 만들기
+ *   devhubctl reports [폴더]                     보고서 목록
+ *   devhubctl approve|reject|comment <보고서 id> [폴더] [--note ..]   동의 / 반대(이유 필수) / 의견
+ *   devhubctl commit <보고서 id> [폴더] [--message ..]   동의 받은 보고서를 검토한 그대로 커밋
+ *   devhubctl snapshot [폴더] [--message ..] [--paths ..]   git 숨은 ref에 임시 저장 · snapshots [폴더]
+ *   devhubctl control | freeze [--reason ..] | resume | digest [--send]   총괄 현황과 전체 멈춤
+ *   devhubctl usage [--week 87] [--window 40]                    토큰·사용량(앱의 %로 한도 보정)
+ *   devhubctl ask "질문" [--cwd 폴더]                             프로젝트 지식에 묻기
+ *   devhubctl minutes [--file 대화.txt | --debate id | --crew] [--title ..]  회의록
+ *
  * 알림 채널은 러너 환경 변수로 켭니다: NOTIFY_TELEGRAM_TOKEN + NOTIFY_TELEGRAM_CHAT_ID,
  * NOTIFY_KAKAO_REST_KEY, SUPERVISOR_NOTIFY_WEBHOOK(디스코드). 자세한 설정은 docs/notify.md.
  *
@@ -567,6 +578,94 @@ async function main() {
       if (flags.json) return asJson(q);
       console.log(`실행 중 ${q.running}/${q.max} · 대기 ${q.jobs.length}`);
       for (const j of q.jobs) console.log(`${j.id}  ${j.req.name || j.req.goal || j.req.preset}  ${j.req.cwd ?? ""}${j.waiting ? `  (${j.waiting})` : ""}`);
+      return;
+    }
+    case "report": {
+      const cwd = path.resolve(a1 ?? process.cwd());
+      const paths = typeof flags.paths === "string" ? flags.paths.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+      console.error("총괄 AI가 저장소와 대조하고 보고서를 쓰는 중…");
+      const { report: r } = await api("POST", "/reports", { cwd, paths, title: flags.title, note: flags.note });
+      if (flags.json) return asJson(r);
+      console.log(`${r.id}  ${r.title}\n파일 ${r.files.length}개 +${r.insertions} −${r.deletions} · ${r.risk} · 동의 ${r.requiredApprovals}명 필요`);
+      for (const f of r.findings) console.log(`  [${f.level}] ${f.text}${f.file ? ` (${f.file})` : ""}`);
+      return console.log(`보고서: ${path.join(cwd, ".devhub", "reports", r.id, "index.html")}`);
+    }
+    case "reports": {
+      const cwd = path.resolve(a1 ?? process.cwd());
+      const { reports } = await api("GET", `/reports?cwd=${encodeURIComponent(cwd)}`);
+      if (flags.json) return asJson(reports);
+      for (const r of reports) console.log(`${r.id}  [${r.status}/${r.risk}]  ${r.title}  · ${r.author} · 파일 ${r.files.length}개`);
+      return;
+    }
+    case "approve":
+    case "reject":
+    case "comment": {
+      if (!a1) throw new Error(`usage: ${cmd} <보고서 id> [폴더] --note ...`);
+      const cwd = path.resolve(a2 ?? process.cwd());
+      const { report: r } = await api("POST", `/reports/${a1}/review`, { cwd, verdict: cmd, note: typeof flags.note === "string" ? flags.note : "" });
+      return console.log(`${r.title}: ${r.status}`);
+    }
+    case "commit": {
+      if (!a1) throw new Error("usage: commit <보고서 id> [폴더]");
+      const cwd = path.resolve(a2 ?? process.cwd());
+      const { report: r } = await api("POST", `/reports/${a1}/commit`, { cwd, message: typeof flags.message === "string" ? flags.message : undefined });
+      return console.log(`커밋했습니다 ${r.committed.sha.slice(0, 10)}: ${r.title}`);
+    }
+    case "snapshot": {
+      const cwd = path.resolve(a1 ?? process.cwd());
+      const paths = typeof flags.paths === "string" ? flags.paths.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+      const { snapshot: s } = await api("POST", "/snapshots", { cwd, paths, message: typeof flags.message === "string" ? flags.message : undefined });
+      return console.log(`임시 저장 ${s.id} (${s.commit.slice(0, 10)}) · 파일 ${s.paths.length}개`);
+    }
+    case "snapshots": {
+      const cwd = path.resolve(a1 ?? process.cwd());
+      const { snapshots } = await api("GET", `/snapshots?cwd=${encodeURIComponent(cwd)}`);
+      for (const s of snapshots) console.log(`${s.id}  ${s.commit.slice(0, 10)}  ${new Date(s.at).toISOString().slice(0, 16)}  ${s.author}  ${s.message}`);
+      return;
+    }
+    case "control": {
+      const { overview: o, digest } = await api("GET", "/control");
+      if (flags.json) return asJson(o);
+      console.log(`${o.frozen ? `전체 멈춤(${o.reason ?? ""}) · ` : ""}실행 ${o.sessions.running} · 기다림 ${o.sessions.waiting} · 오류 ${o.sessions.error} · 오늘 $${o.todayCostUsd}${o.dailyBudgetUsd !== null ? `/$${o.dailyBudgetUsd}` : ""}`);
+      for (const a of o.actions) console.log(`  [${a.level}] ${a.text}`);
+      return console.log(`\n${digest}`);
+    }
+    case "freeze":
+      await api("POST", "/control/freeze", { reason: typeof flags.reason === "string" ? flags.reason : "" });
+      return console.log("전체 멈춤했습니다. 다시 시작: devhubctl resume");
+    case "resume":
+      await api("POST", "/control/resume", {});
+      return console.log("다시 시작했습니다");
+    case "digest": {
+      const { text } = await api("POST", "/control/digest", { send: flags.send === true });
+      return console.log(text);
+    }
+    case "usage": {
+      if (flags.week || flags.window) {
+        const { usage: u } = await api("POST", "/usage/calibrate", { weekPercent: flags.week ? Number(flags.week) : null, windowPercent: flags.window ? Number(flags.window) : null });
+        console.log(`보정: 주간 한도 ≈ $${u.limits.weekUsd ?? "-"}, 5시간 ≈ $${u.limits.windowUsd ?? "-"}`);
+      }
+      const { usage: u } = await api("GET", "/usage");
+      if (flags.json) return asJson(u);
+      console.log(`5시간 $${u.window.costUsd.toFixed(2)}${u.window.percent !== null ? ` (${u.window.percent}%)` : ""} · 주간 $${u.week.costUsd.toFixed(2)}${u.week.percent !== null ? ` (${u.week.percent}%, 예상 ${u.week.projectedPercent ?? "-"}%)` : ""} · 오늘 $${u.today.costUsd.toFixed(2)} · 이번 달 $${u.month.costUsd.toFixed(2)}`);
+      for (const p of u.byProject.slice(0, 6)) console.log(`  ${p.name.padEnd(24)} 이번 주 $${p.week.costUsd.toFixed(2)}  이번 달 $${p.month.costUsd.toFixed(2)}`);
+      for (const t of u.tips) console.log(`- ${t.text}`);
+      return;
+    }
+    case "ask": {
+      const q = positional.slice(1).join(" ").trim();
+      if (!q) throw new Error('사용법: devhubctl ask "질문" [--cwd 폴더]');
+      const r = await api("POST", "/knowledge/ask", { cwd: path.resolve(typeof flags.cwd === "string" ? flags.cwd : process.cwd()), question: q });
+      console.log(r.answer);
+      console.log(`\n근거:\n${r.hits.slice(0, 6).map((h, i) => `[${i + 1}] ${h.kind} · ${h.ref} · ${h.title}`).join("\n")}`);
+      return;
+    }
+    case "minutes": {
+      const cwd = path.resolve(typeof flags.cwd === "string" ? flags.cwd : process.cwd());
+      const from = typeof flags.debate === "string" ? "debate" : flags.crew ? "crew" : "text";
+      const text = from === "text" ? fs.readFileSync(typeof flags.file === "string" ? flags.file : 0, "utf8") : "";
+      const { minutes: m } = await api("POST", "/minutes", { cwd, from, ref: flags.debate, text, title: flags.title });
+      console.log(`${m.id}  ${m.title}\n결정: ${m.decisions.join(" / ") || "없음"}\n할 일: ${m.actions.map((x) => x.text + (x.owner ? `(${x.owner})` : "")).join(" / ") || "없음"}\n남은 질문: ${m.questions.join(" / ") || "없음"}`);
       return;
     }
     case "mcp":

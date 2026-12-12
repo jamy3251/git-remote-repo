@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
+import { PLANS, won } from "@/lib/plans";
 
 export const metadata: Metadata = {
-  title: "DevHub: AI 코딩 에이전트 관제와 팀 인계",
-  description: "여러 AI 코딩 에이전트를 PC에서 돌려 두고 폰과 메신저로 받아 보며, 세션이 끝나면 인계 기록을 남겨 다음 사람의 AI가 이어받게 하는 도구",
+  title: "DevHub: 여러 AI 코딩 에이전트의 관제실",
+  description: "Claude Code와 Codex를 PC에서 여럿 돌리며 멈춘 곳을 폰으로 답하고, AI가 바꾼 것은 보고서로 읽고 사람이 동의한 것만 커밋하고, 어느 도구에 얼마 썼는지 한 화면에서 보는 로컬 우선 도구",
 };
 
 const problems = [
@@ -12,6 +13,22 @@ const problems = [
   { title: "자리를 비우면 그대로 섭니다", body: "y 한 번이면 될 일이 사람을 기다리며 한 시간씩 지나갑니다. 돌아와서야 압니다." },
   { title: "같은 폴더를 둘이 고칩니다", body: "세션 두 개가 같은 파일을 건드리면 변경이 섞입니다. 누가 무엇을 바꿨는지 가리기 어렵습니다." },
   { title: "앞사람이 한 일이 이어지지 않습니다", body: "세션이 끝나면 왜 그렇게 정했는지, 무엇을 해 봤다가 버렸는지가 사라집니다. 다음 사람의 AI는 처음부터 다시 추측하고 같은 실수를 반복합니다." },
+  { title: "AI가 바꾼 것을 다 읽을 수 없습니다", body: "승인 창을 열두 번째쯤부터는 읽지 않고 누르게 됩니다. 밤새 쌓인 변경을 아침에 하나씩 열 시간도 없습니다. 그대로 넣으면 불안하고, 다 읽으면 일이 멈춥니다." },
+  { title: "어디에 얼마 썼는지 모릅니다", body: "Claude는 5시간 창과 주간 한도로, Codex는 토큰 크레딧으로 셉니다. 도구마다 다른 계량을 합쳐 이번 주 남은 양과 프로젝트별 비용을 아는 화면이 없습니다." },
+];
+
+const differences = [
+  { title: "사람이 동의한 것만 들어갑니다", body: "AI가 고치고 배포까지 하는 대신, 총괄 AI가 변경을 전체 코드와 대조해 캡처와 설명이 든 보고서를 쓰고 사람이 동의해야 커밋됩니다. 작고 안전한 변경은 결재함에서 한 번에 동의하고, 위험하거나 보호 경로를 건드린 것만 열어 봅니다." },
+  { title: "도구를 가리지 않습니다", body: "Claude Code, Codex, 로컬 모델, 셸을 한 화면에서 다룹니다. 사용량도 도구를 합쳐 셉니다. 한 회사의 관제 화면은 그 회사 도구만 보여 줍니다." },
+  { title: "코드는 내 PC를 떠나지 않습니다", body: "러너가 내 PC에서 돌고 기록은 저장소 안 파일과 git에 남습니다. 관제 도구가 인수되거나 문을 닫아도 그대로 씁니다. 핵심 러너는 소스를 공개합니다." },
+  { title: "근거가 붙습니다", body: "보고서는 실제 코드 캡처를, 조사는 자료 번호를, 이야기는 커밋 번호를 답니다. 근거와 맞지 않는 문장은 '근거 약함'으로 표시하고, AI가 얼마나 받아들여졌는지는 성적표로 셉니다." },
+];
+
+const tech = [
+  { title: "숨은 ref 스냅샷", body: "작업 중인 변경을 브랜치·인덱스를 건드리지 않고 git 숨은 ref에 고정합니다. 보고서는 그 스냅샷을 가리키고, 읽은 뒤 파일이 바뀌면 동의를 막습니다." },
+  { title: "전체 대조와 코드 캡처", body: "바뀐 이름을 저장소 전체에서 찾아 아직 쓰는 곳을 알려 주고, 바뀐 줄을 SVG 캡처로 보고서에 넣습니다. PC·폰 실행 화면도 헤드리스 브라우저로 찍어 붙입니다." },
+  { title: "도구를 합친 토큰 장부", body: "Claude Code·Codex의 대화 기록을 이어 읽어 시간·폴더·모델별로 합산합니다. 한도 퍼센트 하나로 내 요금제의 실제 한도를 보정하고, 한도에 닿으면 멈출 수 있습니다." },
+  { title: "근거 확인되는 조사", body: "목적을 질문으로 나누고 학술·GitHub·개발자 커뮤니티·위키·웹·내 프로젝트에서 모은 뒤, 문장마다 단 자료 번호가 실제로 그 내용을 담는지 다시 확인합니다." },
 ];
 
 const features = [
@@ -38,6 +55,22 @@ const features = [
   {
     title: "작업 내역과 교차검증",
     body: "끝난 세션마다 바뀐 파일과 줄 수, 요약을 남깁니다. 원하면 다른 AI가 읽기 전용으로 결과를 검토하고 통과 여부를 돌려줍니다.",
+  },
+  {
+    title: "변경 보고서와 결재함",
+    body: "AI가 바꾼 것을 총괄 AI가 코드 캡처와 함께 설명하고, 팀원이 읽고 동의해야 커밋됩니다. 아침에는 결재함이 고칠 것, 커밋만 남은 것, 열어 볼 것, 한꺼번에 동의해도 되는 것으로 나눠 둡니다.",
+  },
+  {
+    title: "토큰·사용량과 성적표",
+    body: "Claude Code·Codex 사용량을 합쳐 이번 주 남은 양, 프로젝트별 비용, 큰 대화를 보여 주고 한도에서 멈춥니다. AI마다 첫 번에 동의받은 비율과 되돌려진 커밋을 셉니다.",
+  },
+  {
+    title: "지식, 이야기, 조사",
+    body: "예전에 정한 것을 물으면 근거와 함께 답하고, 커밋 기록을 분야·폴더별 기여 나무와 시기별 이야기로 엮습니다. 목적을 적으면 질문을 나눠 자료를 모으고 근거를 확인한 요약을 씁니다.",
+  },
+  {
+    title: "듀엣 · 맡겨 두기",
+    body: "크든 작든 한 문장으로 맡기고 자리를 비우면, 작업으로 나눠 자동으로 진행합니다. 큰 계획, 위험한 동작, 답 못 하는 질문, 비용 상한, 막힘, 커밋 동의에서만 멈춰 묻고, 돌아오면 비운 사이 일을 요약해 줍니다.",
   },
 ];
 
@@ -117,10 +150,10 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ s
         </div>
       )}
       <section className="pt-6 pb-12 sm:pt-12">
-        <p className="mb-3 text-sm text-muted">AI 코딩 에이전트 관제와 팀 인계</p>
-        <h1 className="max-w-3xl text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">AI에게 맡긴 일이 멈추지 않고, 다음 사람에게 이어지게.</h1>
+        <p className="mb-3 text-sm text-muted">여러 AI 코딩 에이전트의 관제실</p>
+        <h1 className="max-w-3xl text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">AI는 밤새 일하고, 사람은 읽고 동의한 것만 넣습니다.</h1>
         <p className="mt-4 max-w-2xl text-base leading-7 text-muted">
-          DevHub는 PC에서 도는 Claude Code와 Codex 세션을 한 화면에 모읍니다. 어느 세션이 멈췄는지 보여 주고, 폰과 메신저로 답하게 합니다. 세션이 끝나면 결정과 이유, 남은 일을 프로젝트에 남겨 팀원의 AI가 거기서부터 시작합니다.
+          DevHub는 PC에서 도는 Claude Code와 Codex 세션을 한 화면에 모읍니다. 멈춘 세션은 폰과 메신저로 답하고, AI가 바꾼 것은 총괄 AI가 쓴 보고서로 읽고 동의한 뒤 커밋합니다. 어느 도구에 얼마 썼는지, 누가 무엇을 했는지도 한 화면에 남습니다.
         </p>
         <div className="mt-6 flex flex-wrap gap-2">
           <Link href="/control" className="btn btn-primary px-4 py-2">
@@ -140,7 +173,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ s
 
       <section className="border-t border-border py-12">
         <h2 className="text-xl font-semibold">에이전트가 늘면 생기는 일</h2>
-        <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {problems.map((p) => (
             <div key={p.title}>
               <h3 className="font-medium">{p.title}</h3>
@@ -157,6 +190,30 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ s
             <div key={f.title} className="card p-4">
               <h3 className="font-medium">{f.title}</h3>
               <p className="mt-2 text-sm leading-6 text-muted">{f.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="border-t border-border py-12">
+        <h2 className="text-xl font-semibold">다른 도구와 다른 점</h2>
+        <div className="mt-6 grid gap-6 sm:grid-cols-2">
+          {differences.map((d) => (
+            <div key={d.title}>
+              <h3 className="font-medium">{d.title}</h3>
+              <p className="mt-2 text-sm leading-6 text-muted">{d.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="border-t border-border py-12">
+        <h2 className="text-xl font-semibold">안에 든 기술</h2>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2">
+          {tech.map((t) => (
+            <div key={t.title} className="card p-4">
+              <h3 className="font-medium">{t.title}</h3>
+              <p className="mt-2 text-sm leading-6 text-muted">{t.body}</p>
             </div>
           ))}
         </div>
@@ -287,6 +344,28 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ s
               ))}
             </ul>
           </div>
+        </div>
+      </section>
+
+      <section className="border-t border-border py-12">
+        <div className="flex flex-wrap items-baseline gap-3">
+          <h2 className="text-xl font-semibold">요금제</h2>
+          <p className="text-sm text-muted">내 PC에서 도는 것은 무료. 토큰은 되팔지 않습니다.</p>
+          <Link href="/pricing" className="ml-auto text-sm text-accent underline">
+            자세히 비교
+          </Link>
+        </div>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {PLANS.map((p) => (
+            <div key={p.id} className="card p-4">
+              <h3 className="font-medium">{p.name}</h3>
+              <p className="mt-1 text-xl font-semibold tabular-nums">
+                {p.monthly === 0 ? "0원" : p.monthly === null ? "견적" : won(p.monthly)}
+                {p.unit && <span className="ml-1 text-xs font-normal text-muted">/ {p.unit}</span>}
+              </p>
+              <p className="mt-2 text-sm leading-6 text-muted">{p.pitch}</p>
+            </div>
+          ))}
         </div>
       </section>
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { useDraft } from "@/lib/use-draft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CrewBoard, CrewMember, RoomMessage } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
@@ -83,7 +84,7 @@ async function post(runner: RunnerApi, route: string, body: Record<string, unkno
 
 function NewRoom({ runner, folders, onMade }: { runner: RunnerApi; folders: string[]; onMade: (root: string) => void }) {
   const [root, setRoot] = useState(folders[0] ?? "");
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft("room:new");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   async function go() {
@@ -123,7 +124,7 @@ function NewRoom({ runner, folders, onMade }: { runner: RunnerApi; folders: stri
 }
 
 function ProjectRoom({ b, members, runner, onChanged }: { b: CrewBoard; members: CrewMember[]; runner: RunnerApi; onChanged: () => void }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`room:${b.root}`);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [packet, setPacket] = useState<{ taskId: string; text: string } | null>(null);

@@ -32,10 +32,13 @@ export interface ChatOptions {
   pm?: ChatPm;
   /** The crew boards: goals split into tasks routed to the AI best placed (and cheapest) for each. */
   crew?: ChatCrew;
+  duet?: ChatDuet;
   /** Links between AI conversations. Each returns a short text for the model. */
   links?: ChatLinks;
   /** The overall watch over every session: problems found, their causes and fixes (doctor.ts). */
   doctor?: ChatDoctor;
+  /** More tools (overall control, change reports, snapshots, skills, radar): name → doc line and runner. */
+  extraTools?: () => Record<string, { doc: string; run: (args: Record<string, unknown>) => Promise<string> | string }>;
 }
 
 export interface ChatDoctor {
@@ -51,6 +54,13 @@ export interface ChatLinks {
 }
 
 /** What the control chat can do with the crew boards. Each returns a short text for the model. */
+/** Duet ("맡겨 두기"): hand over a goal and leave; it stops only where a person should decide. */
+export interface ChatDuet {
+  status: () => string;
+  start: (root: string, goal: string, budgetUsd: number | null) => string;
+  away: (on: boolean) => string;
+}
+
 export interface ChatCrew {
   status: () => string;
   plan: (root: string, goal: string) => string;
@@ -100,6 +110,9 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - pm_ask {"root":"...","question":"..."} — 큰 결정을 Claude와 Codex에게 각각 물어 PM이 정리(몇 분 걸림, 토큰 듦). 사용자가 원할 때.
 - pm_remember {"root":"...","text":"한 줄","kind":"rule|fact|term|decision","topic":"짧은 주제"} — 팀 기억으로 제안. 사용자가 "기억해", "앞으로는 ~로 하자"라고 할 때. 다른 사람이 확인해야 확정됨.
 - pm_confirm_memory {"root":"...","id":"<기억 id>"} — 제안된 팀 기억을 사용자 이름으로 확정. 사용자가 확정하라고 했을 때만. 자기가 제안한 것은 확정 못 함.
+- duet_status {} — 맡겨 두기: 자리 비움 여부, 맡긴 일마다 진행·비용, 사람 확인을 기다리는 지점. "맡긴 일 어때", "나 없는 동안 뭐 했어"에.
+- duet_start {"root":"...","goal":"...","budgetUsd":숫자 또는 생략} — 일을 맡김. 작업으로 나눈 뒤 작은 일은 바로 자동 진행, 큰 계획·위험한 동작·질문·비용 상한·막힘·동의 대기에서만 멈춰 사람에게 물음. 사용자가 "맡길게", "알아서 해 둬"라고 할 때만.
+- duet_away {"on":true|false} — 자리 비움 켜기/끄기. 켜면 확인이 필요한 순간이 다시 보내는 알림으로 감, 끄면 비운 사이 요약을 돌려줌. 확인 지점을 대신 승인하는 도구는 없습니다(사람만 화면·폰에서 처리).
 - crew_status {} — 작업반: 프로젝트별 목표, 작업마다 역할·담당 AI·상태·결과, 추정 비용. "작업반", "누가 뭐 하고 있어", "분업"에.
 - crew_plan {"root":"...","goal":"..."} — 목표를 작업으로 나누고 역할마다 가장 싼 적합한 AI(Claude·Codex·로컬 모델·웹 LLM)에 배정(1분쯤). 사용자가 여러 AI로 나눠 하자고 할 때.
 - crew_start {"root":"...","task":"<작업 id>"} — 차례가 온 작업 하나 시작. 사용자가 시작하라고 했을 때만.
@@ -131,6 +144,13 @@ export class ControlChat {
     private opts: ChatOptions,
   ) {}
 
+  private system(): string {
+    const extra = this.opts.extraTools?.();
+    if (!extra || !Object.keys(extra).length) return SYSTEM;
+    const docs = Object.values(extra).map((t) => `- ${t.doc}`).join("\n");
+    return SYSTEM.replace("\n\ncreate_session의 prompt 쓰는 법", `\n${docs}\n\n총괄 원칙: 여러 AI가 고친 코드는 바로 커밋하지 말고 report_make로 보고서를 만들어 사람이 동의하게 하세요. 동의·커밋·멈춤 풀기는 사용자가 말했을 때만.\n\ncreate_session의 prompt 쓰는 법`);
+  }
+
   history(): ChatTurn[] {
     return [...this.turns];
   }
@@ -152,7 +172,7 @@ export class ControlChat {
       const maxSteps = this.opts.maxSteps ?? 6;
       for (let step = 0; step < maxSteps; step++) {
         this.supervisor.usage.brainCalls += 1;
-        const raw = await this.brain.complete(SYSTEM, messages);
+        const raw = await this.brain.complete(this.system(), messages);
         if (!raw) return this.push("관제 AI가 응답을 거부했습니다.", actions);
         const parsed = parseStep(raw);
         if (parsed.kind === "final") return this.push(parsed.text, actions);
@@ -359,6 +379,18 @@ export class ControlChat {
       }
       case "unlink_sessions":
         return this.opts.links ? this.opts.links.unlink(id) : "연결을 쓸 수 없습니다";
+      case "duet_status":
+        return this.opts.duet ? this.opts.duet.status() : "맡겨 두기를 쓸 수 없습니다";
+      case "duet_start": {
+        const d = this.opts.duet;
+        if (!d) return "맡겨 두기를 쓸 수 없습니다";
+        const root = typeof args.root === "string" ? args.root : "";
+        const goal = typeof args.goal === "string" ? args.goal.slice(0, 2000) : "";
+        if (!root || !goal.trim()) return "root(프로젝트 폴더)와 goal이 필요합니다";
+        return d.start(root, goal, typeof args.budgetUsd === "number" && args.budgetUsd > 0 ? args.budgetUsd : null);
+      }
+      case "duet_away":
+        return this.opts.duet ? this.opts.duet.away(args.on === true) : "맡겨 두기를 쓸 수 없습니다";
       case "crew_status":
         return this.opts.crew ? this.opts.crew.status() : "작업반을 쓸 수 없습니다";
       case "crew_plan":
@@ -411,8 +443,10 @@ export class ControlChat {
           .slice(0, 80);
         return `${dir}\n${entries.join("\n")}`;
       }
-      default:
-        return `알 수 없는 도구: ${tool}`;
+      default: {
+        const extra = this.opts.extraTools?.()[tool];
+        return extra ? extra.run(args) : `알 수 없는 도구: ${tool}`;
+      }
     }
   }
 }

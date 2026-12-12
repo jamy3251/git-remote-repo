@@ -61,10 +61,20 @@ export const MCP_TOOLS = [
   { name: "devhub_debate_read", description: "토론 하나 읽기: 지금까지의 답 전부와, 내가(웹 AI) 이번 라운드에 답할 차례면 답해야 할 내용(프롬프트).", inputSchema: { type: "object", properties: { id: str, as: { ...str, description: "내 자리 이름(생략하면 비어 있는 웹 AI 자리)" } }, required: ["id"] } },
   { name: "devhub_debate_post", description: "토론에서 내(웹 AI) 이번 라운드 답 올리기. devhub_debate_read로 받은 할 일에 맞춰 쓰고, 거기 적힌 round 번호를 함께 보냅니다.", inputSchema: { type: "object", properties: { id: str, text: str, as: str, round: { type: "number", description: "devhub_debate_read가 알려 준 라운드 번호" } }, required: ["id", "text"] } },
   { name: "devhub_debate_start", description: "새 토론 열기. participants 예: [{kind:'claude'},{kind:'codex'},{kind:'local'},{kind:'web'}]. 사람이 원할 때만.", inputSchema: { type: "object", properties: { topic: str, cwd: str, rounds: { type: "number" }, participants: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: ["claude", "codex", "local", "web"] }, model: str, label: str }, required: ["kind"] } } }, required: ["topic", "cwd", "participants"] } },
+  { name: "devhub_report_submit", description: "내가(또는 우리 작업반이) 고친 파일을 총괄 AI에게 넘겨 변경 보고서 만들기: 바뀐 파일을 git 숨은 ref에 임시 저장하고, 저장소 전체와 대조하고, 코드 캡처와 설명이 든 HTML 보고서를 씁니다. 팀원이 읽고 동의해야 커밋됩니다. 직접 git commit 하지 말고 이것을 쓰세요.", inputSchema: { type: "object", properties: { cwd: str, paths: { type: "array", items: str, description: "넘길 파일(생략하면 바뀐 파일 전부)" }, title: { ...str, description: "한 줄 제목" }, note: { ...str, description: "무엇을 왜 바꿨는지, 확인한 것" } }, required: ["cwd", "title"] } },
+  { name: "devhub_reports", description: "변경 보고서 목록: 상태(검토 중·동의 받음·반대 있음·커밋됨), 위험, 동의 수.", inputSchema: { type: "object", properties: { cwd: str } } },
+  { name: "devhub_report_read", description: "변경 보고서 하나 읽기: 요약, 파일별 설명, 규칙 점검, 전체 대조, 의견.", inputSchema: { type: "object", properties: { cwd: str, id: str }, required: ["cwd", "id"] } },
+  { name: "devhub_report_comment", description: "변경 보고서에 의견 남기기(AI는 동의·반대는 못 하고 의견과 읽음 기록만). 검토하며 찾은 문제나 확인한 것을 근거와 함께.", inputSchema: { type: "object", properties: { cwd: str, id: str, note: str, ack: { type: "boolean", description: "의견 없이 읽었다는 기록만" } }, required: ["cwd", "id"] } },
+  { name: "devhub_snapshot", description: "지금 바뀐 파일을 git 숨은 ref에 임시 저장(브랜치·파일·index는 그대로). 큰 변경 전에 되돌릴 지점을 남길 때.", inputSchema: { type: "object", properties: { cwd: str, paths: { type: "array", items: str }, message: str }, required: ["cwd"] } },
+  { name: "devhub_skills", description: "프로젝트 공유 스킬 목록(사람과 AI가 함께 쓰는 SKILL.md, 버전·승인 상태).", inputSchema: { type: "object", properties: { cwd: str }, required: ["cwd"] } },
+  { name: "devhub_skill_propose", description: "공유 스킬 제안 또는 새 버전: 반복되는 일을 푸는 방법을 SKILL.md로. 사람이 승인해야 .claude/skills에 설치됩니다.", inputSchema: { type: "object", properties: { cwd: str, name: { ...str, description: "영어 소문자-하이픈" }, description: { ...str, description: "언제 쓰는지(AI가 이걸 보고 고름)" }, content: { ...str, description: "스킬 본문(마크다운)" }, note: { ...str, description: "무엇을 왜 바꿨는지" } }, required: ["cwd", "name", "description", "content"] } },
+  { name: "devhub_knowledge", description: "프로젝트 지식에서 찾기: 문서·팀 기억·결정·인계·변경 보고서·회의록·공유 스킬·난제 사전·커밋. 작업 전에 예전에 정한 것을 확인할 때. question을 주면 근거 번호를 단 답, query만 주면 조각 목록.", inputSchema: { type: "object", properties: { cwd: str, question: str, query: str }, required: ["cwd"] } },
+  { name: "devhub_minutes", description: "회의록 남기기: 붙여 넣은 대화(이름: 말 줄)나 작업반 대화를 안건·결정·할 일·남은 질문으로 정리해 .devhub/minutes에 저장. 결정은 팀 기억 제안이 됨.", inputSchema: { type: "object", properties: { cwd: str, from: { type: "string", enum: ["text", "crew"] }, text: str, title: str }, required: ["cwd"] } },
+  { name: "devhub_usage", description: "토큰·사용량 확인: 주간·5시간 한도 대비 %, 오늘 쓴 양, 아끼는 법. 큰 작업을 시작하기 전에.", inputSchema: { type: "object", properties: {} } },
 ];
 
 /** What an AI DevHub started for a crew task may use: read the board and team memory, leave notes and words. Nothing that starts, joins or steers sessions. */
-export const CREW_TOOLS = new Set(["devhub_board", "devhub_note", "devhub_say", "devhub_memory", "devhub_remember"]);
+export const CREW_TOOLS = new Set(["devhub_board", "devhub_note", "devhub_say", "devhub_memory", "devhub_remember", "devhub_report_submit", "devhub_reports", "devhub_report_read", "devhub_report_comment", "devhub_snapshot", "devhub_skills", "devhub_skill_propose", "devhub_knowledge", "devhub_minutes", "devhub_usage"]);
 
 const STATE: Record<string, string> = { running: "진행 중", "waiting-web": "웹 AI 답 기다림", done: "끝", stopped: "멈춤", error: "오류" };
 
@@ -183,6 +193,60 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
     case "devhub_unlink":
       await api("POST", `/links/${enc(a.id)}/remove`);
       return "연결을 끊었습니다";
+    case "devhub_report_submit": {
+      const r = await api("POST", "/reports", { cwd: a.cwd, paths: a.paths, title: a.title, note: a.note, who });
+      const rep = r.report;
+      return `보고서 ${rep.id}: ${rep.title} · 파일 ${rep.files.length}개 +${rep.insertions} −${rep.deletions} · 동의 ${rep.requiredApprovals}명 필요\n${rep.summary}${rep.findings.length ? `\n점검:\n${rep.findings.map((f: any) => `- [${f.level}] ${f.text}`).join("\n")}` : ""}\n커밋은 팀원이 동의한 뒤 사람이 합니다. 직접 커밋하지 마세요.`;
+    }
+    case "devhub_reports": {
+      const r = await api("GET", `/reports${a.cwd ? `?cwd=${enc(a.cwd)}` : ""}`);
+      return r.reports.map((x: any) => `- ${x.id} [${x.status} · ${x.risk}] ${x.title} · 파일 ${x.files.length}개 · ${x.author}`).join("\n") || "보고서 없음";
+    }
+    case "devhub_report_read": {
+      const { report: x } = await api("GET", `/reports/${enc(a.id)}?cwd=${enc(a.cwd)}`);
+      return [
+        `# ${x.title} [${x.status} · ${x.risk}] by ${x.author}`,
+        x.summary,
+        ...x.files.map((f: any) => `- ${f.path} (+${f.insertions} −${f.deletions}): ${f.what} / 왜: ${f.why}`),
+        x.findings.length ? `점검:\n${x.findings.map((f: any) => `- [${f.level}] ${f.text}`).join("\n")}` : "점검: 걸린 것 없음",
+        x.crossCheck.symbols.length ? `대조:\n${x.crossCheck.symbols.map((s: any) => `- ${s.name} (${s.change}) 씀: ${s.usedIn.join(", ") || "없음"}`).join("\n")}` : "",
+        x.reviews.length ? `의견:\n${x.reviews.map((v: any) => `- ${v.by} ${v.verdict}: ${v.note}`).join("\n")}` : "",
+      ].filter(Boolean).join("\n");
+    }
+    case "devhub_report_comment": {
+      const r = await api("POST", `/reports/${enc(a.id)}/review`, { cwd: a.cwd, verdict: a.ack === true && !a.note ? "ack" : "comment", note: a.note ?? "", who });
+      return `남겼습니다 (${r.report.title}, ${r.report.status})`;
+    }
+    case "devhub_snapshot": {
+      const r = await api("POST", "/snapshots", { cwd: a.cwd, paths: a.paths, message: a.message, who });
+      return `임시 저장 ${r.snapshot.id} (${r.snapshot.commit.slice(0, 10)}) · 파일 ${r.snapshot.paths.length}개`;
+    }
+    case "devhub_skills": {
+      const r = await api("GET", `/skills?cwd=${enc(a.cwd)}`);
+      return r.skills.map((x: any) => `- ${x.name}${x.current ? ` v${x.current}` : " (승인 전)"}: ${x.description}`).join("\n") || "공유 스킬 없음";
+    }
+    case "devhub_skill_propose": {
+      const r = await api("POST", "/skills", { cwd: a.cwd, name: a.name, description: a.description, content: a.content, note: a.note, who });
+      return `제안했습니다: ${r.skill.name} v${r.skill.versions[r.skill.versions.length - 1].v}. 사람이 승인하면 설치됩니다`;
+    }
+    case "devhub_knowledge": {
+      if (a.question) {
+        const r = await api("POST", "/knowledge/ask", { cwd: a.cwd, question: a.question });
+        return `${r.answer}\n\n근거:\n${r.hits.slice(0, 6).map((h: any, i: number) => `[${i + 1}] ${h.kind} · ${h.ref} · ${h.title}`).join("\n")}`;
+      }
+      const r = await api("GET", `/knowledge/search?cwd=${enc(a.cwd)}&q=${enc(a.query ?? "")}&limit=8`);
+      return r.hits.map((h: any) => `- (${h.kind} · ${h.ref}) ${h.title}: ${String(h.text).replace(/\s+/g, " ").slice(0, 300)}`).join("\n") || "찾은 것 없음";
+    }
+    case "devhub_minutes": {
+      const r = await api("POST", "/minutes", { cwd: a.cwd, from: a.from === "crew" ? "crew" : "text", text: a.text, title: a.title, who });
+      const m = r.minutes;
+      return `회의록 ${m.id}: ${m.title}\n결정: ${m.decisions.join(" / ") || "없음"}\n할 일: ${m.actions.map((x: any) => x.text + (x.owner ? `(${x.owner})` : "")).join(" / ") || "없음"}`;
+    }
+    case "devhub_usage": {
+      const r = await api("GET", "/usage");
+      const u = r.usage;
+      return [`주간 $${u.week.costUsd}${u.week.percent !== null ? ` (${u.week.percent}%, 예상 ${u.week.projectedPercent ?? "-"}%)` : ""} · 5시간 $${u.window.costUsd}${u.window.percent !== null ? ` (${u.window.percent}%)` : ""} · 오늘 $${u.today.costUsd}`, ...u.tips.slice(0, 3).map((t: any) => `- ${t.text}`)].join("\n");
+    }
     default:
       throw new Error(`모르는 도구: ${name}`);
   }

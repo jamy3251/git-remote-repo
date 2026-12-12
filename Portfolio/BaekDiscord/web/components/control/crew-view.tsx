@@ -1,5 +1,6 @@
 "use client";
 
+import { useDraft } from "@/lib/use-draft";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CrewBoard, CrewMember, CrewRecord, CrewRole, CrewTask, CrewTier } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
@@ -83,7 +84,7 @@ export function CrewView({ runner, className = "" }: { runner: RunnerApi; classN
 
 function PlanForm({ runner, folders, onDone, onCancel }: { runner: RunnerApi; folders: string[]; onDone: () => void; onCancel?: () => void }) {
   const [cwd, setCwd] = useState("");
-  const [goal, setGoal] = useState("");
+  const [goal, setGoal] = useDraft("crew:goal");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const root = cwd || folders[0] || "";

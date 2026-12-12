@@ -945,3 +945,537 @@ export interface CodePlace {
   /** Folders with code below, when it is split across several. */
   candidates: string[];
 }
+
+// ---- Change reports, scratch snapshots, control, shared skills, friction radar (2026-12-12) ----
+
+/** A snapshot of changed files pinned as a commit on a hidden ref (refs/devhub/snapshots/<id>). */
+export interface SnapshotInfo {
+  id: string;
+  ref: string;
+  commit: string;
+  base: string;
+  message: string;
+  author: string;
+  at: number;
+  paths: string[];
+}
+
+export interface RepoChange {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "untracked";
+}
+
+export type ReportVerdict = "approve" | "reject" | "comment" | "ack";
+export type ReportStatus = "open" | "approved" | "rejected" | "committed" | "superseded";
+export type ReportRisk = "low" | "mid" | "high";
+
+export interface ReportReview {
+  by: string;
+  /** "person" counts toward approvals; an AI (through MCP) can comment or acknowledge only. */
+  kind: "person" | "ai";
+  verdict: ReportVerdict;
+  note: string;
+  at: number;
+  /** The snapshot commit the reviewer read. */
+  commit: string;
+}
+
+export interface ReportFileExplain {
+  path: string;
+  status: string;
+  insertions: number;
+  deletions: number;
+  /** What changed in this file, one or two sentences. */
+  what: string;
+  /** Why (from the goal, the session and the diff). */
+  why: string;
+  /** Capture images of this file's hunks: file names under captures/. */
+  captures: string[];
+  binary: boolean;
+}
+
+export interface ReportFinding {
+  level: ReportRisk;
+  kind: "secret" | "dangling" | "protected" | "big-delete" | "no-tests" | "overlap" | "memory" | "ai";
+  text: string;
+  file?: string;
+  /** Blocks the commit while it stands (policy). */
+  blocks?: boolean;
+}
+
+export interface ReportCrossCheck {
+  /** Names the change defines or removes, and where else in the repository they are used. */
+  symbols: Array<{ name: string; change: "added" | "removed" | "changed"; usedIn: string[] }>;
+  /** Tests that mention a changed file, worth running. */
+  tests: string[];
+  /** People who changed these files most (git log), besides the author: good reviewers. */
+  reviewers: Array<{ name: string; commits: number }>;
+  /** Shared skills whose description matches the change. */
+  skills: string[];
+  /** Other open reports of the same repository touching the same files. */
+  overlaps: Array<{ report: string; files: string[] }>;
+}
+
+export interface ChangeReport {
+  id: string;
+  /** Screenshots of the running app attached by a preview (files in the report folder's preview/). */
+  previews?: PreviewShot[];
+  root: string;
+  title: string;
+  author: string;
+  createdAt: number;
+  source: { kind: "human" | "session" | "ai"; sessionId?: string | null; sessionName?: string | null; goal?: string | null; note?: string | null };
+  snapshot: { id: string; ref: string; commit: string; base: string };
+  branch: string;
+  files: ReportFileExplain[];
+  insertions: number;
+  deletions: number;
+  summary: string;
+  commitMessage: string;
+  explainedBy: "brain" | "heuristic";
+  risk: ReportRisk;
+  findings: ReportFinding[];
+  crossCheck: ReportCrossCheck;
+  requiredApprovals: number;
+  reviews: ReportReview[];
+  status: ReportStatus;
+  committed: { sha: string; at: number; by: string } | null;
+  supersededBy: string | null;
+  /** For a report an AI wrote: the person answerable for that AI work (who runs it). */
+  owner?: string | null;
+  /** Set when read: whether the files on disk still match the snapshot. */
+  freshness?: { fresh: boolean; changed: string[]; baseMoved: string[]; at: number } | null;
+}
+
+export interface ReportLogEntry {
+  at: number;
+  report: string;
+  event: "created" | "review" | "committed" | "superseded" | "saved";
+  by: string;
+  verdict?: ReportVerdict;
+  note?: string;
+  commit?: string;
+}
+
+export interface GovernancePolicyInfo {
+  requiredApprovals: number;
+  protectedPaths: string[];
+  protectedApprovals: number;
+  autoReport: boolean;
+  blockSecrets: boolean;
+  blockDanglingRefs: boolean;
+  /** Off for teams: the person who runs an AI may not be the one who agrees to that AI's change. */
+  aiOwnerCanApprove: boolean;
+}
+
+export interface ControlOverview {
+  frozen: boolean;
+  frozenAt: number | null;
+  frozenBy: string | null;
+  reason: string | null;
+  dailyBudgetUsd: number | null;
+  todayCostUsd: number;
+  sessions: { running: number; waiting: number; error: number; queued: number };
+  reports: Array<{ root: string; name: string; open: number; approved: number; risky: number; stale: number }>;
+  skillsPending: number;
+  radarTop: RadarItem[];
+  /** What needs a person now, most urgent first. */
+  actions: Array<{ level: ReportRisk; text: string; target?: string }>;
+}
+
+export interface SkillVersion {
+  v: number;
+  by: string;
+  byKind: "person" | "ai";
+  at: number;
+  note: string;
+  state: "proposed" | "approved" | "rejected";
+  decidedBy: string | null;
+  decidedAt: number | null;
+  hash: string;
+}
+
+export interface SharedSkill {
+  name: string;
+  description: string;
+  /** Approved version installed in .claude/skills (null = none approved yet). */
+  current: number | null;
+  versions: SkillVersion[];
+  /** Installed for Claude Code in the project (.claude/skills/<name>/SKILL.md matches current). */
+  installed: boolean;
+}
+
+export interface SkillLogEntry {
+  at: number;
+  skill: string;
+  v: number;
+  event: "proposed" | "approved" | "rejected" | "installed" | "imported" | "exported";
+  by: string;
+  note?: string;
+}
+
+export interface RadarItem {
+  id: string;
+  /** Normalized signature (numbers, paths, ids removed). */
+  signature: string;
+  title: string;
+  /** Times seen, at most RADAR_CAP per session (one loud session does not make a pattern). */
+  count: number;
+  rawCount: number;
+  sessions: number;
+  firstAt: number;
+  lastAt: number;
+  /** Share of the busiest day; over 0.6 means it was one bad day, not a habit. */
+  peakShare: number;
+  sources: Array<"event" | "failed" | "review">;
+  evidence: Array<{ at: number; session: string | null; text: string }>;
+  folders: string[];
+}
+
+// ---- Token & usage management, project knowledge, minutes, preview, patrol (2026-12-12 b) ----
+
+export interface UsageBucket {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** API list-price equivalent (on a subscription plan this is a yardstick, not a bill). */
+  costUsd: number;
+  messages: number;
+}
+
+export interface UsageLimits {
+  /** Cost-equivalent the plan allows per rolling 5 hours / per week (calibrated from the plan's %). */
+  windowUsd: number | null;
+  weekUsd: number | null;
+  /** Weekly reset: weekday 0-6 (Sunday 0) and hour, local time. null = rolling 7 days. */
+  weekResetDay: number | null;
+  weekResetHour: number;
+  /** Per project per month (root path → USD). */
+  projectMonthUsd: Record<string, number>;
+  /** Freeze the runner when the week reaches 100%. */
+  freezeAtLimit: boolean;
+  /** Saver mode: the runner's own AI writing (report explanations, minutes, wiki) falls back to rules. */
+  saver: boolean;
+}
+
+export interface UsageReport {
+  at: number;
+  scanning: boolean;
+  scannedFiles: number;
+  window: UsageBucket & { since: number; percent: number | null };
+  week: UsageBucket & { since: number; percent: number | null; projectedPercent: number | null; resetsAt: number | null };
+  today: UsageBucket;
+  month: UsageBucket;
+  days: Array<{ day: string } & UsageBucket>;
+  byProject: Array<{ root: string; name: string; month: UsageBucket; week: UsageBucket; budgetUsd: number | null }>;
+  byModel: Array<{ model: string } & UsageBucket>;
+  bySource: Array<{ source: "claude" | "codex" | "devhub"; week: UsageBucket }>;
+  topSessions: Array<{ id: string; project: string; model: string; lastAt: number; costUsd: number; tokens: number }>;
+  skills: Array<{ name: string; uses: number; lastAt: number; projects: string[] }>;
+  /** Share of prompt tokens served from cache this week (0..1). */
+  cacheRatio: number;
+  tips: Array<{ level: "high" | "mid" | "low"; text: string }>;
+  limits: UsageLimits;
+}
+
+export type KnowledgeKind = "readme" | "doc" | "handoff" | "decision" | "memory" | "report" | "minutes" | "commit" | "worklog" | "skill" | "playbook" | "wiki" | "research";
+
+export interface KnowledgeChunk {
+  id: string;
+  kind: KnowledgeKind;
+  /** File or reference it came from (relative to the project, or "git" / "worklog"). */
+  ref: string;
+  title: string;
+  text: string;
+  at: number;
+}
+
+export interface KnowledgeHit extends KnowledgeChunk {
+  score: number;
+}
+
+export interface KnowledgeStatus {
+  root: string;
+  name: string;
+  chunks: number;
+  byKind: Record<string, number>;
+  indexedAt: number | null;
+  wikiAt: number | null;
+  wikiBy: "brain" | "heuristic" | null;
+  /** Commits since the wiki was written. */
+  commitsSinceWiki: number;
+}
+
+export interface MeetingMinutes {
+  id: string;
+  root: string;
+  title: string;
+  at: number;
+  source: { kind: "debate" | "crew" | "text"; ref: string | null };
+  participants: Array<{ name: string; kind: "person" | "ai" }>;
+  agenda: string[];
+  discussion: Array<{ point: string; who: string[] }>;
+  decisions: string[];
+  actions: Array<{ text: string; owner: string | null; due: string | null; done: boolean }>;
+  questions: string[];
+  writtenBy: "brain" | "heuristic";
+  /** Ids of team-memory proposals made from the decisions. */
+  memoryProposals: string[];
+}
+
+export interface PreviewShot {
+  name: string;
+  width: number;
+  height: number;
+  file: string;
+}
+
+export interface PreviewRun {
+  id: string;
+  root: string;
+  cwd: string;
+  state: "starting" | "ready" | "shot" | "failed" | "stopped";
+  sessionId: string | null;
+  command: string | null;
+  url: string | null;
+  reportId: string | null;
+  shots: PreviewShot[];
+  startedAt: number;
+  error: string | null;
+}
+
+export interface PatrolNote {
+  id: string;
+  at: number;
+  level: "high" | "mid" | "low";
+  text: string;
+  /** One-tap action the dashboard can offer. */
+  action?: { kind: "commit-report" | "open-report" | "make-minutes" | "refresh-knowledge" | "calibrate" | "resume" | "saver"; root?: string; ref?: string } | null;
+}
+
+// ---- Alerts that must arrive, morning inbox, AI scorecard (2026-12-12 c) ----
+
+export interface AlertRecord {
+  id: string;
+  key: string;
+  level: "high" | "mid";
+  text: string;
+  at: number;
+  /** Per channel, last attempt. Empty when no messenger is set up: the dashboard is then the only place it shows. */
+  sends: Array<{ channel: string; ok: boolean; error?: string; at: number }>;
+  resent: number;
+  ackedAt: number | null;
+  ackedBy: string | null;
+}
+
+/** Duet ("맡겨 두기"): a goal handed over to run on its own, stopping only where a person should decide. */
+export interface DuetErrand {
+  id: string;
+  root: string;
+  project: string;
+  goal: string;
+  by: string;
+  startedAt: number;
+  endedAt: number | null;
+  state: "planning" | "running" | "waiting" | "done" | "stopped";
+  budgetUsd: number | null;
+  spentUsd: number;
+  confirmPlan: boolean;
+  tasks: { total: number; done: number; running: number; failed: number };
+  log: Array<{ at: number; text: string }>;
+  /** Task outcomes already logged (internal). */
+  seen: string[];
+}
+
+/** A moment a person should decide. "blocks" ones stop their errand until decided; the others let it go on. */
+export interface DuetCheckpoint {
+  id: string;
+  key: string;
+  errandId: string;
+  root: string;
+  project: string;
+  kind: "plan" | "danger" | "question" | "budget" | "stuck" | "review" | "done";
+  title: string;
+  detail: string;
+  at: number;
+  blocks: boolean;
+  sessionId?: string;
+  reportId?: string;
+  resolvedAt: number | null;
+  resolvedBy: string | null;
+  resolution: string | null;
+}
+
+export interface DuetAway {
+  since: number;
+  by: string;
+}
+
+export interface DuetState {
+  away: DuetAway | null;
+  errands: DuetErrand[];
+  checkpoints: DuetCheckpoint[];
+}
+
+export interface InboxItem {
+  root: string;
+  project: string;
+  report: ChangeReport;
+  /** Why it is in this lane: one person can clear "quick" ones together; "look" ones need opening. */
+  lane: "quick" | "look" | "commit" | "fix";
+  reason: string;
+}
+
+export interface ScoreRow {
+  author: string;
+  kind: "ai" | "person";
+  reports: number;
+  approvedFirstTime: number;
+  rejected: number;
+  rebuilt: number;
+  committed: number;
+  /** Committed reports whose commit was later reverted. */
+  reverted: number;
+  /** Median minutes from report to commit. */
+  medianToCommitMin: number | null;
+  lastAt: number;
+}
+
+// ---- Project story, contribution tree, purpose research (2026-12-12 d) ----
+
+/** One person's (or AI's) share of a tree node. "withAi": commits a person made with an AI co-author. */
+export interface StoryShare {
+  who: string;
+  kind: "person" | "ai";
+  commits: number;
+  added: number;
+  removed: number;
+  withAi: number;
+}
+
+export interface StoryNode {
+  id: string;
+  /** root: the person or project; field: 관련 분야; project; module: a folder; file. */
+  kind: "root" | "field" | "project" | "module" | "file";
+  label: string;
+  /** All work under this node, and the chosen person's part of it. */
+  commits: number;
+  lines: number;
+  mine: { commits: number; lines: number; withAi: number };
+  shares: StoryShare[];
+  first: number | null;
+  last: number | null;
+  /** Representative commits (subject, short sha) for this node, the person's first. */
+  highlights: Array<{ sha: string; subject: string; who: string; at: number }>;
+  children: StoryNode[];
+}
+
+export interface StoryChapter {
+  title: string;
+  from: number;
+  to: number;
+  fields: string[];
+  text: string;
+  /** Short shas and other refs the text rests on. */
+  refs: string[];
+  people: string[];
+}
+
+export interface StoryCollab {
+  a: string;
+  b: string;
+  /** reviewed: b agreed to or commented on a's report; coauthored: same commit; handoff: a left work b took over; same-module: both changed the same folder. */
+  how: "reviewed" | "coauthored" | "handoff" | "same-module";
+  count: number;
+}
+
+export interface StoryReport {
+  scope: "project" | "all";
+  roots: string[];
+  person: string;
+  /** Names and AI labels that count as the person (git user.name in each repo, plus aliases given). */
+  aliases: string[];
+  people: Array<{ who: string; kind: "person" | "ai"; commits: number; lines: number }>;
+  tree: StoryNode;
+  chapters: StoryChapter[];
+  collabs: StoryCollab[];
+  summary: {
+    commits: number;
+    mineCommits: number;
+    mineLines: number;
+    withAi: number;
+    reportsWritten: number;
+    reviewsGiven: number;
+    decisions: number;
+    first: number | null;
+    last: number | null;
+    topFields: Array<{ field: string; share: number; lines: number }>;
+  };
+  storyBy: "brain" | "heuristic";
+  builtAt: number;
+}
+
+export type ResearchKind = "local" | "similar" | "tech" | "paper" | "risk" | "users" | "concept";
+
+export interface ResearchQuestion {
+  id: string;
+  text: string;
+  kind: ResearchKind;
+  why: string;
+  queries: string[];
+}
+
+export interface ResearchSource {
+  n: number;
+  url: string;
+  title: string;
+  /** Where it came from: openalex, arxiv, github, hn, wikipedia, npm, web (AI web search), project, other-project. */
+  origin: string;
+  snippet: string;
+  at: number | null;
+  /** e.g. citations, stars, points. */
+  weight: number | null;
+  score: number;
+  questions: string[];
+  /** Set on a re-run: not in the previous run. */
+  isNew?: boolean;
+}
+
+export interface ResearchClaim {
+  text: string;
+  cites: number[];
+  /** Checked after writing: every cite exists and shares words with the claim. */
+  check: "ok" | "weak" | "none";
+}
+
+export interface ResearchAnswer {
+  question: string;
+  claims: ResearchClaim[];
+  confidence: "high" | "mid" | "low";
+  gaps: string[];
+}
+
+export interface ResearchRun {
+  id: string;
+  purpose: string;
+  root: string | null;
+  depth: "quick" | "deep";
+  state: "running" | "done" | "error";
+  step: string;
+  progress: number;
+  startedAt: number;
+  endedAt: number | null;
+  by: "brain" | "heuristic";
+  questions: ResearchQuestion[];
+  sources: ResearchSource[];
+  answers: ResearchAnswer[];
+  summary: string;
+  contradictions: string[];
+  nextActions: string[];
+  assumptions: string[];
+  /** Origins that failed (network, limit), so a thin result is not mistaken for "nothing exists". */
+  failures: Array<{ origin: string; error: string }>;
+  previous: string | null;
+  error?: string | null;
+}

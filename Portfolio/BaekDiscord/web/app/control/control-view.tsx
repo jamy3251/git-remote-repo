@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { PlaybookInput, Policy } from "@/lib/runner/protocol";
 import { useRunner, type RunnerApi } from "@/lib/runner/use-runner";
@@ -31,13 +32,24 @@ import { TerminalScreen } from "@/components/control/terminal-screen";
 import { EventLog } from "@/components/control/event-log";
 import { AppPanel } from "@/components/control/app-panel";
 import { PlaybookView } from "@/components/control/playbook-view";
+import { ControlCenter } from "@/components/control/control-center";
+import { ReportsView } from "@/components/control/reports-view";
+import { SkillsView } from "@/components/control/skills-view";
+import { UsageView } from "@/components/control/usage-view";
+import { KnowledgeView } from "@/components/control/knowledge-view";
+import { MinutesView } from "@/components/control/minutes-view";
+import { PreviewView } from "@/components/control/preview-view";
+import { InboxView } from "@/components/control/inbox-view";
+import { DuetView } from "@/components/control/duet-view";
+import { StoryView } from "@/components/control/story-view";
+import { ResearchView } from "@/components/control/research-view";
 import { ProductsView, type ProductDraft } from "@/components/products/products-view";
 import { needsAttention, policyLabel, policyOptions } from "@/components/control/labels";
 
 type Filter = "all" | "running" | "attention";
 /** Three places, the same on a phone and a PC: talk, watch the work, everything else. */
 type Tab = "chat" | "work" | "more";
-type Section = "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Section = "duet" | "inbox" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -69,6 +81,7 @@ export function ControlView() {
   const [playbookDraft, setPlaybookDraft] = useState<PlaybookInput | null>(null);
   const termSession = termId ? runner.sessions.find((s) => s.id === termId) : undefined;
 
+  const [find, setFind] = useState("");
   const openSection = (s: Section) => {
     setTab("more");
     setSection(s);
@@ -87,6 +100,22 @@ export function ControlView() {
   };
 
   const sections: Array<{ id: Section; title: string; hint: string; body: React.ReactNode }> = [
+    { id: "duet", title: "듀엣 · 맡겨 두기", hint: "크든 작든 맡기고 자리를 비우면 계속 진행, 중요한 순간에만 확인을 기다림", body: <DuetView runner={runner} onOpenInbox={() => openSection("inbox")} /> },
+    { id: "inbox", title: "결재함", hint: "AI가 남긴 변경 · 한꺼번에 동의 · 확인 안 한 알림 · 성적표", body: <InboxView runner={runner} onOpenReports={() => openSection("reports")} /> },
+    { id: "research", title: "목적 맞춤 조사", hint: "목적을 적으면 질문을 나눠 학술·GitHub·웹·내 프로젝트에서 근거를 모아 정리", body: <ResearchView runner={runner} /> },
+    { id: "story", title: "이야기와 기여 나무", hint: "분야·폴더별 내 기여, 함께한 사람과 AI, 시기별 이야기", body: <StoryView runner={runner} /> },
+    {
+      id: "control",
+      title: "총괄 통제",
+      hint: "사람이 할 일 · 전체 멈춤 · 비용 한도 · 막힘 레이더",
+      body: <ControlCenter runner={runner} onPlaybook={toPlaybook} onTask={(prompt, cwd) => reuse({ cwd, prompt })} onReports={() => openSection("reports")} onGo={(s) => openSection(s)} />,
+    },
+    { id: "usage", title: "토큰·사용량", hint: "이 PC의 모든 Claude Code·Codex 사용량 · 한도 · 프로젝트 예산 · 절약 모드", body: <UsageView runner={runner} /> },
+    { id: "reports", title: "변경 보고서", hint: "여러 AI가 고친 것을 팀이 읽고 동의한 뒤 커밋", body: <ReportsView runner={runner} /> },
+    { id: "preview", title: "프리뷰", hint: "프로젝트를 띄워 PC·폰 화면을 찍고 보고서에 붙임", body: <PreviewView runner={runner} /> },
+    { id: "knowledge", title: "프로젝트 지식", hint: "예전에 정한 것 묻기 · 안내 페이지", body: <KnowledgeView runner={runner} /> },
+    { id: "minutes", title: "회의록", hint: "토론·작업반 대화·붙여 넣은 글 → 결정·할 일·남은 질문", body: <MinutesView runner={runner} /> },
+    { id: "skills", title: "스킬 공유", hint: "사람과 AI가 함께 고치는 SKILL.md", body: <SkillsView runner={runner} /> },
     { id: "new", title: "새 작업", hint: "세션 하나를 세부 설정으로 시작", body: <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => setTab("work")} /> },
     { id: "takeover", title: "이어받기", hint: "다른 AI가 하던 대화·기억 그대로", body: <TakeoverView runner={runner} onStarted={() => setTab("work")} /> },
     {
@@ -122,6 +151,16 @@ export function ControlView() {
     { id: "events", title: "이벤트 기록", hint: "러너가 한 일", body: <EventLog events={runner.events} sessions={runner.sessions} /> },
     { id: "app", title: "앱 설치", hint: "홈 화면에 추가", body: <AppPanel /> },
   ];
+  // Plain words people use, matched against titles and hints (two-letter pieces so "회의록" finds "회의").
+  const shown = find.trim()
+    ? sections.filter((x) => {
+        const hay = `${x.title} ${x.hint}`.toLowerCase();
+        const q = find.trim().toLowerCase();
+        if (hay.includes(q)) return true;
+        const parts = q.replace(/\s+/g, "").match(/.{1,2}/g) ?? [];
+        return parts.length > 0 && parts.every((p) => hay.includes(p));
+      })
+    : sections;
 
   const content = (
     <>
@@ -129,6 +168,10 @@ export function ControlView() {
       {tab === "work" && (
         <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
           <DoctorBar runner={runner} onOpenTerminal={setTermId} />
+          <Link href="/control/office" className="card flex min-h-10 items-center gap-2 px-3 py-2.5 text-sm hover:bg-surface-2">
+            <span className="font-medium">AI 사무실</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted">AI들이 실제로 하는 일에 따라 3D 사무실에서 움직이고 말합니다</span>
+          </Link>
           <CatchupBar runner={runner} />
           <QueueBar runner={runner} />
           <SessionsSection runner={runner} />
@@ -139,7 +182,16 @@ export function ControlView() {
       )}
       {tab === "more" && (
         <div className="h-full space-y-2 overflow-y-auto px-3 py-3">
-          {sections.map((s) => (
+          <input
+            className="input min-h-10 w-full text-sm"
+            type="search"
+            value={find}
+            onChange={(e) => setFind(e.target.value)}
+            placeholder={`기능 찾기 (${sections.length}개): 예) 한도, 회의, 커밋, 알림`}
+            aria-label="기능 찾기"
+          />
+          {find.trim() && shown.length === 0 && <p className="px-1 text-xs text-muted">맞는 기능이 없습니다.</p>}
+          {shown.map((s) => (
             <section key={s.id} className="card">
               <button className="flex min-h-12 w-full items-center gap-2 px-3 text-left" aria-expanded={section === s.id} onClick={() => setSection(section === s.id ? null : s.id)}>
                 <span className="font-medium">{s.title}</span>
