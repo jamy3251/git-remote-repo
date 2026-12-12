@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { IssueItem, TaskTemplate } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
+import { fillTemplate } from "@/lib/template-vars";
 
 export interface PickedTask {
   prompt: string;
@@ -12,7 +13,7 @@ export interface PickedTask {
   name?: string;
 }
 
-type Panel = { kind: "templates"; root: string | null; items: TaskTemplate[] } | { kind: "issues"; items: Array<IssueItem & { prompt: string }> } | { kind: "save" } | null;
+type Panel = { kind: "templates"; root: string | null; items: TaskTemplate[] } | { kind: "issues"; items: Array<IssueItem & { prompt: string }> } | { kind: "save" } | { kind: "fill"; t: TaskTemplate; values: Record<string, string> } | null;
 
 /**
  * Where an instruction can come from besides typing it: the project's shared templates
@@ -71,6 +72,16 @@ export function TaskSources({ runner, cwd, prompt, goal, preset, onPick }: { run
     setPanel(null);
   };
 
+  /** A template with blanks asks for them first; built-ins (오늘, 폴더) fill themselves either way. */
+  const applyTemplate = (t: TaskTemplate, values: Record<string, string> = {}) => {
+    const ctx = { folder: folder || undefined };
+    pick({ prompt: fillTemplate(t.prompt, values, ctx), goal: t.goal ? fillTemplate(t.goal, values, ctx) : undefined, preset: t.preset ?? undefined });
+  };
+  const chooseTemplate = (t: TaskTemplate) => {
+    if (t.vars?.length) setPanel({ kind: "fill", t, values: Object.fromEntries(t.vars.map((v) => [v.name, v.default ?? ""])) });
+    else applyTemplate(t);
+  };
+
   return (
     <div className="text-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -96,8 +107,11 @@ export function TaskSources({ runner, cwd, prompt, goal, preset, onPick }: { run
             <ul className="max-h-60 divide-y divide-border/70 overflow-y-auto">
               {panel.items.map((t) => (
                 <li key={t.id}>
-                  <button type="button" className="block w-full px-3 py-2 text-left hover:bg-surface-2" onClick={() => pick({ prompt: t.prompt, goal: t.goal ?? undefined, preset: t.preset ?? undefined })}>
-                    <span className="block text-sm text-foreground">{t.title}</span>
+                  <button type="button" className="block w-full px-3 py-2 text-left hover:bg-surface-2" onClick={() => chooseTemplate(t)}>
+                    <span className="block text-sm text-foreground">
+                      {t.title}
+                      {t.vars?.length ? <span className="ml-1.5 text-[11px] text-muted">빈칸 {t.vars.length}개</span> : null}
+                    </span>
                     <span className="block truncate text-muted">{t.prompt.split(/\r?\n/)[0]}</span>
                   </button>
                 </li>
@@ -126,9 +140,36 @@ export function TaskSources({ runner, cwd, prompt, goal, preset, onPick }: { run
           )}
         </div>
       )}
+      {panel?.kind === "fill" && (
+        <div className="mt-2 space-y-2 rounded-md border border-border px-3 py-2.5">
+          <p className="text-sm text-foreground">{panel.t.title}</p>
+          {panel.t.vars!.map((v) => (
+            <label key={v.name} className="flex flex-col gap-1 text-muted">
+              {v.name}
+              <input
+                className="input min-h-9 text-xs text-foreground"
+                value={panel.values[v.name] ?? ""}
+                placeholder={v.default ?? ""}
+                aria-label={v.name}
+                onChange={(e) => setPanel({ ...panel, values: { ...panel.values, [v.name]: e.target.value } })}
+              />
+            </label>
+          ))}
+          <p className="whitespace-pre-wrap break-words rounded bg-surface-2 px-2 py-1.5 font-mono text-[11px] text-muted">{fillTemplate(panel.t.prompt, panel.values, { folder: folder || undefined }).slice(0, 600)}</p>
+          <div className="flex gap-2">
+            <button type="button" className="btn btn-primary min-h-9 px-3 text-xs" disabled={panel.t.vars!.some((v) => !panel.values[v.name]?.trim() && !v.default)} onClick={() => applyTemplate(panel.t, panel.values)}>
+              지시에 넣기
+            </button>
+            <button type="button" className="btn min-h-9 px-3 text-xs" onClick={() => setPanel(null)}>
+              취소
+            </button>
+          </div>
+        </div>
+      )}
       {panel?.kind === "save" && (
         <div className="mt-2 flex flex-wrap gap-2">
           <input className="input min-h-9 min-w-0 flex-1 text-xs" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="템플릿 이름 (예: 릴리스 전 점검)" aria-label="템플릿 이름" />
+          <span className="basis-full text-[11px] text-muted">지시에 {"{{"}이름{"}}"}이나 {"{{"}이름|기본값{"}}"}을 쓰면 쓸 때마다 채우는 빈칸이 됩니다. {"{{"}오늘{"}}"}·{"{{"}폴더{"}}"}는 저절로 채워집니다.</span>
           <button type="button" className="btn btn-primary min-h-9 px-3 text-xs" disabled={busy || !title.trim()} onClick={() => void save()}>
             저장
           </button>

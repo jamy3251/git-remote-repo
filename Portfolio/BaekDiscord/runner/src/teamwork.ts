@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { HandoffProject, IssueItem, TaskTemplate } from "./protocol.js";
+import type { HandoffProject, InboxItem, IssueItem, TaskTemplate, WorkLogEntry } from "./protocol.js";
 import { RunnerError } from "./errors.js";
 import { redactSecrets } from "./security.js";
 
@@ -40,7 +40,35 @@ export function parseTemplate(id: string, raw: string): TaskTemplate {
       if (m) meta[m[1]] = m[2].trim();
     }
   }
-  return { id, title: meta.title || id, prompt: body.trim(), goal: meta.goal || null, preset: meta.preset || null };
+  const prompt = body.trim();
+  const goal = meta.goal || null;
+  const vars = templateVars(`${prompt}\n${goal ?? ""}`);
+  return { id, title: meta.title || id, prompt, goal, preset: meta.preset || null, ...(vars.length ? { vars } : {}) };
+}
+
+/** Blanks filled in when a template is used: `{{이름}}` or `{{이름|기본값}}`. These fill themselves. */
+export const BUILTIN_VARS = ["오늘", "폴더"];
+const VAR_RE = /\{\{\s*([\p{L}\p{N}_ -]{1,30}?)\s*(?:\|([^}]{0,200}))?\}\}/gu;
+
+export function templateVars(text: string): Array<{ name: string; default: string | null }> {
+  const out = new Map<string, string | null>();
+  for (const m of text.matchAll(VAR_RE)) {
+    const name = m[1].trim();
+    if (BUILTIN_VARS.includes(name)) continue;
+    if (!out.has(name) || (out.get(name) === null && m[2] !== undefined)) out.set(name, m[2]?.trim() ?? null);
+    if (out.size >= 12) break;
+  }
+  return [...out.entries()].map(([name, d]) => ({ name, default: d }));
+}
+
+/** Put values (and the built-ins) into the blanks; a blank with no value keeps its default, else stays as written. */
+export function fillTemplate(text: string, values: Record<string, string>, ctx: { folder?: string; now?: number } = {}): string {
+  const builtin: Record<string, string> = { 오늘: new Date(ctx.now ?? Date.now()).toISOString().slice(0, 10), 폴더: ctx.folder ? path.basename(ctx.folder) : "" };
+  return text.replace(VAR_RE, (all, raw: string, d: string | undefined) => {
+    const name = raw.trim();
+    const v = values[name]?.trim() || builtin[name] || d?.trim();
+    return v ? v : all;
+  });
 }
 
 export function renderTemplate(t: Omit<TaskTemplate, "id">): string {
@@ -174,4 +202,53 @@ export function briefingText(projects: HandoffProject[], now = Date.now(), since
   if (!blocks.length) return null;
   const day = new Date(now).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric", weekday: "short" });
   return [`[DevHub] 팀 브리핑 ${day}`, ...blocks].join("\n\n");
+}
+
+/* ---------- The personal part of the morning briefing ---------- */
+
+export interface PersonalInput {
+  /** Names that count as this person (git user.name of the folders, aliases). */
+  me: string[];
+  worklog: Array<Pick<WorkLogEntry, "name" | "cwd" | "endedAt" | "status" | "exitCode" | "git" | "usage" | "author" | "stopReason">>;
+  inbox: Array<Pick<InboxItem, "project" | "lane" | "reviewers"> & { report: Pick<InboxItem["report"], "title" | "author"> }>;
+  waiting: Array<{ title: string; kind: string }>;
+  handoffs: Array<{ title: string; author: string; at: number; to?: string[]; project: string }>;
+}
+
+/**
+ * What one person needs first in the morning: what waits on them (reviews they were named for,
+ * checkpoints, work handed to them), how their own changes stand, and what their sessions did since yesterday.
+ */
+export function personalBriefing(i: PersonalInput, now = Date.now(), sinceMs = 24 * 60 * 60_000): string | null {
+  const since = now - sinceMs;
+  const me = (who: string | null | undefined) => !!who && i.me.some((m) => m.toLowerCase() === who.toLowerCase());
+  const L: string[] = [];
+  const toReview = i.inbox.filter((x) => !me(x.report.author) && (x.reviewers ?? []).some(me));
+  const others = i.inbox.filter((x) => !me(x.report.author) && !(x.reviewers ?? []).some(me));
+  const mine = i.inbox.filter((x) => me(x.report.author));
+  const handed = i.handoffs.filter((h) => h.at >= now - 7 * sinceMs && (h.to ?? []).some(me));
+  if (toReview.length || i.waiting.length || handed.length) {
+    L.push("나를 기다리는 것");
+    for (const x of toReview.slice(0, 5)) L.push(`- 검토 부탁: ${x.report.title} (${x.project}, ${x.report.author})`);
+    if (others.length) L.push(`- 그 밖의 결재함 ${others.length}건`);
+    for (const c of i.waiting.slice(0, 4)) L.push(`- 확인 대기: ${c.title}`);
+    for (const h of handed.slice(0, 3)) L.push(`- 넘겨받은 일: ${h.title} (${h.project}, ${h.author})`);
+  } else if (others.length) {
+    L.push(`결재함 ${others.length}건`);
+  }
+  if (mine.length) {
+    const fix = mine.filter((x) => x.lane === "fix").length;
+    const ready = mine.filter((x) => x.lane === "commit").length;
+    const wait = mine.length - fix - ready;
+    L.push(`내 변경 ${mine.length}건: ${[ready ? `커밋만 남음 ${ready}` : "", fix ? `고칠 것 ${fix}` : "", wait ? `검토 대기 ${wait}` : ""].filter(Boolean).join(", ")}`);
+  }
+  const ran = i.worklog.filter((w) => w.endedAt >= since && (!w.author || me(w.author)));
+  if (ran.length) {
+    const bad = ran.filter((w) => !!w.stopReason || (w.exitCode !== null && w.exitCode !== 0));
+    const cost = ran.reduce((n, w) => n + (w.usage?.costUsd ?? 0), 0);
+    const lines = ran.reduce((n, w) => n + (w.git ? w.git.insertions + w.git.deletions : 0), 0);
+    L.push(`어제부터 내 세션 ${ran.length}개${bad.length ? ` (멈춤·실패 ${bad.length})` : ""} · 바뀐 줄 ${lines}${cost ? ` · 추정 $${cost.toFixed(2)}` : ""}`);
+    for (const w of bad.slice(0, 3)) L.push(`- 다시 볼 것: ${w.name} (${path.basename(w.cwd)}${w.stopReason ? `, ${w.stopReason}` : ""})`);
+  }
+  return L.length ? L.join("\n") : null;
 }

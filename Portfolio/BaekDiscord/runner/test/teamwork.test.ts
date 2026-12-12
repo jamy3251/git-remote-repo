@@ -6,7 +6,7 @@ import path from "node:path";
 import type { Handoff, HandoffProject } from "../src/protocol.js";
 import { JobQueue, QUEUE_MAX } from "../src/queue.js";
 import { pruneDiffs } from "../src/worklog.js";
-import { briefingText, findTemplateRoot, issuePrompt, listTemplates, nextBriefingAt, parseBriefingAt, parseIssues, parseTemplate, saveTemplate } from "../src/teamwork.js";
+import { briefingText, findTemplateRoot, issuePrompt, listTemplates, nextBriefingAt, parseBriefingAt, parseIssues, parseTemplate, saveTemplate, templateVars, fillTemplate } from "../src/teamwork.js";
 import { compactHandoffs, initHandoffs, listHandoffs, writeHandoff } from "../src/handoff.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "../src/worktree.js";
 
@@ -73,6 +73,18 @@ describe("job queue", () => {
 });
 
 describe("task templates", () => {
+  it("find blanks (with defaults, once each, not the built-ins) and fill them", () => {
+    const raw = "---\ntitle: 버그 고치기\ngoal: {{화면}} 오류 해결\n---\n{{화면}}에서 {{증상|버튼이 안 눌림}}. {{오늘}} {{폴더}} 기준으로 고치고 {{ 시험 }}을 돌리세요.";
+    const tp = parseTemplate("bug", raw);
+    expect(tp.vars).toEqual([{ name: "화면", default: null }, { name: "증상", default: "버튼이 안 눌림" }, { name: "시험", default: null }]);
+    expect(templateVars("고정 지시")).toEqual([]);
+    const out = fillTemplate(tp.prompt, { 화면: "장바구니", 시험: "npm test" }, { folder: "D:/work/shop", now: Date.UTC(2026, 11, 12) });
+    expect(out).toBe("장바구니에서 버튼이 안 눌림. 2026-12-12 shop 기준으로 고치고 npm test을 돌리세요.");
+    // Left empty with no default: stays visible so nobody sends a half-filled instruction unknowingly.
+    expect(fillTemplate("{{화면}} 확인", {})).toBe("{{화면}} 확인");
+    expect(parseTemplate("plain", "그냥").vars).toBeUndefined();
+  });
+
   it("are read from the nearest .devhub/templates and saved without overwriting", () => {
     const proj = path.join(scratch, "tpl");
     const deep = path.join(proj, "api", "src");

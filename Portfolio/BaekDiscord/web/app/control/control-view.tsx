@@ -42,6 +42,7 @@ import { PreviewView } from "@/components/control/preview-view";
 import { InboxView } from "@/components/control/inbox-view";
 import { DuetView } from "@/components/control/duet-view";
 import { StoryView } from "@/components/control/story-view";
+import { TeamView } from "@/components/control/team-view";
 import { ResearchView } from "@/components/control/research-view";
 import { ProductsView, type ProductDraft } from "@/components/products/products-view";
 import { needsAttention, policyLabel, policyOptions } from "@/components/control/labels";
@@ -49,7 +50,7 @@ import { needsAttention, policyLabel, policyOptions } from "@/components/control
 type Filter = "all" | "running" | "attention";
 /** Three places, the same on a phone and a PC: talk, watch the work, everything else. */
 type Tab = "chat" | "work" | "more";
-type Section = "duet" | "inbox" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Section = "duet" | "inbox" | "team" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -103,6 +104,7 @@ export function ControlView() {
     { id: "duet", title: "듀엣 · 맡겨 두기", hint: "크든 작든 맡기고 자리를 비우면 계속 진행, 중요한 순간에만 확인을 기다림", body: <DuetView runner={runner} onOpenInbox={() => openSection("inbox")} /> },
     { id: "inbox", title: "결재함", hint: "AI가 남긴 변경 · 한꺼번에 동의 · 확인 안 한 알림 · 성적표", body: <InboxView runner={runner} onOpenReports={() => openSection("reports")} /> },
     { id: "research", title: "목적 맞춤 조사", hint: "목적을 적으면 질문을 나눠 학술·GitHub·웹·내 프로젝트에서 근거를 모아 정리", body: <ResearchView runner={runner} /> },
+    { id: "team", title: "팀과 합류 안내", hint: "사람을 추가하면 관제 AI가 지금 진행·지금까지 한 일·코드 지도·첫 할 일·버디를 정리, 결재함에 검토자 추천", body: <TeamView runner={runner} /> },
     { id: "story", title: "이야기와 기여 나무", hint: "분야·폴더별 내 기여, 함께한 사람과 AI, 시기별 이야기", body: <StoryView runner={runner} /> },
     {
       id: "control",

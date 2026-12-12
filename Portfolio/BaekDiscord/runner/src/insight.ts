@@ -55,6 +55,8 @@ export interface InsightDeps {
   debates: () => DebateLike[];
   debate: (id: string) => DebateLike | null;
   crewThread: (root: string) => RoomMessage[] | null;
+  /** Team members who should read a change to these files (team.ts), or none. */
+  reviewers?: (root: string, files: string[], author: string) => string[];
   playbookDir?: string | null;
   runnerUsage?: () => { inputTokens: number; outputTokens: number; calls: number; brain: string };
   claudeHome?: string;
@@ -544,7 +546,7 @@ export class Insight {
   }
 
   inbox() {
-    return inboxOf(
+    const items = inboxOf(
       this.d.control.knownRoots().map((root) => {
         let reports: ReturnType<Control["allReports"]> = [];
         try {
@@ -555,6 +557,16 @@ export class Insight {
         return { root, project: path.basename(root), reports, me: this.d.authorOf(root), policy: readPolicy(root) };
       }),
     );
+    const pick = this.d.reviewers;
+    if (!pick) return items;
+    return items.map((it) => {
+      try {
+        const reviewers = pick(it.root, it.report.files.map((f) => f.path), it.report.author);
+        return reviewers.length ? { ...it, reviewers } : it;
+      } catch {
+        return it;
+      }
+    });
   }
 
   scorecard() {

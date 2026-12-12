@@ -33,6 +33,7 @@ export interface ChatOptions {
   /** The crew boards: goals split into tasks routed to the AI best placed (and cheapest) for each. */
   crew?: ChatCrew;
   duet?: ChatDuet;
+  team?: ChatTeam;
   /** Links between AI conversations. Each returns a short text for the model. */
   links?: ChatLinks;
   /** The overall watch over every session: problems found, their causes and fixes (doctor.ts). */
@@ -55,6 +56,12 @@ export interface ChatLinks {
 
 /** What the control chat can do with the crew boards. Each returns a short text for the model. */
 /** Duet ("맡겨 두기"): hand over a goal and leave; it stops only where a person should decide. */
+/** The team of a project and people joining it. */
+export interface ChatTeam {
+  status: (root: string) => string;
+  onboarding: (root: string, name: string) => string;
+}
+
 export interface ChatDuet {
   status: () => string;
   start: (root: string, goal: string, budgetUsd: number | null, localOnly: boolean) => string;
@@ -110,6 +117,8 @@ const SYSTEM = `당신은 개발자의 PC에서 돌아가는 CLI 에이전트 �
 - pm_ask {"root":"...","question":"..."} — 큰 결정을 Claude와 Codex에게 각각 물어 PM이 정리(몇 분 걸림, 토큰 듦). 사용자가 원할 때.
 - pm_remember {"root":"...","text":"한 줄","kind":"rule|fact|term|decision","topic":"짧은 주제"} — 팀 기억으로 제안. 사용자가 "기억해", "앞으로는 ~로 하자"라고 할 때. 다른 사람이 확인해야 확정됨.
 - pm_confirm_memory {"root":"...","id":"<기억 id>"} — 제안된 팀 기억을 사용자 이름으로 확정. 사용자가 확정하라고 했을 때만. 자기가 제안한 것은 확정 못 함.
+- team_status {"root":"..."} — 팀 명단: 사람마다 역할·버디·합류 진행. "팀", "누가 있어"에.
+- team_onboarding {"root":"...","name":"이름"} — 그 사람의 합류 안내(지금 진행, 지금까지 한 일, 맡을 곳, 첫 할 일, 물어볼 사람, 규칙). "○○ 새로 왔는데 뭐부터 알려줘", "온보딩"에. 팀원 추가는 사람이 화면에서 합니다.
 - duet_status {} — 맡겨 두기: 자리 비움 여부, 맡긴 일마다 진행·비용, 사람 확인을 기다리는 지점. "맡긴 일 어때", "나 없는 동안 뭐 했어"에.
 - duet_start {"root":"...","goal":"...","budgetUsd":숫자 또는 생략,"local":true|false} — local=true면 이 PC 모델로만(API 요금 없음, 느리고 약함). 사용자가 "무료로", "로컬로", "내 모델로"라고 하면 true. 일을 맡김. 작업으로 나눈 뒤 작은 일은 바로 자동 진행, 큰 계획·위험한 동작·질문·비용 상한·막힘·동의 대기에서만 멈춰 사람에게 물음. 사용자가 "맡길게", "알아서 해 둬"라고 할 때만.
 - duet_away {"on":true|false} — 자리 비움 켜기/끄기. 켜면 확인이 필요한 순간이 다시 보내는 알림으로 감, 끄면 비운 사이 요약을 돌려줌. 확인 지점을 대신 승인하는 도구는 없습니다(사람만 화면·폰에서 처리).
@@ -379,6 +388,15 @@ export class ControlChat {
       }
       case "unlink_sessions":
         return this.opts.links ? this.opts.links.unlink(id) : "연결을 쓸 수 없습니다";
+      case "team_status":
+      case "team_onboarding": {
+        const t = this.opts.team;
+        if (!t) return "팀 기능을 쓸 수 없습니다";
+        const root = typeof args.root === "string" ? args.root : "";
+        if (!root) return "root(프로젝트 폴더)가 필요합니다";
+        if (tool === "team_status") return t.status(root);
+        return t.onboarding(root, typeof args.name === "string" ? args.name.slice(0, 60) : "");
+      }
       case "duet_status":
         return this.opts.duet ? this.opts.duet.status() : "맡겨 두기를 쓸 수 없습니다";
       case "duet_start": {

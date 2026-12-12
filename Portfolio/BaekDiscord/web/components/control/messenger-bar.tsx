@@ -17,6 +17,7 @@ export function MessengerBar({ runner }: { runner: RunnerApi }) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [busy, setBusy] = useState<"test" | "digest" | "briefing" | null>(null);
   const [lines, setLines] = useState<ResultLine[]>([]);
+  const [preview, setPreview] = useState<string | null>(null);
   const open = status === "open";
   const demo = info?.demo === true;
 
@@ -39,11 +40,21 @@ export function MessengerBar({ runner }: { runner: RunnerApi }) {
     setLines([]);
     try {
       const r = await runnerFetch<{ results: MessengerSendResult[]; sent?: boolean }>(settings, `/notify/${kind}`, { method: "POST" });
-      setLines(kind === "briefing" && r.sent === false ? [{ text: "최근 24시간 인계 기록이 없어 보내지 않았습니다", ok: true }] : resultLines(r.results, r.sent ?? true));
+      setLines(kind === "briefing" && r.sent === false ? [{ text: "브리핑에 넣을 것이 없어 보내지 않았습니다", ok: true }] : resultLines(r.results, r.sent ?? true));
     } catch (e) {
       setLines([{ text: (e as Error).message, ok: false }]);
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function showBriefing() {
+    if (preview !== null) return setPreview(null);
+    try {
+      const r = await runnerFetch<{ text: string | null }>(settings, "/notify/briefing");
+      setPreview(r.text ?? "지금은 브리핑에 넣을 것이 없습니다.");
+    } catch (e) {
+      setPreview((e as Error).message);
     }
   }
 
@@ -61,6 +72,11 @@ export function MessengerBar({ runner }: { runner: RunnerApi }) {
           꺼짐 · PC의 러너 환경 변수에 채널을 넣고 러너를 다시 시작하면 켜집니다 (<span className="font-mono">docs/notify.md</span>)
         </span>
       )}
+      {ready && !on && (
+        <button className="btn min-h-9 text-xs sm:ml-auto" onClick={() => void showBriefing()} title="아침 브리핑에 들어갈 내용을 여기서 봅니다">
+          {preview !== null ? "브리핑 닫기" : "브리핑 미리 보기"}
+        </button>
+      )}
       {ready && on && (
         <>
           <span className="text-xs text-ok">{ready.channels.map(channelLabel).join(" · ")}</span>
@@ -74,12 +90,16 @@ export function MessengerBar({ runner }: { runner: RunnerApi }) {
             <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void send("digest")} title="실행 중인 세션의 상태를 지금 메신저로 보냅니다">
               {busy === "digest" ? "보내는 중…" : "진행 상황 보내기"}
             </button>
-            <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void send("briefing")} title="최근 24시간 동안 팀이 남긴 인계 기록을 묶어 지금 보냅니다">
-              {busy === "briefing" ? "보내는 중…" : "팀 브리핑 보내기"}
+            <button className="btn min-h-9 text-xs" onClick={() => void showBriefing()} title="아침 브리핑에 들어갈 내용을 여기서 봅니다">
+              {preview !== null ? "브리핑 닫기" : "브리핑 미리 보기"}
+            </button>
+            <button className="btn min-h-9 text-xs" disabled={busy !== null} onClick={() => void send("briefing")} title="나를 기다리는 것·내 변경·어제 내 세션과, 최근 24시간 팀 인계 기록을 묶어 지금 보냅니다">
+              {busy === "briefing" ? "보내는 중…" : "브리핑 보내기"}
             </button>
           </span>
         </>
       )}
+      {preview !== null && <pre className="w-full whitespace-pre-wrap break-words border-t border-border pt-2 font-sans text-xs leading-5 text-muted">{preview}</pre>}
       {lines.length > 0 && (
         <div className="flex w-full flex-wrap gap-x-4 gap-y-1 border-t border-border pt-2 text-xs" role="status">
           {lines.map((l) => (

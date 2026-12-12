@@ -41,10 +41,10 @@ import { a2aTask, AgentHub, agentCard, AgentKeys, openApiSpec, publicTask, taskT
 import { describeOverlaps, findOverlaps, isReadOnlySession } from "./overlap.js";
 import { JobQueue } from "./queue.js";
 import { PmManager, pmScope } from "./pmmanager.js";
-import { findPmRoot, initBrief, readBrief } from "./pm.js";
+import { findPmRoot, initBrief, listDecisionLines, readBrief } from "./pm.js";
 import { codexRolloutUsage, codexSessionUsage, findCodexRollout, sessionUsage } from "./usage.js";
 import { applyWorktree, branchWorktree, createWorktree, discardWorktree, pushWorktreeBranch } from "./worktree.js";
-import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, saveTemplate } from "./teamwork.js";
+import { briefingText, findTemplateRoot, issuePrompt, listIssues, listTemplates, nextBriefingAt, personalBriefing, saveTemplate } from "./teamwork.js";
 import { randomUUID } from "node:crypto";
 import { buildCatchup } from "./catchup.js";
 import { CREW_TOOLS, McpKey, McpServer, linksText } from "./mcp.js";
@@ -54,6 +54,8 @@ import { Control } from "./control.js";
 import { Insight } from "./insight.js";
 import { AlertBook } from "./alerts.js";
 import { Duet } from "./duet.js";
+import { TeamDesk } from "./team.js";
+import { readPolicy } from "./governance.js";
 import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
 import { WRITE_ROLES, buildRoster } from "./crew.js";
 import { LOCAL_CANDIDATES, probeLocal, runLocal } from "./localmodel.js";
@@ -301,6 +303,16 @@ export function createRunnerServer(cfg: RunnerConfig) {
       unlink: (id) => {
         links.remove(id);
         return "연결을 끊었습니다";
+      },
+    },
+    team: {
+      status: (root) => team.summary(crewRoot(root)),
+      onboarding: (root, name) => {
+        const r = crewRoot(root);
+        const m = team.members(r).find((x) => x.id === name || x.name === name || x.aliases.includes(name));
+        if (!m) return `${name}: 팀 명단에 없습니다`;
+        const p = team.pack(r, m.id);
+        return [`${m.name}님 합류 안내 (${p.by === "ai" ? "AI가 씀" : "기록 정리"})`, p.guide.slice(0, 3000), "체크리스트: " + p.checklist.map((c) => `${c.done ? "[x]" : "[ ]"} ${c.label}`).join(" / ")].join("\n");
       },
     },
     duet: {
@@ -755,6 +767,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     debates: () => debates.list(),
     debate: (id) => debates.get(id),
     crewThread: (root) => crew.view(root)?.thread ?? null,
+    reviewers: (root, files, author) => team.reviewers(root, files, author),
     playbookDir: process.env.RUNNER_PLAYBOOK_DIR ?? path.resolve(process.cwd(), "..", "docs", "playbook"),
     runnerUsage: () => ({ inputTokens: supervisor.usage.inputTokens, outputTokens: supervisor.usage.outputTokens, calls: supervisor.usage.brainCalls, brain: brain.kind }),
     noTimers: Boolean(process.env.VITEST) && !process.env.DEVHUB_TEST_TIMERS,
@@ -797,6 +810,40 @@ export function createRunnerServer(cfg: RunnerConfig) {
     changed: () => {},
     log: (level, text) => supervisor.log(level, null, "system", text),
     noTimers: Boolean(process.env.VITEST) && !process.env.DEVHUB_TEST_TIMERS,
+  });
+
+  // The team and bringing a person in: progress, history, a map of who knows what, first tasks (team.ts).
+  const inFolder = (root: string, cwd: string) => (path.resolve(cwd) + path.sep).toLowerCase().startsWith((path.resolve(root) + path.sep).toLowerCase());
+  const team = new TeamDesk({
+    brain,
+    story: (root, person, aliases) => insight!.story.build([root], { person, aliases }),
+    board: (root) => crew.view(root),
+    duet: (root) => {
+      const st = duet.state();
+      const here = path.resolve(root).toLowerCase();
+      return { errands: st.errands.filter((e) => path.resolve(e.root).toLowerCase() === here), checkpoints: st.checkpoints.filter((c) => path.resolve(c.root).toLowerCase() === here) };
+    },
+    inbox: (root) => (insight?.inbox() ?? []).filter((i) => path.resolve(i.root).toLowerCase() === path.resolve(root).toLowerCase()),
+    reports: (root) => {
+      try {
+        return control.reports.list(root);
+      } catch {
+        return [];
+      }
+    },
+    memory: (root) => readMemory(findPmRoot(root, cfg.cwdRoot) ?? root),
+    decisions: (root) => listDecisionLines(findPmRoot(root, cfg.cwdRoot) ?? root, 8),
+    handoffs: (root) => {
+      try {
+        return resolveOpen(listHandoffs(findHandoffRoot(root, cfg.cwdRoot) ?? root));
+      } catch {
+        return [];
+      }
+    },
+    policy: (root) => readPolicy(root),
+    running: (root) => sessions.list().filter((s) => s.status === "running" && inFolder(root, s.cwd)).map((s) => ({ name: s.name, goal: s.goal, state: s.state })),
+    notify: (text) => void notifier.emit("crew", `[DevHub 팀] ${text}`),
+    log: (level, text) => supervisor.log(level, null, "system", text),
   });
 
 
@@ -1284,8 +1331,29 @@ export function createRunnerServer(cfg: RunnerConfig) {
   };
   const digestTimer = notifier.wants("digest") && notifyCfg.digestMin > 0 ? setInterval(() => void sendDigest(), notifyCfg.digestMin * 60_000) : null;
   digestTimer?.unref?.();
+  /** The briefing's top block for the person who runs this runner (teamwork.ts personalBriefing). */
+  const personalPart = (projects: HandoffProject[], now = Date.now()): string | null => {
+    const roots = new Set([...projects.map((p) => p.root), ...worklog.list(200).map((e) => e.worktree?.original ?? e.cwd)]);
+    const me = [...new Set([...roots].slice(0, 20).map((r) => authorOf(r)).filter(Boolean))];
+    const st = duet.state();
+    const body = personalBriefing(
+      {
+        me,
+        worklog: worklog.list(300),
+        inbox: insight?.inbox() ?? [],
+        waiting: st.checkpoints.filter((c) => !c.resolvedAt && c.kind !== "done").map((c) => ({ title: c.title, kind: c.kind })),
+        handoffs: projects.flatMap((p) => p.entries.map((h) => ({ title: h.title, author: h.author, at: h.at, to: h.to, project: path.basename(p.root) }))),
+      },
+      now,
+    );
+    if (!body) return null;
+    const day = new Date(now).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric", weekday: "short" });
+    return `[DevHub] ${me[0] ?? "나"}님 아침 브리핑 ${day}\n${body}`;
+  };
   const sendBriefing = async (): Promise<SendResult[] | null> => {
-    const text = briefingText(handoffProjects(null));
+    const projects = handoffProjects(null);
+    const team = briefingText(projects);
+    const text = [personalPart(projects), team].filter(Boolean).join("\n\n") || null;
     return text ? notifier.send(text, "briefing") : null;
   };
   let briefingTimer: NodeJS.Timeout | null = null;
@@ -1636,6 +1704,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (route === "/worklog" && req.method === "GET") return json(200, { entries: worklog.list(Number(url.searchParams.get("limit")) || 50) });
       if (route === "/cacao" && req.method === "GET") return json(200, cacao ? { enabled: true, ...cacao.status() } : { enabled: false, problem: cacaoProblem });
       if (route === "/notify" && req.method === "GET") return json(200, { channels: notifier.names, events: notifyCfg.events, digestMin: notifyCfg.digestMin, briefingAt: notifyCfg.briefingAt ?? null });
+      if (route === "/notify/briefing" && req.method === "GET") {
+        const projects = handoffProjects(null);
+        return json(200, { text: [personalPart(projects), briefingText(projects)].filter(Boolean).join("\n\n") || null });
+      }
       if (route === "/notify/briefing" && req.method === "POST") {
         if (!notifier.enabled) return fail("bad_request", "알림 채널이 없습니다. docs/notify.md를 보고 채널을 설정하세요.");
         if (!aiLimiter.allow(client)) return fail("rate_limited", "notify rate limit");
@@ -1663,6 +1735,40 @@ export function createRunnerServer(cfg: RunnerConfig) {
         whereBook.setMemo(work, { code, memo: typeof body.memo === "string" ? body.memo : "" }, authorOf(work));
         supervisor.log("action", null, "human", `코드 위치 메모: ${work}${code ? ` → ${code}` : ""}`);
         return json(200, { place: placeOf({ work }, whereBook) });
+      }
+      if (route === "/team" && req.method === "GET") {
+        const root = crewRoot(url.searchParams.get("cwd") ?? undefined);
+        return json(200, { root, members: team.members(root), areas: team.areas(root), summary: team.summary(root) });
+      }
+      if (route === "/team/members" && req.method === "POST") {
+        const body = (await readJson(req, 16000)) as { root?: string; name?: string; role?: string; skills?: unknown; aliases?: unknown; focus?: string; hoursPerWeek?: number; buddy?: string };
+        if (viaMcp) return fail("bad_request", "팀원은 사람만 추가합니다");
+        const root = crewRoot(body.root);
+        const member = team.add(root, { name: String(body.name ?? ""), role: body.role, skills: body.skills, aliases: body.aliases, focus: body.focus, hoursPerWeek: body.hoursPerWeek, buddy: body.buddy }, authorOf(root));
+        return json(201, { member, members: team.members(root) });
+      }
+      let teamPath = route;
+      try {
+        teamPath = decodeURIComponent(route);
+      } catch {
+        /* left as is */
+      }
+      const teamRoute = route.startsWith("/team/members/") ? teamPath.match(/^\/team\/members\/([\p{L}\p{N}-]{1,40})\/(remove|step|onboarding|write)$/u) : null;
+      if (teamRoute) {
+        const [, mid, action] = teamRoute;
+        const body = req.method === "POST" ? ((await readJson(req, 8000)) as { root?: string; step?: string; done?: boolean }) : {};
+        const root = crewRoot(body.root ?? url.searchParams.get("cwd") ?? undefined);
+        if (action === "onboarding" && req.method === "GET") return json(200, { pack: team.pack(root, mid, url.searchParams.get("fresh") === "1"), writing: team.writingFor(root, mid) });
+        if (req.method !== "POST") return fail("bad_request", "POST");
+        if (viaMcp && action !== "write") return fail("bad_request", "사람만 바꿀 수 있습니다");
+        if (action === "remove") {
+          team.remove(root, mid);
+          return json(200, { members: team.members(root) });
+        }
+        if (action === "step") return json(200, { pack: team.step(root, mid, String(body.step ?? ""), body.done !== false) });
+        if (!aiLimiter.allow(client)) return fail("rate_limited", "team rate limit");
+        void team.write(root, mid).catch((e: Error) => supervisor.log("warn", null, "system", `합류 안내: ${e.message}`));
+        return json(202, { writing: true });
       }
       if (route === "/duet" && req.method === "GET") {
         duet.tick();

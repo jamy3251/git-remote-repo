@@ -25,7 +25,7 @@
  *   devhubctl notify status|test|now             메신저 알림: 설정된 채널 보기 / 시험 메시지 / 지금 진행 상황 보내기
  *   devhubctl handoff [list|init|compact] [폴더] 인계 기록: 보기 / 시작(.devhub/handoffs 생성) / 60일 지난 기록을 하나로 묶기(--days N)
  *   devhubctl queue [cancel <id>]                세션 자리가 없어 기다리는 작업 보기 / 빼기
- *   devhubctl notify briefing                    최근 24시간 인계 기록으로 팀 브리핑을 지금 보내기
+ *   devhubctl notify briefing                    나에게 온 것·어제 내 세션·팀 인계 기록 브리핑을 지금 보내기
  *   devhubctl kakao login [--port 7341]          카카오톡 "나에게 보내기" 로그인(브라우저에서 한 번 동의).
  *                                               NOTIFY_KAKAO_REST_KEY 필요, 토큰은 runner/.data/kakao.json 에 저장
  *   devhubctl cacao                              CaCaoTalk 연결 상태 (보낸 알림·실패·열린 권한 요청)

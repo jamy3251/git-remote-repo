@@ -177,6 +177,8 @@ export interface TaskTemplate {
   prompt: string;
   goal: string | null;
   preset: string | null;
+  /** Blanks to fill when used: `{{이름}}` or `{{이름|기본값}}` in the instruction or goal (built-ins 오늘, 폴더 fill themselves). */
+  vars?: Array<{ name: string; default: string | null }>;
 }
 
 /** An open GitHub issue of the folder's repository (read with the gh CLI). */
@@ -1326,6 +1328,73 @@ export interface DuetState {
   checkpoints: DuetCheckpoint[];
 }
 
+/** A person on the project's team (`.devhub/team.json`, shared through git). */
+export interface TeamMember {
+  id: string;
+  name: string;
+  /** Names that count as this person in git and reports (git user.name, nicknames). */
+  aliases: string[];
+  role: string;
+  skills: string[];
+  /** What they will work on, in their words or the lead's. */
+  focus: string;
+  hoursPerWeek: number | null;
+  buddy: string | null;
+  joinedAt: number;
+  addedBy: string;
+  /** Steps only the person can confirm: id → when (or null). */
+  manual: Record<string, number | null>;
+}
+
+/** A folder of the project and who knows it best (from the commit history). */
+export interface TeamArea {
+  field: string;
+  module: string;
+  owner: string | null;
+  people: string[];
+  commits: number;
+  lines: number;
+  last: number | null;
+  withAi: number;
+  /** Fits the person the map is for (role, skills, focus). */
+  match: boolean;
+  files: string[];
+}
+
+/** What a person who joins gets on day one, put together by the control AI from DevHub's records. */
+export interface OnboardingPack {
+  root: string;
+  project: string;
+  member: TeamMember;
+  builtAt: number;
+  by: "ai" | "heuristic";
+  buddy: string | null;
+  progress: {
+    goal: string | null;
+    tasks: Array<{ title: string; status: string; who: string | null }>;
+    errands: Array<{ goal: string; state: string; done: number; total: number }>;
+    waiting: string[];
+    inbox: number;
+    running: Array<{ name: string; goal: string | null; state: string }>;
+    recentReports: Array<{ title: string; author: string; status: string; at: number }>;
+  };
+  history: {
+    since: number | null;
+    commits: number;
+    people: string[];
+    aiShare: number;
+    chapters: Array<{ title: string; from: number; to: number; text: string }>;
+    decisions: string[];
+    openHandoffs: Array<{ title: string; author: string; at: number; forMe: boolean }>;
+  };
+  areas: TeamArea[];
+  rules: string[];
+  firstTasks: Array<{ kind: "review" | "task" | "read"; title: string; why: string; ref: string }>;
+  checklist: Array<{ id: string; label: string; done: number | null; manual: boolean }>;
+  /** The written guide (markdown). */
+  guide: string;
+}
+
 export interface InboxItem {
   root: string;
   project: string;
@@ -1333,6 +1402,8 @@ export interface InboxItem {
   /** Why it is in this lane: one person can clear "quick" ones together; "look" ones need opening. */
   lane: "quick" | "look" | "commit" | "fix";
   reason: string;
+  /** Team members who know the folders it touches (not its author): who should read it. */
+  reviewers?: string[];
 }
 
 export interface ScoreRow {

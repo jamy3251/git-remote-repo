@@ -154,6 +154,7 @@ export function InboxView({ runner, onOpenReports }: { runner: RunnerApi; onOpen
                       <span className="block text-[11px] text-muted">
                         {i.report.author}
                         {i.report.owner ? ` · 책임자 ${i.report.owner}` : ""} · {i.reason}
+                        {i.reviewers?.length ? <span className="text-foreground"> · 추천 검토자 {i.reviewers.join(", ")}</span> : null}
                       </span>
                     </span>
                     <button className="shrink-0 text-[11px] text-accent underline" onClick={onOpenReports}>
