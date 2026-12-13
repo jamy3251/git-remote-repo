@@ -1,0 +1,6 @@
+사무실 캐릭터 모형
+
+claude.glb, codex.glb, web.glb, boss.glb
+  사용자가 Meshy AI로 만든 모형(2026-12-12). 원본(FBX·4K 텍스처)은 art-src/characters/에 있고 저장소에는 넣지 않는다.
+  변환: Blender 5.3에서 삼각형 1만~1.4만 개로 줄이고 텍스처는 색·노멀 1024, 금속·거칠기 512, JPEG로 GLB에 넣음.
+  boss.glb만 뼈대와 걷기 동작(walk)이 있고, 나머지는 걷는 동안 살짝 뛰는 움직임을 코드가 준다.

@@ -65,15 +65,29 @@ describe("links between conversations (server)", () => {
   let port = 0;
   const auth = { authorization: "Bearer test-token", "content-type": "application/json" };
   const post = (route: string, body: unknown = {}) => fetch(`${base}${route}`, { method: "POST", headers: auth, body: JSON.stringify(body) });
-  const get = async <T>(route: string) => (await (await fetch(`${base}${route}`, { headers: auth })).json()) as T;
+  const get = async <T>(route: string) => {
+    const r = await fetch(`${base}${route}`, { headers: auth });
+    // The runner allows 240 requests a minute per client; polling a slow turn can reach it.
+    if (r.status === 429) throw new Error("rate_limited");
+    return (await r.json()) as T;
+  };
   const output = async (id: string) => (await get<{ lines: string[] }>(`/sessions/${id}/output?lines=200`)).lines.join("\n");
   async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, ms = 15_000): Promise<T> {
     const end = Date.now() + ms;
+    let last: unknown = null;
     for (;;) {
-      const v = await read();
-      if (ok(v)) return v;
-      if (Date.now() > end) throw new Error(`timed out; last: ${JSON.stringify(v).slice(0, 600)}`);
-      await new Promise((r) => setTimeout(r, 100));
+      let wait = 300;
+      try {
+        const v = await read();
+        if (ok(v)) return v;
+        last = v;
+      } catch (e) {
+        if ((e as Error).message !== "rate_limited") throw e;
+        last = "rate_limited";
+        wait = 2000;
+      }
+      if (Date.now() > end) throw new Error(`timed out; last: ${JSON.stringify(last).slice(0, 600)}`);
+      await new Promise((r) => setTimeout(r, wait));
     }
   }
   async function start(dir: string): Promise<SessionInfo> {
@@ -165,6 +179,8 @@ describe("links between conversations (server)", () => {
     const { links } = await until(
       () => get<{ links: SessionLink[] }>("/links"),
       (r) => r.links.find((l) => l.members)?.status === "ended",
+      // Three turns through three real terminals: slow when the whole suite runs terminals at once.
+      45_000,
     );
     const room = links.find((l) => l.members)!;
     expect(room.log.map((m) => [m.from, m.to])).toEqual([
@@ -174,5 +190,5 @@ describe("links between conversations (server)", () => {
     ]);
     expect(await until(() => output(o.id), (x) => x.includes("REPLY-omega saw-peer=yes"))).toBeTruthy();
     for (const s of [g, d, o]) await post(`/sessions/${s.id}/kill`);
-  }, 40_000);
+  }, 90_000);
 });

@@ -6,6 +6,15 @@ import { createRunnerServer } from "../src/server.js";
 import type { RunnerConfig } from "../src/config.js";
 import type { HandoffProject, WorkLogEntry } from "../src/protocol.js";
 
+/** Windows can hold a just-closed terminal's folder for a while; a temp folder left behind is not a failure. */
+function cleanup(d: string): void {
+  try {
+    fs.rmSync(d, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
+  } catch {
+    /* the OS temp cleanup takes it */
+  }
+}
+
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-handoff-srv-"));
 const proj = path.join(scratch, "proj");
 const api = path.join(proj, "api");
@@ -72,7 +81,7 @@ describe("handoff records from a running runner", () => {
   afterAll(async () => {
     await runner.close();
     vi.restoreAllMocks();
-    fs.rmSync(scratch, { recursive: true, force: true });
+    cleanup(scratch);
   });
 
   it("a project that has not opted in has no records and gets no file", async () => {
@@ -172,7 +181,7 @@ process.stdin.on("data", (d) => {
     await runner.close();
     process.env.PATH = oldPath;
     delete process.env.RUNNER_WRAPUP_MS;
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    cleanup(dir);
   });
 
   it("asks for the record, and closes once the file is there", async () => {

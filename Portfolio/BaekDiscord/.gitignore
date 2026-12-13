@@ -12,3 +12,6 @@ dist/
 *.jks
 *.apk
 *.aab
+
+# Original character archives (hundreds of MB); the web uses the converted .glb files
+art-src/

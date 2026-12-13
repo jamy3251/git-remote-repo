@@ -18,7 +18,7 @@
 종류 이름: `claude`, `codex`, `local`(로컬 모델), `web`(웹 AI), `shell`, `custom`(기타), `boss`(총괄 AI)
 
 - 형식: glTF 바이너리(`.glb`) 하나, 텍스처는 파일 안에 넣기(embedded). 바깥 텍스처를 쓰면 `characters/` 아래 상대 경로로 둡니다.
-- 크기: 키는 아무래도 됩니다. 불러올 때 키 1.25m로 맞춥니다. 발이 원점(바닥 y=0)에, 앞이 +Z를 보게 만듭니다.
+- 크기: 아무래도 됩니다. 불러올 때 키 1.6m로 맞추되, 옆으로 넓은 모형은 가로·깊이가 0.95m를 넘지 않게 줄입니다. 뼈대가 있는 모형(Mixamo·Meshy FBX의 0.01 축척 포함)은 뼈를 적용한 모습으로 잽니다. 발이 원점(바닥 y=0)에, 앞이 +Z를 보게 만듭니다.
 - 용량: 한 파일 2MB 이하 권장(폰 터널로도 받습니다).
 - 색: 직접 만든 모형은 색을 덧칠하지 않습니다.
 - 애니메이션 이름(기본 로봇과 같은 이름이면 그대로 씀). 앞 이름이 없으면 다음 이름, 다 없으면 서 있기만 합니다.
@@ -35,4 +35,6 @@
 
 기본 로봇(Kenney Mini Characters, CC0)에 든 클립: `static, idle, walk, sprint, jump, fall, crouch, sit, drive, die, pick-up, emote-yes, emote-no, holding-*, attack-*, interact-right, interact-left, wheelchair-*`.
 
-모형 출처와 라이선스: `web/public/office/models/CREDITS.txt`.
+모형 출처와 라이선스: `web/public/office/models/CREDITS.txt`, 직접 넣은 캐릭터는 `web/public/office/characters/CREDITS.txt`.
+
+FBX(Meshy·Mixamo)는 `blender -b --factory-startup -P tools/fbx-to-glb.py -- 입력.fbx web/public/office/characters/종류.glb 12000`으로 줄여 넣습니다(삼각형 수 상한, 텍스처 1024·JPEG, 이름에 walk가 든 동작은 walk로).

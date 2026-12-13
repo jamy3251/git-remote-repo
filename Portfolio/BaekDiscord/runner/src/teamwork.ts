@@ -213,6 +213,8 @@ export interface PersonalInput {
   inbox: Array<Pick<InboxItem, "project" | "lane" | "reviewers"> & { report: Pick<InboxItem["report"], "title" | "author"> }>;
   waiting: Array<{ title: string; kind: string }>;
   handoffs: Array<{ title: string; author: string; at: number; to?: string[]; project: string }>;
+  /** Products on this PC with what needs a look (products.ts flagsOf). */
+  products?: Array<{ name: string; flags: Array<{ kind: string; text: string }> }>;
 }
 
 /**
@@ -249,6 +251,19 @@ export function personalBriefing(i: PersonalInput, now = Date.now(), sinceMs = 2
     const lines = ran.reduce((n, w) => n + (w.git ? w.git.insertions + w.git.deletions : 0), 0);
     L.push(`어제부터 내 세션 ${ran.length}개${bad.length ? ` (멈춤·실패 ${bad.length})` : ""} · 바뀐 줄 ${lines}${cost ? ` · 추정 $${cost.toFixed(2)}` : ""}`);
     for (const w of bad.slice(0, 3)) L.push(`- 다시 볼 것: ${w.name} (${path.basename(w.cwd)}${w.stopReason ? `, ${w.stopReason}` : ""})`);
+  }
+  // Products: a site that does not answer or a failed last run is named; old uncommitted or unpushed work is counted.
+  const products = i.products ?? [];
+  const urgent = products.flatMap((p) => p.flags.filter((f) => f.kind === "down" || f.kind === "failed" || f.kind === "review").map((f) => `${p.name}: ${f.text}`));
+  const unpushed = products.filter((p) => p.flags.some((f) => f.kind === "unpushed")).map((p) => p.name);
+  const dirty = products.filter((p) => p.flags.some((f) => f.kind === "dirty")).map((p) => p.name);
+  if (urgent.length || unpushed.length || dirty.length) {
+    L.push("제품 살필 것");
+    for (const u of urgent.slice(0, 5)) L.push(`- ${u}`);
+    if (urgent.length > 5) L.push(`- 외 ${urgent.length - 5}건`);
+    const names = (xs: string[]) => `${xs.slice(0, 4).join(", ")}${xs.length > 4 ? ` 외 ${xs.length - 4}` : ""}`;
+    if (unpushed.length) L.push(`- 푸시 안 한 커밋: ${names(unpushed)}`);
+    if (dirty.length) L.push(`- 사흘 넘게 미커밋: ${names(dirty)}`);
   }
   return L.length ? L.join("\n") : null;
 }

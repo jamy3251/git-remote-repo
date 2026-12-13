@@ -1332,7 +1332,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const digestTimer = notifier.wants("digest") && notifyCfg.digestMin > 0 ? setInterval(() => void sendDigest(), notifyCfg.digestMin * 60_000) : null;
   digestTimer?.unref?.();
   /** The briefing's top block for the person who runs this runner (teamwork.ts personalBriefing). */
-  const personalPart = (projects: HandoffProject[], now = Date.now()): string | null => {
+  const personalPart = async (projects: HandoffProject[], now = Date.now()): Promise<string | null> => {
+    let prods: Array<{ name: string; flags: Array<{ kind: string; text: string }> }> = [];
+    try {
+      prods = (await products.list()).products.map((p) => ({ name: p.name, flags: p.flags }));
+    } catch {
+      prods = [];
+    }
     const roots = new Set([...projects.map((p) => p.root), ...worklog.list(200).map((e) => e.worktree?.original ?? e.cwd)]);
     const me = [...new Set([...roots].slice(0, 20).map((r) => authorOf(r)).filter(Boolean))];
     const st = duet.state();
@@ -1343,6 +1349,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         inbox: insight?.inbox() ?? [],
         waiting: st.checkpoints.filter((c) => !c.resolvedAt && c.kind !== "done").map((c) => ({ title: c.title, kind: c.kind })),
         handoffs: projects.flatMap((p) => p.entries.map((h) => ({ title: h.title, author: h.author, at: h.at, to: h.to, project: path.basename(p.root) }))),
+        products: prods,
       },
       now,
     );
@@ -1353,7 +1360,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const sendBriefing = async (): Promise<SendResult[] | null> => {
     const projects = handoffProjects(null);
     const team = briefingText(projects);
-    const text = [personalPart(projects), team].filter(Boolean).join("\n\n") || null;
+    const text = [await personalPart(projects), team].filter(Boolean).join("\n\n") || null;
     return text ? notifier.send(text, "briefing") : null;
   };
   let briefingTimer: NodeJS.Timeout | null = null;
@@ -1706,7 +1713,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       if (route === "/notify" && req.method === "GET") return json(200, { channels: notifier.names, events: notifyCfg.events, digestMin: notifyCfg.digestMin, briefingAt: notifyCfg.briefingAt ?? null });
       if (route === "/notify/briefing" && req.method === "GET") {
         const projects = handoffProjects(null);
-        return json(200, { text: [personalPart(projects), briefingText(projects)].filter(Boolean).join("\n\n") || null });
+        return json(200, { text: [await personalPart(projects), briefingText(projects)].filter(Boolean).join("\n\n") || null });
       }
       if (route === "/notify/briefing" && req.method === "POST") {
         if (!notifier.enabled) return fail("bad_request", "알림 채널이 없습니다. docs/notify.md를 보고 채널을 설정하세요.");

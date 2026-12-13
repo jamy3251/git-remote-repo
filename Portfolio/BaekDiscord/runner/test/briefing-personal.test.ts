@@ -30,6 +30,25 @@ describe("personal briefing", () => {
     ]);
   });
 
+  it("names products that are down or failed, and counts old uncommitted and unpushed work", () => {
+    const text = personalBriefing(
+      {
+        me: ["정모"],
+        worklog: [],
+        inbox: [],
+        waiting: [],
+        handoffs: [],
+        products: [
+          { name: "shop", flags: [{ kind: "down", text: "배포 응답 없음 (502)" }, { kind: "unpushed", text: "푸시 안 한 커밋 3개" }] },
+          { name: "blog", flags: [{ kind: "dirty", text: "미커밋 변경 4개" }] },
+          { name: "quiet", flags: [] },
+        ],
+      },
+      NOW,
+    );
+    expect(text).toBe("제품 살필 것\n- shop: 배포 응답 없음 (502)\n- 푸시 안 한 커밋: shop\n- 사흘 넘게 미커밋: blog");
+  });
+
   it("says nothing when nothing concerns the person", () => {
     expect(personalBriefing({ me: ["정모"], worklog: [run({ author: "민수" })], inbox: [], waiting: [], handoffs: [] }, NOW)).toBeNull();
     expect(personalBriefing({ me: ["정모"], worklog: [], inbox: [item("문구", "지은", "quick")], waiting: [], handoffs: [] }, NOW)).toBe("결재함 1건");

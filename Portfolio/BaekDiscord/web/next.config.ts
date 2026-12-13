@@ -14,7 +14,8 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https://avatars.githubusercontent.com",
       "font-src 'self' data:",
-      "connect-src 'self' http://127.0.0.1:7331 ws://127.0.0.1:7331 http://localhost:7331 ws://localhost:7331 https: wss:",
+      // blob:/data: — three.js fetches textures embedded in .glb files (office characters) through blob URLs.
+      "connect-src 'self' blob: data: http://127.0.0.1:7331 ws://127.0.0.1:7331 http://localhost:7331 ws://localhost:7331 https: wss:",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self' https://github.com",

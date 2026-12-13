@@ -110,6 +110,8 @@ const C = {
 const TONE: Record<Tone, string> = { accent: C.accent, warn: C.warn, danger: C.danger, ok: C.ok, muted: C.muted };
 const SPEED = 2.6;
 const MODEL_H = 1.6;
+/** A wide model (a crab-like mascot) is held to this footprint instead of its height, so it fits beside a desk. */
+const MODEL_W = 0.95;
 const DOOR: Point = { x: ROOM.x1 - 1.2, z: ROOM.z1 - 1.0 };
 const MODELS = "/office/models/";
 const FURNITURE = ["desk", "chairDesk", "pottedPlant", "plantSmall1", "loungeSofa", "tableCoffee", "lampSquareFloor", "bookcaseOpen", "cardboardBoxClosed"];
@@ -652,12 +654,19 @@ export async function startWorld(container: HTMLElement, overlay: HTMLElement, c
         mesh.material = Array.isArray(mesh.material) ? mesh.material.map(one) : one(mesh.material);
       }
     });
-    const b = new Box3().setFromObject(model);
+    // A rigged model (FBX from Mixamo or Meshy keeps a 0.01 unit scale on the skeleton) is measured as it
+    // is drawn, with the bones applied; its raw geometry box can be 100 times off.
+    let skinned = false;
+    model.traverse((o) => {
+      if ((o as Mesh & { isSkinnedMesh?: boolean }).isSkinnedMesh) skinned = true;
+    });
+    model.updateMatrixWorld(true);
+    const b = new Box3().setFromObject(model, skinned);
     const size = b.getSize(new Vector3());
     const holder = new Group();
     model.position.set(-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2);
     holder.add(model);
-    holder.scale.setScalar(MODEL_H / (size.y || 1));
+    holder.scale.setScalar(Math.min(MODEL_H / (size.y || 1), MODEL_W / (Math.max(size.x, size.z) || 1)));
     const mixer = new AnimationMixer(model);
     const actions: Char["actions"] = {};
     for (const role of Object.keys(CLIPS) as ClipRole[]) {
@@ -1137,9 +1146,10 @@ export async function startWorld(container: HTMLElement, overlay: HTMLElement, c
       else if (c.agent.activity === "done" && c.agent.bubble) role = "yes";
       play(c, role);
       c.mixer?.update(dt);
-      // Without a sit clip, lower the code body a little so sitting still reads as sitting.
+      // Without a sit clip, lower the body a little so sitting still reads as sitting. Without a walk clip
+      // (the code body, or a custom model with no skeleton) a small hop reads as walking.
       const sitDrop = role === "sit" && !c.actions.sit ? -0.18 : 0;
-      const bob = !c.mixer && moving ? Math.abs(Math.sin((c.bob += dt * 11))) * 0.05 : 0;
+      const bob = !c.actions.walk && moving ? Math.abs(Math.sin((c.bob += dt * 11))) * 0.05 : 0;
       if (c.leaving) {
         const gone = !moving || now - c.leaving > 9000;
         if (gone) c.scale = Math.max(0, c.scale - dt * 3);

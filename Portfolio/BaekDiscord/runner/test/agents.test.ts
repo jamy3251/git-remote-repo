@@ -15,7 +15,8 @@ describe("agent keys", () => {
     expect(key).toMatch(/^dha_/);
     expect(fs.readFileSync(file, "utf8")).not.toContain(key);
     expect(keys.match(key)?.name).toBe("Pickle");
-    expect(keys.match(key.slice(0, -1) + "x")).toBeNull();
+    // A different last character (swapping in a fixed one would be the same key whenever the key ends in it).
+    expect(keys.match(key.slice(0, -1) + (key.endsWith("x") ? "y" : "x"))).toBeNull();
     expect(keys.match("nope")).toBeNull();
     // survives a restart
     expect(new AgentKeys(file).match(key)?.uses).toBe(2);
