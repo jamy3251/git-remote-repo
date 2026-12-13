@@ -156,6 +156,7 @@ describe("the pack for a person who joins", () => {
     addMember(root, { name: "Alice" }, "x");
     addMember(root, { name: "Bob" }, "x");
     const notes: string[] = [];
+    const told: string[] = [];
     const desk = new TeamDesk({
       brain: { kind: "local", model: "m", judge: async () => null, complete: async () => GOOD },
       story: (r, person, aliases) => story.build([r], { person, aliases }),
@@ -169,11 +170,18 @@ describe("the pack for a person who joins", () => {
       policy: () => DEFAULT_POLICY,
       running: () => [],
       notify: (t) => notes.push(t),
+      tell: async (_r, who, text) => {
+        told.push(`${who.name}: ${text}`);
+        return ["telegram"];
+      },
       log: () => {},
     });
     const m = desk.add(root, { name: "Carol", role: "프론트엔드" }, "Alice");
     await new Promise((r) => setTimeout(r, 50));
     expect(notes[0]).toContain("Carol님 합류");
+    expect(notes[0]).toContain("본인에게도 보냈습니다");
+    expect(told[0]).toMatch(/^Carol: Carol님, .* 환영합니다/);
+    expect(told[0]).toContain("결제 붙이는 중입니다");
     const saved = fs.readFileSync(path.join(root, ".devhub", "onboarding", "carol.md"), "utf8");
     expect(saved).toContain("# Carol님 합류 안내");
     expect(saved).toContain("결제 붙이는 중입니다");

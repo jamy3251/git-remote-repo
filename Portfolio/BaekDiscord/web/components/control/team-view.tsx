@@ -45,23 +45,30 @@ export function TeamView({ runner }: { runner: RunnerApi }) {
   const cwd = repo || folders[0] || "";
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [areas, setAreas] = useState<TeamArea[]>([]);
-  const [form, setForm] = useState({ name: "", role: "", skills: "", aliases: "", focus: "", hours: "", buddy: "" });
+  const [form, setForm] = useState({ name: "", role: "", skills: "", aliases: "", focus: "", hours: "", buddy: "", reach: "" });
   const [openId, setOpenId] = useState<string | null>(null);
   const [pack, setPack] = useState<OnboardingPack | null>(null);
   const [writing, setWriting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [reach, setReach] = useState<Record<string, string[]>>({});
+  const [bot, setBot] = useState(false);
+  const [contact, setContact] = useState({ telegram: "", discord: "" });
+  const [note, setNote] = useState<string | null>(null);
+  const [morning, setMorning] = useState<string | null>(null);
   const load = useCallback(() => setTick((n) => n + 1), []);
 
   useEffect(() => {
     if (status !== "open" || info?.demo || !cwd) return;
     let stale = false;
-    void runnerFetch<{ members: TeamMember[]; areas: TeamArea[] }>(settings, `/team?cwd=${encodeURIComponent(cwd)}`)
+    void runnerFetch<{ members: TeamMember[]; areas: TeamArea[]; reach?: Record<string, string[]>; telegramBot?: boolean }>(settings, `/team?cwd=${encodeURIComponent(cwd)}`)
       .then((r) => {
         if (stale) return;
         setMembers(r.members);
         setAreas(r.areas);
+        setReach(r.reach ?? {});
+        setBot(!!r.telegramBot);
         setErr(null);
       })
       .catch((e: Error) => !stale && setErr(e.message));
@@ -115,12 +122,52 @@ export function TeamView({ runner }: { runner: RunnerApi }) {
       focus: form.focus,
       hoursPerWeek: Number(form.hours) || undefined,
       buddy: form.buddy || undefined,
+      // Kept on this PC only; with it the guide also goes to the person.
+      ...(form.reach.trim() ? (form.reach.trim().startsWith("https://") ? { discord: form.reach.trim() } : { telegram: form.reach.trim() }) : {}),
     });
     if (ok) {
       const id = form.name.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
-      setForm({ name: "", role: "", skills: "", aliases: "", focus: "", hours: "", buddy: "" });
+      setForm({ name: "", role: "", skills: "", aliases: "", focus: "", hours: "", buddy: "", reach: "" });
       setOpenId(id || null);
       setWriting(true);
+    }
+  }
+
+  async function saveContact(id: string) {
+    setBusy("contact");
+    setErr(null);
+    setNote(null);
+    try {
+      const r = await runnerFetch<{ reach: string[]; warning?: string }>(settings, `/team/members/${encodeURIComponent(id)}/contact`, {
+        method: "POST",
+        body: JSON.stringify({ root: cwd, ...(contact.telegram.trim() ? { telegram: contact.telegram } : {}), ...(contact.discord.trim() ? { discord: contact.discord } : {}) }),
+      });
+      setContact({ telegram: "", discord: "" });
+      setNote(r.warning ?? "저장했습니다. 이 PC에만 남습니다.");
+      load();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function clearContact(id: string) {
+    if (await post("contact", `/team/members/${encodeURIComponent(id)}/contact`, { telegram: "", discord: "" })) setNote("연락처를 지웠습니다.");
+  }
+
+  async function sendNow(id: string) {
+    setNote(null);
+    if (await post("send", `/team/members/${encodeURIComponent(id)}/send`, {})) setNote("본인에게 보냈습니다.");
+  }
+
+  async function previewMorning(id: string) {
+    setErr(null);
+    try {
+      const r = await runnerFetch<{ text: string | null }>(settings, `/team/members/${encodeURIComponent(id)}/briefing?cwd=${encodeURIComponent(cwd)}`);
+      setMorning(r.text ?? "오늘은 이 사람에게 보낼 것이 없습니다. 아무것도 없으면 보내지 않습니다.");
+    } catch (e) {
+      setErr((e as Error).message);
     }
   }
 
@@ -159,14 +206,15 @@ export function TeamView({ runner }: { runner: RunnerApi }) {
           {field("aliases", "git 이름·별명 (쉼표)", "git user.name이 다르면")}
           {field("hours", "주당 시간", "예) 20")}
           {field("buddy", "버디 (비우면 AI가 고름)", members.map((m) => m.name).slice(0, 3).join(", ") || "팀원 이름")}
-          {field("focus", "맡을 일", "예) 결제 화면 다듬기, 모바일 레이아웃", "sm:col-span-3")}
+          {field("focus", "맡을 일", "예) 결제 화면 다듬기, 모바일 레이아웃", "sm:col-span-2")}
+          {field("reach", "본인 연락처 (선택)", "텔레그램 채팅 번호 또는 디스코드 웹훅")}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button className="btn btn-primary min-h-10" disabled={!!busy || !form.name.trim() || !cwd} onClick={() => void add()}>
             {busy === "add" ? "추가하는 중…" : "팀원 추가하고 합류 안내 만들기"}
           </button>
           <span className="text-[11px] leading-5 text-muted">
-            명단은 저장소의 .devhub/team.json에 남아 팀이 함께 봅니다. 추가하면 관제 AI가 안내를 써서 .devhub/onboarding/에 저장하고 팀에 알립니다.
+            명단은 저장소의 .devhub/team.json에 남아 팀이 함께 봅니다. 추가하면 관제 AI가 안내를 써서 .devhub/onboarding/에 저장하고 팀에 알립니다. 본인 연락처를 넣으면 안내가 그 사람에게도 갑니다(연락처는 이 PC에만).
           </span>
         </div>
         {err && <p className="text-xs text-danger">{err}</p>}
@@ -183,9 +231,14 @@ export function TeamView({ runner }: { runner: RunnerApi }) {
           <ul className="divide-y divide-border/70">
             {members.map((m) => (
               <li key={m.id}>
-                <button className={`flex w-full flex-wrap items-baseline gap-2 px-3 py-2 text-left text-[13px] hover:bg-surface-2 ${openId === m.id ? "bg-surface-2" : ""}`} onClick={() => setOpenId(openId === m.id ? null : m.id)}>
+                <button className={`flex w-full flex-wrap items-baseline gap-2 px-3 py-2 text-left text-[13px] hover:bg-surface-2 ${openId === m.id ? "bg-surface-2" : ""}`} onClick={() => {
+                    setOpenId(openId === m.id ? null : m.id);
+                    setMorning(null);
+                    setNote(null);
+                  }}>
                   <span className="font-medium">{m.name}</span>
                   <span className="text-xs text-muted">{[m.role, m.skills.slice(0, 3).join(", "), m.hoursPerWeek ? `주 ${m.hoursPerWeek}시간` : ""].filter(Boolean).join(" · ")}</span>
+                  {reach[m.id] && <span className="rounded border border-border px-1 text-[10px] text-muted">직접 연락</span>}
                   <span className="ml-auto text-[11px] text-muted">{when(m.joinedAt)} 합류</span>
                 </button>
               </li>
@@ -275,6 +328,46 @@ export function TeamView({ runner }: { runner: RunnerApi }) {
                 </ul>
               </div>
             </div>
+          </div>
+
+          <div className="space-y-2 border-t border-border px-3 py-3">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h4 className="text-xs font-medium">본인에게 보내기</h4>
+              <span className="text-[11px] text-muted">
+                {reach[pack.member.id] ? `연결됨 ${reach[pack.member.id].map((w) => (w === "telegram" ? "텔레그램" : "디스코드")).join(", ")}` : "연락처가 없으면 팀 채널에 한 줄만 갑니다"} · 연락처는 저장소가 아니라 이 PC에만 남습니다.
+              </span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-[1fr_1.6fr_auto]">
+              <label className="flex flex-col gap-1 text-xs text-muted">
+                텔레그램 채팅 번호{bot ? "" : " (봇 토큰이 있어야 보냄)"}
+                <input className="input min-h-9 text-sm text-foreground" value={contact.telegram} placeholder="봇에게 말을 건 뒤 받은 숫자" onChange={(e) => setContact((c) => ({ ...c, telegram: e.target.value }))} />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-muted">
+                디스코드 웹훅 주소
+                <input className="input min-h-9 text-sm text-foreground" value={contact.discord} placeholder="https://discord.com/api/webhooks/..." onChange={(e) => setContact((c) => ({ ...c, discord: e.target.value }))} />
+              </label>
+              <div className="flex items-end gap-2">
+                <button className="btn min-h-9 text-xs" disabled={!!busy || (!contact.telegram.trim() && !contact.discord.trim())} onClick={() => void saveContact(pack.member.id)}>
+                  {busy === "contact" ? "저장하는 중…" : "저장"}
+                </button>
+                <button className="btn btn-primary min-h-9 text-xs" disabled={!!busy || writing || !(reach[pack.member.id] ?? []).some((w) => w !== "telegram" || bot)} onClick={() => void sendNow(pack.member.id)}>
+                  {busy === "send" ? "보내는 중…" : "지금 보내기"}
+                </button>
+                {reach[pack.member.id] && (
+                  <button className="btn min-h-9 text-xs text-muted" disabled={!!busy} onClick={() => void clearContact(pack.member.id)}>
+                    지우기
+                  </button>
+                )}
+              </div>
+            </div>
+            {note && <p className="text-xs text-muted">{note}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <button className="btn min-h-8 text-xs" onClick={() => (morning ? setMorning(null) : void previewMorning(pack.member.id))}>
+                {morning ? "브리핑 닫기" : "아침 브리핑 미리 보기"}
+              </button>
+              <span className="text-[11px] text-muted">연락처가 있는 팀원은 아침 브리핑 시간(NOTIFY_BRIEFING_AT)에 이 프로젝트에서 자기 몫만 따로 받습니다.</span>
+            </div>
+            {morning && <pre className="whitespace-pre-wrap rounded border border-border bg-surface-2 px-3 py-2 font-sans text-xs leading-5 text-muted">{morning}</pre>}
           </div>
 
           <div className="border-t border-border px-3 py-3">

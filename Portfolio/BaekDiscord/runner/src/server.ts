@@ -54,7 +54,8 @@ import { Control } from "./control.js";
 import { Insight } from "./insight.js";
 import { AlertBook } from "./alerts.js";
 import { Duet } from "./duet.js";
-import { TeamDesk } from "./team.js";
+import { TeamDesk, personalNote, slugOf } from "./team.js";
+import { ContactBook, personalChannels } from "./contacts.js";
 import { readPolicy } from "./governance.js";
 import { WhereBook, commonFolder, placeBlock, placeOf } from "./where.js";
 import { WRITE_ROLES, buildRoster } from "./crew.js";
@@ -843,8 +844,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
     policy: (root) => readPolicy(root),
     running: (root) => sessions.list().filter((s) => s.status === "running" && inFolder(root, s.cwd)).map((s) => ({ name: s.name, goal: s.goal, state: s.state })),
     notify: (text) => void notifier.emit("crew", `[DevHub 팀] ${text}`),
+    tell: async (root, m, text) => (await tellMember(root, m.id, text)).filter((x) => x.ok).map((x) => x.channel),
     log: (level, text) => supervisor.log(level, null, "system", text),
   });
+  // How to reach each member directly stays on this PC (.data/contacts.json), not in the shared team list.
+  const contacts = new ContactBook(path.join(dataDir, "contacts.json"));
+  async function tellMember(root: string, id: string, text: string): Promise<SendResult[]> {
+    const ch = personalChannels(contacts.get(root, id), notifyCfg.telegramToken);
+    return ch.length ? new Notifier(ch).send(text, "team") : [];
+  }
 
 
   /** Have a different AI review a finished session, read-only. Returns the updated log entry. */
@@ -1357,10 +1365,54 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const day = new Date(now).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric", weekday: "short" });
     return `[DevHub] ${me[0] ?? "나"}님 아침 브리핑 ${day}\n${body}`;
   };
+  /** The morning part for one team member, about that project only (their sessions, reviews and handoffs). */
+  const memberPart = (root: string, id: string, projects: HandoffProject[], now = Date.now()): string | null => {
+    const m = team.members(root).find((x) => x.id === id);
+    if (!m) throw new RunnerError("not_found", "그 팀원이 없습니다");
+    const is = (who: string | null | undefined) => !!who && m.aliases.some((a) => a.toLowerCase() === who.toLowerCase());
+    const here = (dir: string) => inFolder(root, dir);
+    const body = personalBriefing(
+      {
+        me: m.aliases,
+        // Sessions with no author were started on this PC by its owner, not by this person.
+        worklog: worklog.list(300).filter((w) => here(w.worktree?.original ?? w.cwd) && is(w.author)),
+        inbox: (insight?.inbox() ?? []).filter((x) => here(x.root)),
+        waiting: [],
+        handoffs: projects.filter((p) => here(p.root) || inFolder(p.root, root)).flatMap((p) => p.entries.map((h) => ({ title: h.title, author: h.author, at: h.at, to: h.to, project: path.basename(p.root) }))),
+      },
+      now,
+    );
+    if (!body) return null;
+    const day = new Date(now).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric", weekday: "short" });
+    return `[DevHub] ${m.name}님 아침 브리핑 ${day} · ${path.basename(root)}\n${body}`;
+  };
+  /** Team members with their own contact get their own part; the PC's owner gets theirs in the shared message. */
+  const sendMemberBriefings = async (projects: HandoffProject[]): Promise<number> => {
+    const roots = new Set<string>();
+    for (const r of [...projects.map((p) => p.root), ...worklog.list(200).map((e) => e.worktree?.original ?? e.cwd)]) {
+      try {
+        roots.add(crewRoot(r));
+      } catch {
+        /* a folder outside the root */
+      }
+    }
+    let sent = 0;
+    for (const root of roots) {
+      const owner = authorOf(root);
+      for (const m of team.members(root)) {
+        if (!contacts.get(root, m.id) || m.aliases.some((a) => a.toLowerCase() === owner?.toLowerCase())) continue;
+        const text = memberPart(root, m.id, projects);
+        if (text && (await tellMember(root, m.id, text)).some((x) => x.ok)) sent++;
+      }
+    }
+    return sent;
+  };
   const sendBriefing = async (): Promise<SendResult[] | null> => {
     const projects = handoffProjects(null);
     const team = briefingText(projects);
     const text = [await personalPart(projects), team].filter(Boolean).join("\n\n") || null;
+    const sent = await sendMemberBriefings(projects).catch(() => 0);
+    if (sent) supervisor.log("action", null, "system", `팀원 ${sent}명에게 각자의 아침 브리핑을 보냄`);
     return text ? notifier.send(text, "briefing") : null;
   };
   let briefingTimer: NodeJS.Timeout | null = null;
@@ -1745,12 +1797,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }
       if (route === "/team" && req.method === "GET") {
         const root = crewRoot(url.searchParams.get("cwd") ?? undefined);
-        return json(200, { root, members: team.members(root), areas: team.areas(root), summary: team.summary(root) });
+        const members = team.members(root);
+        return json(200, { root, members, areas: team.areas(root), summary: team.summary(root), reach: contacts.reach(root, members.map((m) => m.id)), telegramBot: Boolean(notifyCfg.telegramToken) });
       }
       if (route === "/team/members" && req.method === "POST") {
-        const body = (await readJson(req, 16000)) as { root?: string; name?: string; role?: string; skills?: unknown; aliases?: unknown; focus?: string; hoursPerWeek?: number; buddy?: string };
+        const body = (await readJson(req, 16000)) as { root?: string; name?: string; role?: string; skills?: unknown; aliases?: unknown; focus?: string; hoursPerWeek?: number; buddy?: string; telegram?: string; discord?: string };
         if (viaMcp) return fail("bad_request", "팀원은 사람만 추가합니다");
         const root = crewRoot(body.root);
+        // The person's own contact goes in first, so the guide reaches them as soon as it is written.
+        if ((body.telegram || body.discord) && String(body.name ?? "").trim()) contacts.set(root, slugOf(String(body.name).trim().slice(0, 60)), { telegram: body.telegram, discord: body.discord });
         const member = team.add(root, { name: String(body.name ?? ""), role: body.role, skills: body.skills, aliases: body.aliases, focus: body.focus, hoursPerWeek: body.hoursPerWeek, buddy: body.buddy }, authorOf(root));
         return json(201, { member, members: team.members(root) });
       }
@@ -1760,17 +1815,33 @@ export function createRunnerServer(cfg: RunnerConfig) {
       } catch {
         /* left as is */
       }
-      const teamRoute = route.startsWith("/team/members/") ? teamPath.match(/^\/team\/members\/([\p{L}\p{N}-]{1,40})\/(remove|step|onboarding|write)$/u) : null;
+      const teamRoute = route.startsWith("/team/members/") ? teamPath.match(/^\/team\/members\/([\p{L}\p{N}-]{1,40})\/(remove|step|onboarding|write|contact|send|briefing)$/u) : null;
       if (teamRoute) {
         const [, mid, action] = teamRoute;
-        const body = req.method === "POST" ? ((await readJson(req, 8000)) as { root?: string; step?: string; done?: boolean }) : {};
+        const body = req.method === "POST" ? ((await readJson(req, 8000)) as { root?: string; step?: string; done?: boolean; telegram?: string; discord?: string }) : {};
         const root = crewRoot(body.root ?? url.searchParams.get("cwd") ?? undefined);
+        if (action === "briefing" && req.method === "GET") return json(200, { text: memberPart(root, mid, handoffProjects(root)) });
         if (action === "onboarding" && req.method === "GET") return json(200, { pack: team.pack(root, mid, url.searchParams.get("fresh") === "1"), writing: team.writingFor(root, mid) });
         if (req.method !== "POST") return fail("bad_request", "POST");
         if (viaMcp && action !== "write") return fail("bad_request", "사람만 바꿀 수 있습니다");
         if (action === "remove") {
           team.remove(root, mid);
+          contacts.remove(root, mid);
           return json(200, { members: team.members(root) });
+        }
+        if (action === "contact") {
+          if (!team.members(root).some((m) => m.id === mid)) return fail("not_found", "그 팀원이 없습니다");
+          const c = contacts.set(root, mid, { telegram: body.telegram, discord: body.discord });
+          if (c.telegram && !notifyCfg.telegramToken) return json(200, { reach: contacts.reach(root, [mid])[mid] ?? [], warning: "텔레그램 봇 토큰(NOTIFY_TELEGRAM_TOKEN)이 없어 텔레그램으로는 못 보냅니다" });
+          return json(200, { reach: contacts.reach(root, [mid])[mid] ?? [] });
+        }
+        if (action === "send") {
+          if (!aiLimiter.allow(client)) return fail("rate_limited", "team rate limit");
+          const results = await tellMember(root, mid, personalNote(team.pack(root, mid)));
+          if (!results.length) return fail("bad_request", "이 사람에게 보낼 연락처가 없습니다");
+          const bad = results.filter((x) => !x.ok);
+          if (bad.length === results.length) return fail("internal", `보내기 실패: ${bad.map((x) => `${x.channel} ${x.error ?? ""}`).join(", ")}`);
+          return json(200, { results });
         }
         if (action === "step") return json(200, { pack: team.step(root, mid, String(body.step ?? ""), body.done !== false) });
         if (!aiLimiter.allow(client)) return fail("rate_limited", "team rate limit");

@@ -6,6 +6,7 @@ import path from "node:path";
 import { createRunnerServer } from "../src/server.js";
 import type { RunnerConfig } from "../src/config.js";
 import type { OnboardingPack, TeamMember } from "../src/protocol.js";
+import { writeHandoff } from "../src/handoff.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-team-srv-"));
 const proj = path.join(scratch, "shop");
@@ -77,5 +78,80 @@ describe("team routes", () => {
   it("an AI over MCP cannot add people", async () => {
     const r = await fetch(`${base}/team/members`, { method: "POST", headers: { ...auth, "x-devhub-via": "mcp" }, body: JSON.stringify({ root: proj, name: "누군가" }) });
     expect(r.status).toBe(400);
+  });
+
+  it("keeps a member's own webhook on this PC, sends them the guide, and never shows the address", async () => {
+    expect((await post("/team/members", { root: proj, name: "지은", role: "프론트엔드" })).status).toBe(201);
+    const hook = "https://discord.com/api/webhooks/123456789/abcdefghijklmnopqrstuvwxyz_0123";
+    const real = globalThis.fetch;
+    const sent: string[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).startsWith("https://discord.com/")) {
+        sent.push(JSON.parse(String(init?.body)).content as string);
+        return new Response(null, { status: 204 });
+      }
+      return real(input, init);
+    });
+    try {
+      expect((await post("/team/members/%EC%A7%80%EC%9D%80/contact", { root: proj, discord: "http://evil.example/x" })).status).toBe(400);
+      expect((await post("/team/members/%EC%A7%80%EC%9D%80/send", { root: proj })).status).toBe(400);
+      const set = await post("/team/members/%EC%A7%80%EC%9D%80/contact", { root: proj, discord: hook, telegram: "123456" });
+      expect(set.status).toBe(200);
+      const setBody = (await set.json()) as { reach: string[]; warning?: string };
+      expect(setBody.reach).toEqual(["telegram", "discord"]);
+      expect(setBody.warning).toMatch(/토큰/);
+
+      const team = await get<{ reach: Record<string, string[]> }>(`/team?cwd=${encodeURIComponent(proj)}`);
+      expect(team.reach["지은"]).toEqual(["telegram", "discord"]);
+      expect(JSON.stringify(team)).not.toContain("webhooks");
+      expect(fs.readFileSync(path.join(proj, ".devhub", "team.json"), "utf8")).not.toContain("webhooks");
+
+      const r = await post("/team/members/%EC%A7%80%EC%9D%80/send", { root: proj });
+      expect(r.status).toBe(200);
+      // Telegram has no bot token here, so only Discord goes.
+      expect(((await r.json()) as { results: Array<{ channel: string; ok: boolean }> }).results).toEqual([{ channel: "discord", ok: true }]);
+      const msg = sent.at(-1)!;
+      expect(msg).toContain("지은님");
+      expect(msg).toContain(".devhub/onboarding/지은.md");
+      expect(msg.length).toBeLessThanOrEqual(1900);
+
+      await post("/team/members/%EC%A7%80%EC%9D%80/remove", { root: proj });
+      const after = await get<{ reach: Record<string, string[]> }>(`/team?cwd=${encodeURIComponent(proj)}`);
+      expect(after.reach["지은"]).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a contact given with the new member gets the guide once it is written", async () => {
+    const hook = "https://discord.com/api/webhooks/555555555/newmember_abcdefghijklmnopqrstu";
+    const real = globalThis.fetch;
+    const sent: string[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input) === hook) {
+        sent.push(JSON.parse(String(init?.body)).content as string);
+        return new Response(null, { status: 204 });
+      }
+      return real(input, init);
+    });
+    try {
+      expect((await post("/team/members", { root: proj, name: "Dana", role: "디자인", discord: hook })).status).toBe(201);
+      for (let i = 0; i < 50 && !sent.length; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(sent[0]).toContain("Dana님, shop에 오신 걸 환영합니다");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("each member's morning part is about that project and that person", async () => {
+    expect((await fetch(`${base}/team/members/nobody/briefing?cwd=${encodeURIComponent(proj)}`, { headers: auth })).status).toBe(404);
+    const quiet = await get<{ text: string | null }>(`/team/members/dana/briefing?cwd=${encodeURIComponent(proj)}`);
+    expect(quiet.text).toBeNull();
+    writeHandoff(proj, { id: "2026-12-13-pay", title: "결제 화면 마무리", author: "정모", at: Date.now(), folder: "", branch: null, agent: "claude", source: "agent", to: ["Dana"], files: [], done: [], decisions: [], failed: [], next: ["버튼 색"], cautions: [], closed: [] });
+    const r = await get<{ text: string | null }>(`/team/members/dana/briefing?cwd=${encodeURIComponent(proj)}`);
+    expect(r.text).toMatch(/^\[DevHub\] Dana님 아침 브리핑 .* · shop\n/);
+    expect(r.text).toContain("넘겨받은 일: 결제 화면 마무리 (shop, 정모)");
+    const other = await get<{ text: string | null }>(`/team/members/%EC%A0%95%EB%AA%A8/briefing?cwd=${encodeURIComponent(proj)}`);
+    expect(other.text ?? "").not.toContain("넘겨받은 일");
   });
 });

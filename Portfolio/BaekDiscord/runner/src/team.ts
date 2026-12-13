@@ -387,6 +387,31 @@ export function joinNotice(p: Pick<OnboardingPack, "project" | "member" | "buddy
   return `${p.project}: ${p.member.name}님 합류${p.member.role ? ` (${p.member.role})` : ""}. ${where.length ? `맡을 곳 ${where.join(", ")}. ` : ""}버디 ${p.buddy ?? "미정"}.`;
 }
 
+/** Fits Discord (2000) and Telegram: whole lines only, then where the full guide is. */
+export const PERSONAL_MAX = 1850;
+
+/** The guide for the person themself: what to do first, who to ask, where the rest is. */
+export function personalNote(p: OnboardingPack, max = PERSONAL_MAX): string {
+  const tail = `전체 안내: 저장소의 .devhub/onboarding/${p.member.id}.md`;
+  const lines = [
+    `${p.member.name}님, ${p.project}에 오신 걸 환영합니다. 버디는 ${p.buddy ?? "아직 미정"}입니다.`,
+    "",
+    ...p.guide.split("\n").filter((l, i, a) => l.trim() || (i > 0 && a[i - 1].trim())),
+  ];
+  if (p.firstTasks.length) lines.push("", "## 첫 할 일", ...p.firstTasks.slice(0, 4).map((t) => `- ${t.title}`));
+  const out: string[] = [];
+  let len = tail.length + 2;
+  for (const l of lines) {
+    if (len + l.length + 1 > max) {
+      out.push("…");
+      break;
+    }
+    out.push(l);
+    len += l.length + 1;
+  }
+  return [...out, "", tail].join("\n");
+}
+
 /* ---------- The desk the runner keeps: members, packs, reviewers ---------- */
 
 export interface TeamDeskDeps {
@@ -403,6 +428,8 @@ export interface TeamDeskDeps {
   policy: (root: string) => GovernancePolicy;
   running: (root: string) => PackFacts["running"];
   notify: (text: string) => void;
+  /** Send to the person themself; resolves to the channels it reached (none when no contact is set). */
+  tell?: (root: string, member: TeamMember, text: string) => Promise<string[]>;
   log: (level: "info" | "action" | "warn" | "error", text: string) => void;
   now?: () => number;
 }
@@ -443,7 +470,10 @@ export class TeamDesk {
     this.packs.delete(`${root}#${m.id}`);
     this.d.log("action", `팀원 추가: ${m.name} (${path.basename(root)})`);
     void this.write(root, m.id).then(
-      (p) => this.d.notify(joinNotice(p)),
+      async (p) => {
+        const sent = await this.sendTo(root, p).catch(() => [] as string[]);
+        this.d.notify(joinNotice(p) + (sent.length ? " 안내는 본인에게도 보냈습니다." : ""));
+      },
       (e: Error) => this.d.log("warn", `합류 안내 만들기 실패: ${e.message.slice(0, 160)}`),
     );
     return m;
@@ -525,6 +555,18 @@ export class TeamDesk {
     } finally {
       this.writing.delete(key);
     }
+  }
+
+  /** Send the guide to the person (their own messenger), as it stands now. */
+  async send(root: string, id: string): Promise<string[]> {
+    return this.sendTo(root, this.pack(root, id));
+  }
+
+  private async sendTo(root: string, p: OnboardingPack): Promise<string[]> {
+    if (!this.d.tell) return [];
+    const sent = await this.d.tell(root, p.member, personalNote(p));
+    if (sent.length) this.d.log("action", `합류 안내를 ${p.member.name}님께 보냄 (${sent.join(", ")})`);
+    return sent;
   }
 
   /** Short text for the chat and the phone. */
