@@ -280,8 +280,8 @@ export class Duet {
         this.d.setAuto(e.root, false);
         const mins = Math.round((e.endedAt - e.startedAt) / 60_000);
         // Nothing is committed without a person: say what is left in the folder and where to take it.
-        const left = (this.d.dirty?.(e.root) ?? []).filter((f) => !/(^|\/)\.devhub\//.test(f.replace(/\\/g, "/")));
-        const tail = left.length ? `. 커밋하지 않은 파일 ${left.length}개: 변경 보고서를 만들어 동의받은 뒤 커밋하세요` : "";
+        const left = this.leftFiles(e.id);
+        const tail = left.length ? `. 커밋하지 않은 파일 ${left.length}개: 맡긴 일의 "변경 보고서 만들기"로 동의받은 뒤 커밋하세요` : "";
         this.raise(e, "done", `끝났습니다: 작업 ${counts.total}개, ${mins}분, $${e.spentUsd.toFixed(2)}${tail}`, [e.goal, ...left.slice(0, 20).map((f) => `- ${f}`)].join("\n"));
         dirty = true;
       }
@@ -358,6 +358,22 @@ export class Duet {
     if (e && e.state === "waiting" && !this.open().some((x) => x.errandId === e.id && x.blocks)) e.state = "running";
     this.save();
     return c;
+  }
+
+  /** Files a finished or stopped errand left in its folder, without DevHub's own records. */
+  leftFiles(id: string): string[] {
+    const e = this.errand(id);
+    return (this.d.dirty?.(e.root) ?? []).filter((f) => !/(^|\/)\.devhub\//.test(f.replace(/\\/g, "/")));
+  }
+
+  /** The change report made from the errand's result: the errand points to it, and the done checkpoint is read. */
+  setReport(id: string, reportId: string, by: string): DuetErrand {
+    const e = this.errand(id);
+    e.reportId = reportId;
+    this.note(e, `변경 보고서를 만듦 (${by})`);
+    for (const c of this.open()) if (c.errandId === e.id && c.kind === "done") this.settle(c, by, "보고서로 넘김");
+    this.save();
+    return e;
   }
 
   stop(id: string, by: string): DuetErrand {

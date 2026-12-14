@@ -315,6 +315,19 @@ export function DuetView({ runner, onOpenInbox }: { runner: RunnerApi; onOpenInb
                         멈추기
                       </button>
                     )}
+                    {(e.state === "done" || e.state === "stopped") &&
+                      (e.reportId ? (
+                        <span className="text-[11px] text-muted">보고서 만듦 · 결재함에서 동의</span>
+                      ) : (
+                        <button
+                          className="text-[11px] text-accent underline"
+                          disabled={!!busy}
+                          title="남은 변경을 총괄 AI가 저장소 전체와 대조해 보고서로 씁니다. 동의를 받아야 커밋됩니다"
+                          onClick={() => void act(`report-${e.id}`, `/duet/errands/${e.id}/report`, {})}
+                        >
+                          {busy === `report-${e.id}` ? "보고서 쓰는 중…" : "변경 보고서 만들기"}
+                        </button>
+                      ))}
                   </div>
                   {openLog === e.id && (
                     <ol className="mt-2 space-y-0.5 pl-[4.5rem] text-xs text-muted">

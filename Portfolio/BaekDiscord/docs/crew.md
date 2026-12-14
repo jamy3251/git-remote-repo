@@ -94,8 +94,8 @@ Claude Desktop·Cursor는 command `node`, args `["<repo>/runner/bin/devhub-mcp.m
 ## 한계
 
 - Codex 세션은 `~/.codex/sessions` 기록에서 토큰을 셉니다. OpenAI 단가는 넣어 두지 않아 비용은 "없음"으로 나오며, `DEVHUB_PRICES`(예: `[{"match":"gpt-6","input":1.25,"output":10}]`, 백만 토큰당 달러, 숫자는 형식 예시일 뿐 실제 값 아님)에 실제 단가를 넣으면 계산합니다.
-- 로컬 모델은 이 PC에 없어 가짜 서버로만 시험했습니다.
-- 웹 LLM의 원격 MCP 커넥터(ChatGPT 개발자 모드, claude.ai 커넥터)는 HTTPS와 인증이 필요해 아직 붙이지 않았습니다. 지금은 붙여넣기와 로컬 MCP(stdio)만.
+- 로컬 모델: 처음엔 가짜 서버로만 시험했고, 2026-12-12부터 Ollama `devhub-coder`(qwen3.5:9b)로 실제 확인했습니다. 9B급은 큰 설계에 약해 자동 배정에서는 빠지고, "이 PC 모델로만" 작업판이거나 사람이 고를 때만 맡습니다(docs/review.md "이 PC 모델로 돌리기").
+- 웹 LLM의 원격 MCP 커넥터: 러너 쪽 주소(Streamable HTTP, 커넥터용 키 주소)는 2026-11-30에 만들었고 Claude Code로 HTTP 호출까지 확인했습니다. claude.ai·ChatGPT에 실제로 등록해 보는 것은 아직입니다(터널을 켜고 사용자가 등록). 그 전까지는 붙여넣기도 됩니다.
 - 계획 모드(`--permission-mode plan`)는 `--model`을 무시하고 계획 모델로 돕니다. 그래서 싼 모델의 읽기 전용 작업은 편집 도구를 막은 `claude-read` 프리셋으로 돕니다.
 
 ## 작업반 세션 안에서 쓰는 MCP (2026-12-10)

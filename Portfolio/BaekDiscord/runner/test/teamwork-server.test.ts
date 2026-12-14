@@ -119,9 +119,16 @@ describe("queue, time limit and worktree on a running runner", () => {
     expect(entry.git?.files).toEqual(["app/a.txt"]);
     expect(fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8")).toBe("one\n");
 
+    // The project asks for reports: the work is reported once it reaches the original folder, not before.
+    fs.mkdirSync(path.join(repo, ".devhub"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".devhub", "governance.json"), JSON.stringify({ autoReport: true }));
+    const reportsDir = path.join(repo, ".devhub", "reports");
+    expect(fs.existsSync(reportsDir)).toBe(false);
     const applied = (await (await post(`/worktrees/${session.id}/apply`)).json()) as { entry: WorkLogEntry };
     expect(applied.entry.worktree?.state).toBe("applied");
     expect(fs.readFileSync(path.join(repo, "app", "a.txt"), "utf8")).toBe("from worktree\n");
+    const made = await until(async () => (fs.existsSync(reportsDir) ? fs.readdirSync(reportsDir).find((d) => d.startsWith("r-") && fs.existsSync(path.join(reportsDir, d, "report.json"))) : undefined));
+    expect(fs.readFileSync(path.join(reportsDir, made, "report.json"), "utf8")).toContain("app/a.txt");
     expect((await post(`/worktrees/${session.id}/apply`)).status).toBe(400);
     expect((await post("/worktrees/nope/discard")).status).toBe(404);
   });

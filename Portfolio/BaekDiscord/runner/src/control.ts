@@ -247,14 +247,20 @@ export class Control {
     }
   }
 
-  /** A session that changed files ended: if the project wants it, the overall AI writes the report. */
+  /**
+   * A session that changed files ended: if the project wants it, the overall AI writes the report. A session in
+   * its own worktree counts once its work is applied to the original folder (that is where the report reads).
+   */
   async sessionEnded(entry: WorkLogEntry, tags: string[]): Promise<ChangeReport | null> {
-    if (tags.includes("review") || entry.worktree || !entry.git?.files.length) return null;
-    const root = this.rootOf(entry.cwd);
+    const files = entry.git?.files ?? [];
+    if (tags.includes("review") || !files.length) return null;
+    if (entry.worktree && (entry.worktree.state !== "applied" || entry.worktree.error)) return null;
+    const cwd = entry.worktree ? entry.worktree.original : entry.cwd;
+    const root = this.rootOf(cwd);
     if (!root || !hasPolicyFile(root) || !readPolicy(root).autoReport) return null;
     const changed = new Set(changedFiles(root).map((c) => c.path));
-    const sub = path.relative(root, entry.cwd).replace(/\\/g, "/");
-    const paths = entry.git.files.map((f) => (sub && !sub.startsWith("..") && !changed.has(f) ? `${sub}/${f}` : f)).filter((f) => changed.has(f));
+    const sub = path.relative(root, cwd).replace(/\\/g, "/");
+    const paths = files.map((f) => (sub && !sub.startsWith("..") && !changed.has(f) ? `${sub}/${f}` : f)).filter((f) => changed.has(f));
     if (!paths.length) return null;
     return this.makeReport({
       cwd: root,

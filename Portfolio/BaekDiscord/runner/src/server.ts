@@ -747,6 +747,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const updated = worklog.update(entryId, { worktree: next })!;
     broadcast({ type: "worklog_entry", entry: updated });
     const verb = action === "apply" ? "적용" : action === "merge" ? "충돌 표시로 적용" : action === "branch" ? "브랜치로 남기기" : action === "pr" ? "푸시·PR" : "버리기";
+    // Applied work is now in the original folder: the report the session would have had is written there.
+    if ((action === "apply" || action === "merge") && next.state === "applied" && !next.error)
+      void control.sessionEnded(updated, []).catch((e: Error) => supervisor.log("error", entryId, "system", `변경 보고서를 만들지 못했습니다: ${e.message}`));
     supervisor.log(next.error ? "warn" : "action", entryId, "human", next.error ? `작업 공간 ${verb} 실패: ${next.error}` : `작업 공간 ${verb}: ${next.branch}${next.commit ? ` @ ${next.commit.slice(0, 7)}` : ""}${next.prUrl ? ` · ${next.prUrl}` : ""}`);
     return updated;
   }
@@ -1884,6 +1887,24 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (!r) return fail("bad_request", "action: approve|reject|answer|raise|dismiss");
         const checkpoint = duet.resolve(duetCp[1], r, "사람");
         return json(200, { checkpoint, state: duet.state() });
+      }
+      const duetReport = route.match(/^\/duet\/errands\/(du-[a-z0-9]{8})\/report$/);
+      if (duetReport && req.method === "POST") {
+        // What the errand left becomes a report the team reads before anything is committed.
+        if (viaMcp) return fail("bad_request", "보고서는 사람이 만듭니다");
+        const e = duet.state().errands.find((x) => x.id === duetReport[1]);
+        if (!e) return fail("not_found", "그 맡긴 일이 없습니다");
+        if (e.state !== "done" && e.state !== "stopped") return fail("busy", "아직 진행 중입니다. 끝나거나 멈춘 뒤 만드세요");
+        if (e.reportId) return fail("bad_request", "이미 보고서를 만들었습니다");
+        if (!duet.leftFiles(e.id).length) return fail("bad_request", "남은 변경이 없습니다");
+        const report = await control.makeReport({
+          cwd: e.root,
+          title: e.goal.replace(/\s+/g, " ").slice(0, 120),
+          note: `맡겨 두기 결과: 작업 ${e.tasks.done}/${e.tasks.total}개, ${e.spentUsd.toFixed(2)}${e.localOnly ? ", 이 PC 모델" : ""}`,
+          author: "AI · 맡겨 두기",
+          source: { kind: "ai", goal: e.goal, note: `맡긴 사람 ${e.by}` },
+        });
+        return json(201, { report: { id: report.id, title: report.title, files: report.files.length }, errand: duet.setReport(e.id, report.id, "사람"), state: duet.state() });
       }
       const duetStop = route.match(/^\/duet\/errands\/(du-[a-z0-9]{8})\/stop$/);
       if (duetStop && req.method === "POST") return json(200, { errand: duet.stop(duetStop[1], "사람"), state: duet.state() });

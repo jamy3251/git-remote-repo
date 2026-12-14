@@ -11,6 +11,7 @@ const TERMINALS = [
   "crew-server",
   "decisions",
   "demo",
+  "duet-server",
   "handoff-server",
   "hooks",
   "insight",

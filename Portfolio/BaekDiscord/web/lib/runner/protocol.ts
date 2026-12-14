@@ -1291,6 +1291,8 @@ export interface DuetErrand {
   /** Planned and run only on this PC's models: no API charges, no subscription use. */
   localOnly?: boolean;
   tasks: { total: number; done: number; running: number; failed: number };
+  /** The change report made from what the errand left, once someone asked for it. */
+  reportId?: string;
   log: Array<{ at: number; text: string }>;
   /** Task outcomes already logged (internal). */
   seen: string[];

@@ -71,6 +71,21 @@ describe("duet", () => {
     expect(done.log.at(-1)?.text).toMatch(/^끝났습니다/);
   });
 
+  it("what a finished errand left becomes a report: the errand points to it and its done note is read", async () => {
+    const h = harness(() => board([task("t1", "code")]));
+    const e = h.duet.start({ root: ROOT, goal: "버튼 색 고치기", by: "alice" });
+    await flush();
+    h.setBoard(board([task("t1", "code", "done")]));
+    h.duet.tick();
+    expect(h.duet.leftFiles(e.id)).toEqual(["math.js"]);
+    const doneNote = h.duet.state().checkpoints.find((c) => c.errandId === e.id && c.kind === "done")!;
+    expect(doneNote.resolvedAt).toBeFalsy();
+    const after = h.duet.setReport(e.id, "r-20261214-abc123", "사람");
+    expect(after.reportId).toBe("r-20261214-abc123");
+    expect(after.log.at(-1)?.text).toBe("변경 보고서를 만듦 (사람)");
+    expect(h.duet.state().checkpoints.find((c) => c.id === doneNote.id)?.resolvedAt).toBeTruthy();
+  });
+
   it("a large plan waits for a person; approving starts it, a second errand in the same folder is refused", async () => {
     const h = harness(() => board([task("a"), task("b"), task("c"), task("d", "review")]));
     const e = h.duet.start({ root: ROOT, goal: "결제 붙이기", by: "alice" });
