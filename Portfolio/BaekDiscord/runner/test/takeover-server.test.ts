@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -123,6 +124,42 @@ describe("takeover routes", () => {
     const pick = (await (await fetch(`${base}/modelpick`, { method: "POST", headers: auth, body: JSON.stringify({ prompt: "README 오타 고쳐", agent: "claude" }) })).json()) as { pick: { model: string; kind: string }; tag: string };
     expect(pick.pick).toMatchObject({ model: "haiku", kind: "small" });
     expect(pick.tag).toBe("pick:claude:light:small");
+  });
+
+  it("a web AI without a connector: the bundle goes out, the pasted answer comes back as files, a record, an ask and a report", async () => {
+    const rel = path.join(root, "relay");
+    fs.mkdirSync(rel, { recursive: true });
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: rel, encoding: "utf8" });
+    g("init", "-q");
+    g("config", "user.name", "Alice");
+    g("config", "user.email", "a@example.invalid");
+    fs.writeFileSync(path.join(rel, "calc.js"), "export const add = (a, b) => a + b;\n");
+    g("add", "-A");
+    g("commit", "-qm", "init");
+    const call = async (route: string, body: unknown, extra: Record<string, string> = {}) => {
+      const r = await fetch(`${base}${route}`, { method: "POST", headers: { ...auth, ...extra }, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    const pk = await call("/webai/packet", { cwd: rel, task: "div 넣어줘", files: ["calc.js"] });
+    expect(pk.status).toBe(200);
+    expect(pk.body.files).toEqual(["calc.js"]);
+    expect(pk.body.packet).toContain("export const add");
+    expect((await call("/webai/packet", { cwd: rel, task: "x" }, { "x-devhub-via": "mcp" })).status).toBe(400);
+    const answer = "<<<FILE calc.js\nexport const add = (a, b) => a + b;\nexport const div = (a, b) => a / b;\n>>>FILE\n[부탁] 0 나누기 정책 / 기획에 없음 / 고르기\nHANDOFF_BEGIN\n제목: div 추가\n한 일:\n- div\n결정과 이유:\n- 일단 그대로 나눔: 정책은 사람에게 물음\nHANDOFF_END";
+    const read = await call("/webai/read", { cwd: rel, text: answer });
+    expect(read.body.checks).toEqual([expect.objectContaining({ path: "calc.js", kind: "change", ok: true })]);
+    expect(fs.readFileSync(path.join(rel, "calc.js"), "utf8")).not.toContain("div");
+    const done = await call("/webai/apply", { cwd: rel, text: answer, who: "claude.ai" });
+    expect(done.status).toBe(200);
+    expect(done.body.written).toEqual(["calc.js"]);
+    expect(fs.readFileSync(path.join(rel, "calc.js"), "utf8")).toContain("div");
+    expect(done.body.handoffFile).toMatch(/handoffs/);
+    expect(done.body.asks).toHaveLength(1);
+    expect(done.body.report).toMatch(/^r-/);
+    // the connector check says what is missing before anyone registers anything
+    const chk = await call("/mcp/key/check", {});
+    expect(chk.body).toMatchObject({ ok: false });
+    expect(["key", "tunnel"]).toContain(chk.body.step);
   });
 
   it("lets an external agent in with its own key only, and answers A2A", async () => {

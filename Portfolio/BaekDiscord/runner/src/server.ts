@@ -58,6 +58,8 @@ import { listNotes, troubleRoutes } from "./trouble.js";
 import { structureRoutes } from "./structure.js";
 import { SideworkDesk, sideworkRoutes } from "./sidework.js";
 import { AskBook, askRoutes, syncNeeds } from "./asks.js";
+import { applyReply, buildPacket, checkReply, parseReply, readForPacket, repoFiles } from "./webrelay.js";
+import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
 import { checkDocs } from "./doccheck.js";
 import { shelfRoutes } from "./shelves.js";
 import { charterBlock, findCharterRoot, readCharter } from "./charter.js";
@@ -1056,7 +1058,36 @@ export function createRunnerServer(cfg: RunnerConfig) {
     gitNameCache = { at: Date.now(), name };
     return name;
   };
+  // The tunnel address a person registered as a connector: when the tunnel comes back on another address
+  // (a cloudflared quick tunnel changes every time) the connector stops working, so ask to register again.
+  const registeredFile = path.join(dataDir, "mcp-registered.json");
+  const registered = (): { base: string; at: number } | null => {
+    try {
+      return JSON.parse(fs.readFileSync(registeredFile, "utf8")) as { base: string; at: number };
+    } catch {
+      return null;
+    }
+  };
+  const checkConnector = () => {
+    const reg = registered();
+    const t = tunnel.status();
+    if (!reg || !mcpKey.get() || t.state !== "running" || !t.url) return;
+    if (t.url === reg.base) asks.resolve("need:connector", "같은 주소로 다시 열림");
+    else
+      asks.ask({
+        key: "need:connector",
+        kind: "account",
+        title: "웹 AI 커넥터 주소를 다시 등록",
+        why: `터널이 다른 주소로 열려(${t.provider ?? "터널"}) 전에 등록한 커넥터가 더 이상 닿지 않습니다`,
+        how: "더보기 → 원격 접속 → 웹 AI 연결에서 '주소 복사'를 누르고, claude.ai나 ChatGPT의 커넥터 설정에서 DevHub 커넥터의 주소를 바꾼 뒤 '등록했어요'를 누르세요. 매번 바뀌지 않게 하려면 ngrok 고정 도메인(RUNNER_NGROK_DOMAIN)을 쓰세요",
+        blocking: false,
+        from: "DevHub",
+        fromKind: "system",
+      });
+  };
+  tunnel.on("url", () => setTimeout(checkConnector, 0));
   const checkNeeds = () => {
+    checkConnector();
     const t = tunnel.status();
     syncNeeds(asks, { has: { claude: binaryAvailable("claude"), codex: binaryAvailable("codex"), git: binaryAvailable("git"), tunnel: binaryAvailable("ngrok") || binaryAvailable("cloudflared") }, gitName: globalGitName(), tunnelError: t.state === "error" ? t.error : null, guests: accounts.list().filter((a) => a.scope && !a.revokedAt).length });
   };
@@ -2194,6 +2225,54 @@ export function createRunnerServer(cfg: RunnerConfig) {
         supervisor.log("info", null, "system", "MCP 연결 주소의 키를 새로 만들었습니다 (이전 주소는 더 이상 열리지 않음)");
         return json(200, { key, path: `${API_PREFIX}/mcp/k/${key}` });
       }
+      // From outside: the connector address, called through the tunnel as claude.ai would call it.
+      if (route === "/mcp/key/check" && req.method === "POST") {
+        const t = tunnel.status();
+        const key = mcpKey.get();
+        if (!key) return json(200, { ok: false, step: "key", error: "연결 주소가 없습니다. 먼저 만드세요" });
+        if (t.state !== "running" || !t.url) return json(200, { ok: false, step: "tunnel", error: "터널이 열려 있지 않습니다" });
+        const url = `${t.url}${API_PREFIX}/mcp/k/${key}`;
+        const started = Date.now();
+        const rpc = async (id: number, method: string, params: unknown) => {
+          const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "ngrok-skip-browser-warning": "1" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal: AbortSignal.timeout(15_000) });
+          const raw = await r.text();
+          if (!r.ok) throw new Error(`응답 ${r.status}: ${raw.slice(0, 120)}`);
+          const line = raw.trim().startsWith("{") ? raw : (raw.split("\n").find((l) => l.startsWith("data:"))?.slice(5) ?? "{}");
+          return JSON.parse(line) as { result?: { tools?: unknown[]; serverInfo?: { name?: string } } };
+        };
+        // A tunnel address that was just made is not reachable for a few seconds: try again before saying no.
+        let last: Error | null = null;
+        for (let i = 0; i < 8 && Date.now() - started < 25_000; i++) {
+          try {
+            await rpc(0, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "devhub-check", version: "1" } });
+            last = null;
+            break;
+          } catch (e) {
+            last = e as Error;
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+        }
+        if (last) return json(200, { ok: false, step: "outside", error: `밖에서 부르지 못했습니다(25초 동안): ${last.message.slice(0, 200)}. 터널을 막 열었다면 잠시 뒤 다시 불러 보세요` });
+        try {
+          const init = await rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "devhub-check", version: "1" } });
+          const list = await rpc(2, "tools/list", {});
+          const tools = list.result?.tools?.length ?? 0;
+          return json(200, { ok: tools > 0 && init.result?.serverInfo?.name === "devhub", tools, ms: Date.now() - started, provider: t.provider, changes: t.provider === "cloudflared" || (t.provider === "ngrok" && !cfg.ngrokDomain) });
+        } catch (e) {
+          return json(200, { ok: false, step: "outside", error: `밖에서 부르지 못했습니다: ${(e as Error).message.slice(0, 200)}` });
+        }
+      }
+      if (route === "/mcp/registered" && (req.method === "POST" || req.method === "GET")) {
+        if (req.method === "POST") {
+          const t = tunnel.status();
+          if (t.state !== "running" || !t.url) return fail("bad_request", "터널이 열려 있을 때 누르세요");
+          fs.writeFileSync(registeredFile, JSON.stringify({ base: t.url, at: Date.now() }));
+          asks.resolve("need:connector", "다시 등록함");
+        }
+        const reg = registered();
+        const t = tunnel.status();
+        return json(200, { registered: reg, same: !!reg && t.url === reg.base });
+      }
       if (route === "/mcp/key/revoke" && req.method === "POST") {
         mcpKey.revoke();
         supervisor.log("info", null, "system", "MCP 연결 주소를 폐기했습니다");
@@ -2975,7 +3054,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }
       if (route === "/conversations" && req.method === "GET") {
         const cwd = url.searchParams.get("cwd");
-        const all = listConversations({ cwd: cwd ? sessions.resolveCwd(cwd) : null, limit: Math.min(Number(url.searchParams.get("limit")) || 30, 100) });
+        const all = listConversations({ cwd: cwd ? sessions.resolveCwd(cwd) : null, limit: Math.min(Number(url.searchParams.get("limit")) || 30, 100), oneOff: url.searchParams.get("oneOff") === "1" });
         // only conversations in folders this runner may open
         const allowed = all.filter((c) => {
           try {
@@ -3027,6 +3106,63 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if ("queued" in r) return json(202, { queued: r.queued, plan });
         broadcast({ type: "created", session: r.session });
         return json(201, { session: r.session, plan });
+      }
+      // 붙여 넣기 왕복 (webrelay.ts): any web AI, no connector. A person makes the bundle and applies the answer.
+      if (route.startsWith("/webai/") && req.method === "POST") {
+        if (viaMcp) return fail("bad_request", "웹 AI 왕복은 사람이 합니다");
+        const body = (await readJson(req, 600_000)) as Record<string, unknown>;
+        const cwd = sessions.resolveCwd(typeof body.cwd === "string" && body.cwd.trim() ? body.cwd : undefined);
+        const root = requireRepo(cwd);
+        const hroot = findHandoffRoot(cwd, cfg.cwdRoot) ?? root;
+        const folder = relFolder(root, cwd);
+        if (route === "/webai/packet") {
+          const task = clampString(body.task, 8000).trim();
+          if (!task) return fail("bad_request", "웹 AI에게 시킬 일을 적으세요");
+          let brief: string | null = null;
+          if ((body.agent === "claude" || body.agent === "codex") && typeof body.id === "string") {
+            const conv = findConversation(body.agent, body.id);
+            if (!conv) return fail("not_found", "그 대화를 찾지 못했습니다");
+            brief = fs.readFileSync(planTakeover(conv, "claude-print", { stopAt: cfg.cwdRoot, folder: cwd, native: false, note: null, keepDepth: false }).file, "utf8");
+          }
+          const asked = Array.isArray(body.files) ? body.files.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean) : [];
+          const changed = body.changed === false ? [] : changedFiles(root).filter((f) => f.status !== "deleted").map((f) => f.path).slice(0, 8);
+          const files = readForPacket(root, [...asked, ...changed]);
+          const handoffs = contextBlock(relevantHandoffs(resolveOpen(listHandoffs(hroot)), folder, Date.now(), undefined, authorOf(cwd)));
+          const packet = buildPacket({ task, folder, charter: charterBlock(readCharter(findCharterRoot(cwd, cfg.cwdRoot) ?? root), { mcp: false }), handoffs, brief, fileList: repoFiles(root), files, round: Number(body.round) || 1 });
+          const missing = asked.filter((p) => !files.some((f) => f.path === p.replace(/\\/g, "/")));
+          return json(200, { packet, chars: packet.length, files: files.map((f) => f.path), missing });
+        }
+        const text = clampString(body.text, 590_000);
+        if (!text.trim()) return fail("bad_request", "웹 AI의 답을 붙여 넣으세요");
+        const parsed = parseReply(text);
+        const summary = { files: parsed.files.map((f) => f.path), diffs: parsed.diffs.length, wants: parsed.wants, asks: parsed.asks, handoff: parsed.handoff };
+        if (route === "/webai/read") return json(200, { ...summary, checks: checkReply(root, parsed) });
+        if (route === "/webai/apply") {
+          const who = clampString(body.who, 40).trim() || "웹 AI";
+          const me = authorOf(cwd);
+          // What a person had changed in those files is kept first, so applying can be undone (임시 저장).
+          const targets = new Set([...parsed.files.map((f) => f.path.replace(/\\/g, "/").replace(/^\.\//, "")), ...parsed.diffs.flatMap((d) => [...d.matchAll(/^\+\+\+ (?:b\/)?(.+)$/gm)].map((m) => m[1].trim()))]);
+          const dirty = changedFiles(root).map((f) => f.path).filter((p) => targets.has(p));
+          const snapshot = dirty.length ? takeSnapshot(root, { paths: dirty, message: `${who} 답 적용 전`, author: me }) : null;
+          const { written, skipped } = applyReply(root, parsed);
+          let handoffFile: string | null = null;
+          if (parsed.handoff) {
+            const at = Date.now();
+            const h = { ...parsed.handoff, id: recordName(at, who, `web${at.toString(36)}`), author: who, at, folder, branch: null, agent: who, source: "agent" as const, files: written, closed: parsed.handoff.closed ?? [] };
+            handoffFile = relFolder(hroot, writeHandoff(hroot, h));
+          }
+          const raised = parsed.asks.map((a) => asks.ask({ root, kind: "other", title: a.title, why: a.why, how: a.how, from: who, fromKind: "ai" }).id);
+          let report: string | null = null;
+          if (written.length) {
+            try {
+              report = (await control.makeReport({ cwd: root, paths: written, title: parsed.handoff?.title || `${who}가 고친 것`, note: parsed.handoff ? [...parsed.handoff.done, ...parsed.handoff.decisions].join("\n").slice(0, 1000) : "", author: who, source: { kind: "ai", note: "붙여 넣기 왕복" } })).id;
+            } catch {
+              report = null;
+            }
+          }
+          supervisor.log("action", null, "human", `${who} 답 적용(${path.basename(root)}): 파일 ${written.length}개${skipped.length ? `, 건너뜀 ${skipped.length}` : ""}${handoffFile ? ", 인계 기록" : ""}${raised.length ? `, 부탁 ${raised.length}` : ""}`);
+          return json(200, { ...summary, written, skipped, snapshot: snapshot?.id ?? null, handoffFile, asks: raised, report });
+        }
       }
       // Which AI, model and depth for a piece of work (modelpick.ts), and what it learned here.
       if (route === "/modelpick" && req.method === "POST") {

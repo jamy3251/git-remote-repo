@@ -89,7 +89,18 @@ export class Control {
       if (r && !r.includes(`${path.sep}.devhub-worktrees${path.sep}`)) out.add(r);
       if (out.size >= 30) break;
     }
-    return [...out];
+    // One repo can come in under two spellings (a short 8.3 name and the long one): keep it once.
+    const byReal = new Map<string, string>();
+    for (const r of out) {
+      let key = r;
+      try {
+        key = fs.realpathSync.native(r);
+      } catch {
+        /* gone */
+      }
+      if (!byReal.has(key.toLowerCase())) byReal.set(key.toLowerCase(), r);
+    }
+    return [...byReal.values()];
   }
 
   private root(cwd: unknown): string {

@@ -335,6 +335,7 @@ it("morning inbox: an AI report lands in the batch lane, only a person agrees, a
     const pick = { items: [{ root: item.root, id: item.report.id }] };
     expect((await send("POST", "/inbox/approve", pick, { "x-devhub-via": "mcp" })).status).toBe(400);
     const ok = await send("POST", "/inbox/approve", pick);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(ok.body.done).toEqual([item.report.id]);
     // Already agreed: asking again is skipped, not counted twice.
     expect((await send("POST", "/inbox/approve", pick)).body.skipped[0].why).toMatch(/검토 중이 아님|이미 동의함/);

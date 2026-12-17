@@ -160,7 +160,15 @@ export class SessionManager extends EventEmitter {
 
   resolveCwd(cwd?: string): string {
     const target = path.resolve(cwd ? cwd : this.opts.cwdRoot);
-    if (!isInside(this.opts.cwdRoot, target)) {
+    // Windows: the root may be a short 8.3 name (C:\Users\RUNNER~1) and git gives the long one; compare real paths too.
+    const real = (p: string) => {
+      try {
+        return fs.realpathSync.native(p);
+      } catch {
+        return p;
+      }
+    };
+    if (!isInside(this.opts.cwdRoot, target) && !isInside(real(this.opts.cwdRoot), real(target))) {
       throw new RunnerError("cwd_outside_root", `cwd must be inside ${this.opts.cwdRoot}`);
     }
     if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {

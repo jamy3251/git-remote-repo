@@ -236,7 +236,7 @@ export const HTTP_RULES: AccessRule[] = [
   // Starting and stopping work.
   { method: "POST", route: /^\/sessions$/, min: "run", why: "세션 시작" },
   { method: "POST", route: /^\/sessions\/[A-Za-z0-9_-]+\/(kill|wrapup|workspace)$/, min: "run", why: "세션 멈춤·정리" },
-  { method: "*", route: /^\/(duet|crew|queue|worktrees|links|debates|handoffs|previews|minutes|research|story|patrol|doctor|takeover|compile|refine|templates|where|pm|knowledge|skills|reports|usage|team\/pulse|modelpick|strengths|asks)(\/|$)/, min: "run", why: "작업 실행" },
+  { method: "*", route: /^\/(duet|crew|queue|worktrees|links|debates|handoffs|previews|minutes|research|story|patrol|doctor|takeover|compile|refine|templates|where|pm|knowledge|skills|reports|usage|team\/pulse|modelpick|strengths|asks|webai)(\/|$)/, min: "run", why: "작업 실행" },
   { method: "POST", route: /^\/team\/members\/[^/]+\/(write|onboarding)$/, min: "run", why: "합류 안내 쓰기" },
 ];
 
