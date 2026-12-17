@@ -72,6 +72,8 @@ export class RateLimiter {
 
 const SECRET_PATTERNS: RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{10,}/g,
+  // DevHub account tokens (runner/src/accounts.ts).
+  /\bd[hn]_[A-Za-z0-9_-]{30,}/g,
   /\bsk-[A-Za-z0-9]{20,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,

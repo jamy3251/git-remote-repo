@@ -37,6 +37,7 @@ export const ERRORS = {
   hook_duplicate: { status: 409, retry: "no", fix: "같은 hook 호출 id는 한 번만 처리합니다. 다시 보내지 마세요." },
   preset_unknown: { status: 400, retry: "after_fix", fix: "presets 목록에 있는 id를 쓰세요." },
   cli_missing: { status: 503, retry: "after_fix", fix: "필요한 CLI(claude, codex 또는 컴파일러)를 설치하고 PATH에 넣은 뒤 러너를 다시 시작하세요." },
+  level_forbidden: { status: 403, retry: "no", fix: "이 계정의 권한 단계로는 할 수 없습니다. 러너 주인에게 단계를 올려 달라고 하세요." },
   remote_forbidden: { status: 403, retry: "no", fix: "이 동작은 PC에서만 할 수 있습니다." },
   demo_unsupported: { status: 501, retry: "no", fix: "데모(npm run demo)에서는 안 됩니다. 실제 러너(npm run dev)에서 쓰세요." },
   internal: { status: 500, retry: "after_ms", fix: "잠시 뒤 다시 시도하세요. 계속되면 이벤트 로그에서 traceId를 찾아 원인을 보세요." },

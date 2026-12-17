@@ -21,9 +21,14 @@ import { redactSecrets } from "./security.js";
  * - local: an OpenAI-compatible local server (Ollama, LM Studio), text only;
  * - web: a web chat (ChatGPT, Claude, Gemini...) posts its turn through the MCP tool `devhub_debate_post`,
  *   or a person pastes it. A round waits for it up to `webWaitMs`, then goes on without it.
+ * - person: someone on the team, answering each round under their own name (up to `personWaitMs`).
+ *   Anyone can also drop a word at any time (`say`); the next round reads it.
  */
 
-export type DebaterKind = "claude" | "codex" | "local" | "web";
+export type DebaterKind = "claude" | "codex" | "local" | "web" | "person";
+
+/** Seats DevHub cannot speak for: it waits for their answer. */
+const outside = (p: Debater) => p.kind === "web" || p.kind === "person";
 
 export interface Debater {
   id: string;
@@ -50,6 +55,8 @@ export interface Debate {
   state: "running" | "waiting-web" | "done" | "stopped" | "error";
   round: number;
   turns: DebateTurn[];
+  /** Words people dropped in between rounds. */
+  says?: Array<{ who: string; text: string; at: number; round: number }>;
   verdict: string | null;
   createdAt: number;
   updatedAt: number;
@@ -62,6 +69,7 @@ export interface DebateDeps {
   local: (prompt: string, model: string | null) => Promise<string>;
   now?: () => number;
   webWaitMs?: number;
+  personWaitMs?: number;
   onChange?: (d: Debate) => void;
 }
 
@@ -69,16 +77,18 @@ const MAX_TOPIC = 8000;
 const MAX_TURN = 12_000;
 const KEEP = 30;
 const WEB_WAIT_MS = 10 * 60_000;
+const PERSON_WAIT_MS = 60 * 60_000;
 
 const SYSTEM = `당신은 여러 AI(Claude Code, Codex, 웹 AI, 로컬 모델)가 함께하는 개발 토론의 참여자입니다. 목표는 이기는 것이 아니라 가장 좋은 답을 함께 만드는 것입니다.
 - 근거를 대고, 확인하지 못한 것은 "확인 못함"이라고 씁니다. 프로젝트 폴더를 읽을 수 있으면 코드를 직접 확인합니다. 파일은 바꾸지 않습니다.
+- 사람 참여자의 말은 실제 사정과 우선순위를 아는 사람의 의견입니다. 사실과 다르면 근거를 들어 말하되, 무엇을 원하는지는 사람의 말을 따릅니다.
 - 다른 참여자의 답이 더 낫다면 그렇다고 하고 받아들입니다. 틀린 점은 구체적으로 짚습니다.
 - 한국어로, 길어도 화면 한두 쪽 안으로 씁니다.`;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export function roundPrompt(d: Debate, me: Debater, round: number): string {
-  const head = `${SYSTEM}\n\n당신 이름: ${me.label}\n프로젝트 폴더: ${d.cwd}\n\n## 토론 주제\n${d.topic}`;
+  const head = `${SYSTEM}\n\n당신 이름: ${me.label}\n프로젝트 폴더: ${d.cwd}\n\n## 토론 주제\n${d.topic}${saysBlock(d)}`;
   if (round === 1) return `${head}\n\n## 할 일 (1라운드)\n다른 참여자의 답을 보기 전에 당신의 답을 쓰세요. 끝에 "핵심 주장" 3줄 이내.`;
   const others = d.participants
     .filter((p) => p.id !== me.id)
@@ -91,6 +101,11 @@ export function roundPrompt(d: Debate, me: Debater, round: number): string {
   return `${head}\n\n## 당신의 지난 답\n${mine ? clip(mine.text, 6000) : "(없음)"}\n\n## 다른 참여자의 지난 답\n${others}\n\n## 할 일 (${round}라운드)\n1) 다른 답에서 맞는 점·틀린 점·빠진 점을 짚고 2) 받아들일 것은 받아들여 고친 답을 쓰세요. 끝에 "바뀐 점" 한 줄.`;
 }
 
+function saysBlock(d: Debate): string {
+  const s = (d.says ?? []).slice(-12);
+  return s.length ? `\n\n## 사람이 중간에 한 말\n${s.map((x) => `- ${x.who}: ${clip(x.text, 1500)}`).join("\n")}` : "";
+}
+
 export function verdictPrompt(d: Debate): string {
   const finals = d.participants
     .map((p) => {
@@ -98,7 +113,7 @@ export function verdictPrompt(d: Debate): string {
       return `### ${p.label}\n${t ? clip(t.text, 6000) : "(답 없음)"}`;
     })
     .join("\n\n");
-  return `${SYSTEM}\n\n당신은 이 토론의 정리 담당입니다.\n\n## 주제\n${d.topic}\n\n## 마지막 라운드의 답\n${finals}\n\n## 할 일\n아래 제목으로 정리하세요.\n### 합의한 것\n### 아직 갈리는 것 (누가 어떤 근거로)\n### 결론\n### 바로 할 일 (파일·명령 단위로, 개발 AI에게 그대로 넘길 수 있게)`;
+  return `${SYSTEM}\n\n당신은 이 토론의 정리 담당입니다.\n\n## 주제\n${d.topic}${saysBlock(d)}\n\n## 마지막 라운드의 답\n${finals}\n\n## 할 일\n아래 제목으로 정리하세요.\n### 합의한 것\n### 아직 갈리는 것 (누가 어떤 근거로. 사람의 의견은 이름을 적고, 사람끼리 갈린 것은 결론 내지 말고 투표할 것으로 남기기)\n### 결론\n### 바로 할 일 (파일·명령 단위로, 개발 AI에게 그대로 넘길 수 있게)`;
 }
 
 function lastTurn(d: Debate, who: string, round: number): DebateTurn | undefined {
@@ -109,10 +124,12 @@ export function cleanParticipants(input: unknown): Debater[] {
   if (!Array.isArray(input)) return [];
   const out: Debater[] = [];
   const count: Record<string, number> = {};
-  const NAMES: Record<DebaterKind, string> = { claude: "Claude", codex: "Codex", local: "로컬 모델", web: "웹 AI" };
+  const NAMES: Record<DebaterKind, string> = { claude: "Claude", codex: "Codex", local: "로컬 모델", web: "웹 AI", person: "사람" };
   for (const raw of input.slice(0, 6)) {
     const p = raw as Partial<Debater>;
-    if (p.kind !== "claude" && p.kind !== "codex" && p.kind !== "local" && p.kind !== "web") continue;
+    if (p.kind !== "claude" && p.kind !== "codex" && p.kind !== "local" && p.kind !== "web" && p.kind !== "person") continue;
+    // A person's seat is theirs by name.
+    if (p.kind === "person" && !(typeof p.label === "string" && p.label.trim())) continue;
     count[p.kind] = (count[p.kind] ?? 0) + 1;
     const model = typeof p.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/.test(p.model) ? p.model : null;
     const label = typeof p.label === "string" && p.label.trim() ? p.label.trim().slice(0, 40) : `${NAMES[p.kind]}${count[p.kind] > 1 ? ` ${count[p.kind]}` : ""}${model ? ` (${model})` : ""}`;
@@ -173,8 +190,8 @@ export class DebateRoom {
     const participants = cleanParticipants(input.participants);
     if (participants.length < 2) throw new Error("참여자가 둘 이상 필요합니다");
     const rounds = Math.min(Math.max(Math.round(Number(input.rounds) || 2), 1), 4);
-    const moderator = participants.find((p) => p.id === input.moderator && p.kind !== "web")?.id ?? participants.find((p) => p.kind === "claude")?.id ?? participants.find((p) => p.kind !== "web")?.id;
-    if (!moderator) throw new Error("정리를 맡을 AI(웹 AI가 아닌 참여자)가 하나는 있어야 합니다");
+    const moderator = participants.find((p) => p.id === input.moderator && !outside(p))?.id ?? participants.find((p) => p.kind === "claude")?.id ?? participants.find((p) => !outside(p))?.id;
+    if (!moderator) throw new Error("정리를 맡을 AI(웹 AI나 사람이 아닌 참여자)가 하나는 있어야 합니다");
     const d: Debate = { id: randomUUID().slice(0, 8), topic, cwd: input.cwd, participants, rounds, moderator, state: "running", round: 1, turns: [], verdict: null, createdAt: this.now(), updatedAt: this.now() };
     this.debates.set(d.id, d);
     this.save(d);
@@ -197,8 +214,24 @@ export class DebateRoom {
     return d;
   }
 
-  /** A web AI's turn (MCP tool or pasted by a person), for the round now in progress. */
-  post(id: string, who: string | null, text: unknown, round: number | null = null): Debate {
+  /** A person's word at any time while it runs; every AI reads it in its next turn and in the summary. */
+  say(id: string, who: string, text: unknown): Debate {
+    const d = this.debates.get(id);
+    if (!d) throw new Error("그 토론이 없습니다");
+    if (d.state !== "running" && d.state !== "waiting-web") throw new Error("끝난 토론입니다");
+    const body = typeof text === "string" ? text.trim() : "";
+    if (!body) throw new Error("내용이 비었습니다");
+    d.says = [...(d.says ?? []), { who: who.slice(0, 80), text: redactSecrets(clip(body, 3000)), at: this.now(), round: d.round }].slice(-100);
+    this.save(d);
+    return d;
+  }
+
+  /**
+   * A turn DevHub cannot produce itself, for the round now in progress: a web AI's (MCP tool, or pasted by a
+   * person) or a person's own. `person` is the caller's name when a person sent it; an AI (null) never fills
+   * a person's seat, and a person fills only the seat with their name.
+   */
+  post(id: string, who: string | null, text: unknown, round: number | null = null, person: string | null = null): Debate {
     const d = this.debates.get(id);
     if (!d) throw new Error("그 토론이 없습니다");
     if (d.state !== "running" && d.state !== "waiting-web") throw new Error("끝난 토론입니다");
@@ -207,13 +240,16 @@ export class DebateRoom {
     if (round !== null && round !== d.round) throw new Error(`${round}라운드는 이미 지나갔습니다. 지금은 ${d.round}라운드입니다: devhub_debate_read로 새 질문을 받으세요`);
     const body = typeof text === "string" ? text.trim() : "";
     if (!body) throw new Error("내용이 비었습니다");
-    const webs = d.participants.filter((p) => p.kind === "web");
-    const me = (who ? webs.find((p) => p.id === who || p.label === who) : null) ?? webs.find((p) => !d.turns.some((t) => t.who === p.id && t.round === d.round));
-    if (!me) throw new Error("이번 라운드에 답할 웹 AI 자리가 없습니다");
+    const mine = (p: Debater) => p.kind === "person" && person !== null && p.label.trim().toLowerCase() === person.trim().toLowerCase();
+    const asked = who ? d.participants.find((p) => outside(p) && (p.id === who || p.label === who)) : undefined;
+    if (asked?.kind === "person" && !mine(asked)) throw new Error(`${asked.label}의 자리는 본인만 답합니다`);
+    const free = (p: Debater) => !d.turns.some((t) => t.who === p.id && t.round === d.round);
+    const me = asked ?? d.participants.find((p) => mine(p) && free(p)) ?? d.participants.find((p) => p.kind === "web" && free(p));
+    if (!me) throw new Error("이번 라운드에 답할 자리가 없습니다");
     if (d.turns.some((t) => t.who === me.id && t.round === d.round)) throw new Error(`${me.label}는 이번 라운드에 이미 답했습니다`);
     d.turns.push({ round: d.round, who: me.id, text: redactSecrets(clip(body, MAX_TURN)), at: this.now() });
     this.save(d);
-    if (webs.every((p) => d.turns.some((t) => t.who === p.id && t.round === d.round))) this.webWaiters.get(id)?.();
+    if (d.participants.filter(outside).every((p) => d.turns.some((t) => t.who === p.id && t.round === d.round))) this.webWaiters.get(id)?.();
     return d;
   }
 
@@ -239,11 +275,12 @@ export class DebateRoom {
       d.round = round;
       d.state = "running";
       this.save(d);
-      const machines = d.participants.filter((p) => p.kind !== "web");
-      const webs = d.participants.filter((p) => p.kind === "web");
+      const machines = d.participants.filter((p) => !outside(p));
+      const webs = d.participants.filter(outside);
+      const waitMs = Math.max(webs.some((p) => p.kind === "web") ? (this.deps.webWaitMs ?? WEB_WAIT_MS) : 0, webs.some((p) => p.kind === "person") ? (this.deps.personWaitMs ?? PERSON_WAIT_MS) : 0);
       const webDone = webs.length
         ? new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, this.deps.webWaitMs ?? WEB_WAIT_MS);
+            const timer = setTimeout(resolve, waitMs);
             this.webWaiters.set(d.id, () => {
               clearTimeout(timer);
               resolve();

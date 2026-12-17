@@ -1,3 +1,4 @@
+import { charterBlock, readCharter } from "./charter.js";
 import path from "node:path";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -61,6 +62,12 @@ export interface PmDeps {
 
 const KEEP_PROPOSALS = 20;
 const KEEP_DECISIONS = 20;
+
+/** The brief with the team's charter (charter.ts): the PM judges by what the team fixed. */
+export function withCharter(root: string): string {
+  const c = charterBlock(readCharter(root), { mcp: false });
+  return c ? `${readBrief(root)}\n\n${c}` : readBrief(root);
+}
 
 export class PmManager {
   private state = new Map<string, RootState>();
@@ -179,7 +186,7 @@ export class PmManager {
     try {
       const tasks = readPlan(root);
       const prompt = reviewPrompt({
-        brief: readBrief(root),
+        brief: withCharter(root),
         tasks,
         decisions: listDecisionLines(root),
         handoffContext: this.deps.handoffContext(root),
@@ -294,7 +301,7 @@ export class PmManager {
       d = this.newDecision(question, (input.why ?? "").trim().slice(0, 500));
       s.decisions.push(d);
     }
-    const prompt = consultPrompt(d.question, d.why, readBrief(root), readPlan(root), listDecisionLines(root));
+    const prompt = consultPrompt(d.question, d.why, withCharter(root), readPlan(root), listDecisionLines(root));
     const opinions: PmOpinion[] = [];
     for (const reviewer of ["claude", "codex"] as const) {
       const sessionId = this.deps.consult(root, reviewer, prompt, d.id);
@@ -326,7 +333,7 @@ export class PmManager {
       }
       if (this.deps.brain.kind !== "heuristic" && d.opinions.some((x) => x.status === "done")) {
         try {
-          const text = await this.think(root, SYNTH_SYSTEM, synthPrompt(d, readBrief(root)));
+          const text = await this.think(root, SYNTH_SYSTEM, synthPrompt(d, withCharter(root)));
           const r = text ? parseSynth(text) : null;
           if (r) {
             d.options = r.options;

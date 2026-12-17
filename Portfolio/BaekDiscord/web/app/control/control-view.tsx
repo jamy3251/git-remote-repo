@@ -43,6 +43,22 @@ import { InboxView } from "@/components/control/inbox-view";
 import { DuetView } from "@/components/control/duet-view";
 import { StoryView } from "@/components/control/story-view";
 import { TeamView } from "@/components/control/team-view";
+import { InviteView } from "@/components/control/invite-view";
+import { CharterView } from "@/components/control/charter-view";
+import { AgendaView } from "@/components/control/agenda-view";
+import { SyncView } from "@/components/control/sync-view";
+import { StructureView } from "@/components/control/structure-view";
+import { SideworkView } from "@/components/control/sidework-view";
+import { NodesView } from "@/components/control/nodes-view";
+import { TroubleView } from "@/components/control/trouble-view";
+import { ShelvesView } from "@/components/control/shelves-view";
+import { AccessView } from "@/components/control/access-view";
+import { ActivityView } from "@/components/control/activity-view";
+import { IdentityView } from "@/components/control/identity-view";
+import { KmapSection } from "@/components/control/kmap-section";
+import { LibraryView } from "@/components/control/library-view";
+import { GitView } from "@/components/control/git-view";
+import { NewsView } from "@/components/control/news-view";
 import { ResearchView } from "@/components/control/research-view";
 import { ProductsView, type ProductDraft } from "@/components/products/products-view";
 import { needsAttention, policyLabel, policyOptions } from "@/components/control/labels";
@@ -50,7 +66,7 @@ import { needsAttention, policyLabel, policyOptions } from "@/components/control
 type Filter = "all" | "running" | "attention";
 /** Three places, the same on a phone and a PC: talk, watch the work, everything else. */
 type Tab = "chat" | "work" | "more";
-type Section = "duet" | "inbox" | "team" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Section = "invite" | "charter" | "agenda" | "sync" | "structure" | "sidework" | "nodes" | "trouble" | "shelves" | "duet" | "inbox" | "team" | "access" | "git" | "news" | "library" | "kmap" | "activity" | "identity" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -101,10 +117,17 @@ export function ControlView() {
   };
 
   const sections: Array<{ id: Section; title: string; hint: string; body: React.ReactNode }> = [
+    { id: "invite", title: "친구 초대 · 우리 방", hint: "링크 하나로 들어와 같이 대화하고 투표, 친구의 AI도 함께", body: <InviteView runner={runner} /> },
+    { id: "charter", title: "기획 기준", hint: "대주제 · 확정 기획 · 기술 스택 공지 · 맡은 사람 · 기준에서 벗어난 작업에 답하기", body: <CharterView runner={runner} /> },
+    { id: "agenda", title: "안건과 투표", hint: "방향이 갈리면 선택지마다 장단점을 놓고 투표, 결과는 기획 기준으로", body: <AgendaView runner={runner} /> },
+    { id: "sync", title: "생각 맞추기", hint: "같은 질문에 각자 답하고 비교 · 시키는 방향 비교 · 기준에서 나온 제안", body: <SyncView runner={runner} /> },
     { id: "duet", title: "듀엣 · 맡겨 두기", hint: "크든 작든 맡기고 자리를 비우면 계속 진행, 중요한 순간에만 확인을 기다림", body: <DuetView runner={runner} onOpenInbox={() => openSection("inbox")} /> },
     { id: "inbox", title: "결재함", hint: "AI가 남긴 변경 · 한꺼번에 동의 · 확인 안 한 알림 · 성적표", body: <InboxView runner={runner} onOpenReports={() => openSection("reports")} /> },
     { id: "research", title: "목적 맞춤 조사", hint: "목적을 적으면 질문을 나눠 학술·GitHub·웹·내 프로젝트에서 근거를 모아 정리", body: <ResearchView runner={runner} /> },
     { id: "team", title: "팀과 합류 안내", hint: "사람을 추가하면 관제 AI가 지금 진행·지금까지 한 일·코드 지도·첫 할 일·버디를 정리, 결재함에 검토자 추천", body: <TeamView runner={runner} /> },
+    { id: "access", title: "계정과 공유", hint: "사람마다 단계 있는 접속 토큰 · 한 일은 그 사람 이름으로 · 만료되는 읽기 전용 링크", body: <AccessView runner={runner} /> },
+    { id: "git", title: "깃", hint: "이 줄은 왜 · 브랜치 정리 · 릴리스 노트 초안 · CI 결과", body: <GitView runner={runner} /> },
+    { id: "news", title: "오늘 볼 소식", hint: "내 프로젝트 의존성으로 고른 테크 소식 · 보안 공지 · 쓰는 라이브러리 새 판", body: <NewsView runner={runner} /> },
     { id: "story", title: "이야기와 기여 나무", hint: "분야·폴더별 내 기여, 함께한 사람과 AI, 시기별 이야기", body: <StoryView runner={runner} /> },
     {
       id: "control",
@@ -115,6 +138,15 @@ export function ControlView() {
     { id: "usage", title: "토큰·사용량", hint: "이 PC의 모든 Claude Code·Codex 사용량 · 한도 · 프로젝트 예산 · 절약 모드", body: <UsageView runner={runner} /> },
     { id: "reports", title: "변경 보고서", hint: "여러 AI가 고친 것을 팀이 읽고 동의한 뒤 커밋", body: <ReportsView runner={runner} /> },
     { id: "preview", title: "프리뷰", hint: "프로젝트를 띄워 PC·폰 화면을 찍고 보고서에 붙임", body: <PreviewView runner={runner} /> },
+    { id: "identity", title: "신원 확인", hint: "지금 접속한 사람 · 이 PC의 서명 키 · 커밋마다 누구의 PC에서 누가(사람·AI) 쓴 변경인지, 서명 뒤 바뀌지 않았는지", body: <IdentityView runner={runner} /> },
+    { id: "library", title: "자료실", hint: "hwp·pdf·docx·pptx·xlsx·자막·영상·노션을 읽어 두고 자료마다 볼 사람 정하기", body: <LibraryView runner={runner} /> },
+    { id: "shelves", title: "서가", hint: "문서·결정·회의록·자료·노트를 한 분류표로 · 낡은 글 · 겹치는 글 · 문서와 코드 대조", body: <ShelvesView runner={runner} /> },
+    { id: "trouble", title: "트러블슈팅 노트", hint: "팀이 겪은 증상 · 해 본 것 · 원인 · 해결, 사람과 AI의 댓글", body: <TroubleView runner={runner} /> },
+    { id: "structure", title: "구조 맞추기", hint: "브랜치마다 다른 폴더 구조 비교 · 옮기기 계획 · 모든 AI가 읽는 안내 파일", body: <StructureView runner={runner} /> },
+    { id: "sidework", title: "남는 토큰 보조 업무", hint: "한도가 남고 아무도 안 쓸 때 빈 곳을 찾아 읽기 전용으로 조사", body: <SideworkView runner={runner} /> },
+    { id: "nodes", title: "남는 기기", hint: "쉬는 PC와 공기계가 시험·빌드·로컬 모델 일을 가져가 돌림", body: <NodesView runner={runner} /> },
+    { id: "kmap", title: "지식 지도", hint: "문서·결정·사람·코드 폴더가 어떻게 이어지나 · 문서 없는 코드 · 낡을 수 있는 문서", body: <KmapSection runner={runner} /> },
+    { id: "activity", title: "활동 기록과 나를 배우는 에이전트", hint: "누가 언제 무엇을 했나 · 오늘 일지 · 사용 분석과 패치노트로 만든 내 작업 방식 메모", body: <ActivityView runner={runner} /> },
     { id: "knowledge", title: "프로젝트 지식", hint: "예전에 정한 것 묻기 · 안내 페이지", body: <KnowledgeView runner={runner} /> },
     { id: "minutes", title: "회의록", hint: "토론·작업반 대화·붙여 넣은 글 → 결정·할 일·남은 질문", body: <MinutesView runner={runner} /> },
     { id: "skills", title: "스킬 공유", hint: "사람과 AI가 함께 고치는 SKILL.md", body: <SkillsView runner={runner} /> },

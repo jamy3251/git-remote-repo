@@ -146,12 +146,26 @@ describe("team routes", () => {
   it("each member's morning part is about that project and that person", async () => {
     expect((await fetch(`${base}/team/members/nobody/briefing?cwd=${encodeURIComponent(proj)}`, { headers: auth })).status).toBe(404);
     const quiet = await get<{ text: string | null }>(`/team/members/dana/briefing?cwd=${encodeURIComponent(proj)}`);
-    expect(quiet.text).toBeNull();
+    // Nothing of her own yet, but she hears what the others are doing in that project.
+    expect(quiet.text).toMatch(/## 팀은 지금 \(shop\)\n- 정모: server · 최근 "feat: 주문 API"/);
+    expect(quiet.text).not.toContain("넘겨받은 일");
     writeHandoff(proj, { id: "2026-12-13-pay", title: "결제 화면 마무리", author: "정모", at: Date.now(), folder: "", branch: null, agent: "claude", source: "agent", to: ["Dana"], files: [], done: [], decisions: [], failed: [], next: ["버튼 색"], cautions: [], closed: [] });
     const r = await get<{ text: string | null }>(`/team/members/dana/briefing?cwd=${encodeURIComponent(proj)}`);
     expect(r.text).toMatch(/^\[DevHub\] Dana님 아침 브리핑 .* · shop\n/);
     expect(r.text).toContain("넘겨받은 일: 결제 화면 마무리 (shop, 정모)");
     const other = await get<{ text: string | null }>(`/team/members/%EC%A0%95%EB%AA%A8/briefing?cwd=${encodeURIComponent(proj)}`);
     expect(other.text ?? "").not.toContain("넘겨받은 일");
+  });
+
+  it("serves the team pulse, tells the control chat, and keeps the remote fetch for people", async () => {
+    const r = await get<{ pulse: { base: string | null; members: Array<{ id: string | null; name: string; commits: number; areas: string[]; handed: string[] }> } }>(`/team/pulse?cwd=${encodeURIComponent(proj)}&fresh=1`);
+    expect(r.pulse.base).toBe("main");
+    expect(r.pulse.members.find((m) => m.name === "정모")).toMatchObject({ commits: 1, areas: ["server"] });
+    expect(r.pulse.members.find((m) => m.id === "dana")?.handed).toEqual(["결제 화면 마무리 (정모)"]);
+    const mcp = await fetch(`${base}/team/pulse/fetch`, { method: "POST", headers: { ...auth, "x-devhub-via": "mcp" }, body: JSON.stringify({ root: proj }) });
+    expect(mcp.status).toBe(400);
+    // No remote here: the fetch says so instead of pretending.
+    const f = await post("/team/pulse/fetch", { root: proj });
+    expect(f.status).toBe(400);
   });
 });

@@ -184,7 +184,7 @@ export function dropSnapshot(root: string, id: string): void {
 }
 
 /** Blob id of each path in a tree-ish (missing = absent there). */
-function blobsAt(root: string, treeish: string, paths: string[]): Map<string, string> {
+export function blobsAt(root: string, treeish: string, paths: string[]): Map<string, string> {
   const out = new Map<string, string>();
   for (let i = 0; i < paths.length; i += 100) {
     const r = git(root, ["ls-tree", "-r", "-z", treeish, "--", ...paths.slice(i, i + 100)]);

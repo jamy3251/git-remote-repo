@@ -19,6 +19,13 @@ const more = [
 
 export function Nav() {
   const pathname = usePathname();
+  // An invited friend's page: the other pages are not open to them.
+  if (pathname === "/together")
+    return (
+      <header className="flex h-12 items-center border-b border-border bg-surface px-4">
+        <span className="mx-auto w-full max-w-4xl font-semibold tracking-tight">DevHub 우리 방</span>
+      </header>
+    );
   return (
     <header className="border-b border-border bg-surface">
       <div className="mx-auto flex h-12 w-full max-w-7xl items-center gap-3 px-4 sm:gap-6">

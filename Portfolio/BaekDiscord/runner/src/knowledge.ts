@@ -22,6 +22,7 @@ const MAX_FILE = 200_000;
 const MAX_CHUNK = 1600;
 const MAX_DOCS = 400;
 const WIKI_FILE = path.join(".devhub", "wiki.md");
+const TOP_FILES = ["README.md", "CLAUDE.md", "AGENTS.md", "TODOS.md", "CHANGELOG.md"];
 
 export interface KnowledgeIndex {
   root: string;
@@ -94,6 +95,37 @@ const readText = (f: string): string | null => {
     return null;
   }
 };
+/** Folders that hold generated or third-party text, never the project's own knowledge. */
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", "coverage", "target", "vendor", "venv", "__pycache__", "bin", "obj", "Library", "Temp"]);
+/** Markdown that names how to work here: read first when the cap cuts the rest. */
+const GUIDE_RE = /(^|\/)(readme|claude|agents|design|contributing|architecture|changelog|todos?)\.md$/i;
+
+/**
+ * Every other markdown file of the project (outside docs/ and .devhub/, which have their own kinds):
+ * sub-folder READMEs, web/AGENTS.md, DESIGN.md and the like. In a repository git decides (tracked plus
+ * untracked-but-not-ignored, so ignored copies stay out); elsewhere a walk that skips build folders.
+ * Guides and shallow files come first, so the cap drops deep notes, not the instructions.
+ */
+export function extraMarkdown(root: string, max = MAX_DOCS): string[] {
+  const seen = new Set<string>();
+  let rels: string[] | null = null;
+  const r = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md", "*.MD", "*.markdown"]);
+  if (r.ok) rels = r.out.split("\0").filter(Boolean).map((f) => f.replace(/\\/g, "/"));
+  else rels = listMd(root, 6).map((f) => path.relative(root, f).split(path.sep).join("/"));
+  const out: string[] = [];
+  for (const rel of rels) {
+    const parts = rel.split("/");
+    if (parts.length === 1 && TOP_FILES.includes(parts[0])) continue;
+    if (parts[0] === "docs" || parts.some((x) => x.startsWith(".") || SKIP_DIRS.has(x))) continue;
+    const key = rel.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(rel);
+  }
+  const rank = (f: string) => (GUIDE_RE.test(f) ? 0 : 1) * 100 + f.split("/").length;
+  return out.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).slice(0, max).map((f) => path.join(root, f));
+}
+
 const listMd = (dir: string, depth = 3): string[] => {
   const out: string[] = [];
   const walk = (d: string, n: number) => {
@@ -105,7 +137,7 @@ const listMd = (dir: string, depth = 3): string[] => {
     }
     for (const e of ents) {
       if (e.name.startsWith(".") && e.name !== ".devhub") continue;
-      if (e.name === "node_modules") continue;
+      if (SKIP_DIRS.has(e.name)) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory() && n < depth) walk(p, n + 1);
       else if (e.isFile() && /\.md$/i.test(e.name)) out.push(p);
@@ -128,14 +160,36 @@ export function gather(root: string, o: GatherOptions = {}): KnowledgeChunk[] {
     const t = readText(f);
     if (t) chunks.push(...chunkMarkdown(t, { kind, ref: rel(f), at: mtime(f) }));
   };
-  for (const n of ["README.md", "CLAUDE.md", "AGENTS.md", "TODOS.md", "CHANGELOG.md"]) if (fs.existsSync(path.join(root, n))) addFile(path.join(root, n), n === "README.md" ? "readme" : "doc");
+  for (const n of TOP_FILES) if (fs.existsSync(path.join(root, n))) addFile(path.join(root, n), n === "README.md" ? "readme" : "doc");
   const docs = listMd(path.join(root, "docs")).slice(0, MAX_DOCS);
   for (const f of docs) addFile(f, /decision|adr/i.test(f) ? "decision" : "doc");
+  // Markdown elsewhere in the project: sub-folder READMEs and agent guides, design notes.
+  for (const f of extraMarkdown(root)) addFile(f, /(^|[\\/])readme\.md$/i.test(f) ? "readme" : /decision|adr/i.test(f) ? "decision" : "doc");
+  // 자료실: documents the team put in for everyone (.devhub/library). Private and people-only ones stay out of this shared index.
+  for (const f of listMd(path.join(root, ".devhub", "library"), 0)) addFile(f, "doc");
   for (const f of listMd(path.join(root, ".devhub", "handoffs"), 0)) addFile(f, "handoff");
   for (const f of listMd(path.join(root, ".devhub", "minutes"), 0)) addFile(f, "minutes");
   for (const f of listMd(path.join(root, ".devhub", "research"), 0)) addFile(f, "research");
   if (fs.existsSync(path.join(root, WIKI_FILE))) addFile(path.join(root, WIKI_FILE), "wiki");
   // Team memory: only confirmed entries count as knowledge; proposals are not yet agreed.
+  // What the team fixed (기획 기준), what it voted on (안건), and problems it worked through (트러블슈팅 노트).
+  addFile(path.join(root, ".devhub", "charter.md"), "decision");
+  const under = (dir: string) => {
+    try {
+      return fs.readdirSync(path.join(root, ".devhub", dir)).slice(0, 300);
+    } catch {
+      return [];
+    }
+  };
+  for (const id of under("agenda")) {
+    try {
+      const a = JSON.parse(readText(path.join(root, ".devhub", "agenda", id, "agenda.json")) ?? "null") as { title: string; why: string; state: string; at: number; result: { text: string; why: string; at: number } | null } | null;
+      if (a?.state === "closed" && a.result) chunks.push({ id: `agenda#${id}`, kind: "decision", ref: `.devhub/agenda/${id}`, title: `투표로 정함: ${a.title}`, text: `${a.result.text}\n${a.result.why}\n${a.why}`.slice(0, MAX_CHUNK), at: a.result.at });
+    } catch {
+      /* broken agenda */
+    }
+  }
+  for (const id of under("trouble")) addFile(path.join(root, ".devhub", "trouble", id, "note.md"), "playbook");
   for (const m of readMemory(root)) {
     if (m.state !== "confirmed") continue;
     chunks.push({ id: `memory#${m.id}`, kind: m.kind === "decision" ? "decision" : "memory", ref: ".devhub/memory.md", title: m.topic || "팀 기억", text: m.text, at: m.confirmedAt ?? m.proposedAt });

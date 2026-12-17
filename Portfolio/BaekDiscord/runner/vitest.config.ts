@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config";
  * They run after the plain tests, a few at a time; the plain tests keep running in parallel.
  */
 const TERMINALS = [
+  "accounts-server", "picture-server", "room-server",
   "allowlist",
   "control-server",
   "crew-server",
@@ -29,6 +30,8 @@ const TERMINALS = [
 export default defineConfig({
   test: {
     testTimeout: 30000,
+    // News reads public feeds over the network; tests turn it on only with a fake fetch (cfg.newsFetch).
+    env: { DEVHUB_NEWS: "off" },
     projects: [
       { extends: true, test: { name: "unit", include: ["test/**/*.test.ts"], exclude: TERMINALS, maxWorkers: 8, sequence: { groupOrder: 0 } } },
       { extends: true, test: { name: "terminals", include: TERMINALS, maxWorkers: 3, sequence: { groupOrder: 1 } } },

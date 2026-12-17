@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -409,8 +410,40 @@ export function wrapPrompt(prompt: string, handoffs: Handoff[]): string {
   return [...(context ? [context, "", "[지시]"] : []), prompt, "", WRITE_INSTRUCTION].join("\n");
 }
 
-/** Who to sign a record with: the git user of the project, else the OS account. */
+/** The person a request acts for when they came in with their own account token (runner/src/accounts.ts). */
+const acting = new AsyncLocalStorage<string>();
+
+/** Runs fn with every record it signs (authorOf) signed by that person instead of this PC's git user. */
+export function runAs<T>(name: string | null, fn: () => T): T {
+  return name ? acting.run(name.slice(0, 60), fn) : fn();
+}
+
+/** Sets who the rest of this request acts for (null: the PC's owner). Always sets, so nothing leaks between requests. */
+export function enterAs(name: string | null): void {
+  acting.enterWith(name ? name.slice(0, 60) : (undefined as unknown as string));
+}
+
+/** The account a request acts for, or null for the PC's owner (runner token, local tools). */
+export function actingAs(): string | null {
+  return acting.getStore() ?? null;
+}
+
+/** Who to sign a record with: the person acting through their account, else the project's git user, else the OS account. */
 export function authorOf(cwd: string): string {
+  return acting.getStore() ?? gitAuthorOf(cwd);
+}
+
+const gitNames = new Map<string, { at: number; name: string }>();
+/** The PC owner's name in a project, whoever the request acts for. Remembered for a minute: a chat room asks often. */
+export function gitAuthorOf(cwd: string): string {
+  const hit = gitNames.get(cwd);
+  if (hit && Date.now() - hit.at < 60_000) return hit.name;
+  const name = readGitAuthor(cwd);
+  if (gitNames.size > 200) gitNames.clear();
+  gitNames.set(cwd, { at: Date.now(), name });
+  return name;
+}
+function readGitAuthor(cwd: string): string {
   try {
     const name = execFileSync("git", ["config", "user.name"], { cwd, windowsHide: true, timeout: 4000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     if (name) return name.slice(0, 60);

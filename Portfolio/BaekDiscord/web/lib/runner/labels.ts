@@ -15,6 +15,7 @@ export const ERROR_LABELS: Record<string, string> = {
   auth_invalid: "러너 토큰이 올바르지 않습니다.",
   auth_required: "러너 인증이 필요합니다.",
   auth_locked: "인증 실패가 반복되어 잠시 잠겼습니다.",
+  level_forbidden: "이 계정의 권한 단계로는 할 수 없습니다.",
   rate_limited: "요청이 너무 잦습니다. 잠시 뒤 다시 시도하세요.",
   busy: "앞의 작업이 아직 진행 중입니다.",
   session_not_found: "세션이 없습니다. 이미 정리됐을 수 있습니다.",

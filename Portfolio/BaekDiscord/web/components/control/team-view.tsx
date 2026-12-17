@@ -5,6 +5,8 @@ import type { OnboardingPack, TeamArea, TeamMember } from "@/lib/runner/protocol
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { RepoPicker, useRepos, when } from "./repo-picker";
+import { TeamNow } from "./team-now";
+import { AgentsNow } from "./agents-now";
 
 const STATUS: Record<string, string> = { todo: "할 일", running: "진행 중", paste: "붙여넣기 대기", done: "끝", failed: "실패", skipped: "건너뜀", open: "검토 중", approved: "동의됨", rejected: "반대", committed: "커밋됨" };
 const KIND: Record<OnboardingPack["firstTasks"][number]["kind"], string> = { review: "검토", task: "작업", read: "읽기" };
@@ -219,6 +221,9 @@ export function TeamView({ runner }: { runner: RunnerApi }) {
         </div>
         {err && <p className="text-xs text-danger">{err}</p>}
       </section>
+
+      <TeamNow runner={runner} cwd={cwd} />
+      {cwd && <AgentsNow runner={runner} cwd={cwd} />}
 
       {members.length > 0 && (
         <section className="card">

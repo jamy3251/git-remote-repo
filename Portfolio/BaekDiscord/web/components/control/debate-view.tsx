@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { fmtTime } from "./labels";
+import { AgendaForm, type Draft } from "./agenda-view";
 
-type Kind = "claude" | "codex" | "local" | "web";
+type Kind = "claude" | "codex" | "local" | "web" | "person";
 interface Debater {
   id: string;
   kind: Kind;
@@ -29,6 +30,7 @@ interface Debate {
   state: "running" | "waiting-web" | "done" | "stopped" | "error";
   round: number;
   turns: Turn[];
+  says?: Array<{ who: string; text: string; at: number; round: number }>;
   verdict: string | null;
   createdAt: number;
   error?: string | null;
@@ -39,10 +41,11 @@ const KINDS: Array<{ kind: Kind; label: string; hint: string }> = [
   { kind: "codex", label: "Codex", hint: "codex exec, 읽기 전용" },
   { kind: "local", label: "로컬 모델", hint: "Ollama·LM Studio" },
   { kind: "web", label: "웹 AI", hint: "ChatGPT·Claude 웹: MCP 또는 붙여넣기" },
+  { kind: "person", label: "사람", hint: "이름을 적으면 그 사람의 답을 기다림" },
 ];
 const STATE: Record<Debate["state"], { text: string; cls: string }> = {
   running: { text: "진행 중", cls: "text-accent" },
-  "waiting-web": { text: "웹 AI 답 기다림", cls: "text-warn" },
+  "waiting-web": { text: "답 기다림", cls: "text-warn" },
   done: { text: "끝", cls: "text-ok" },
   stopped: { text: "멈춤", cls: "text-muted" },
   error: { text: "오류", cls: "text-danger" },
@@ -65,6 +68,8 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
   const [rounds, setRounds] = useState(2);
   const [openId, setOpenId] = useState<string | null>(null);
   const [paste, setPaste] = useState("");
+  const [mine, setMine] = useState("");
+  const [agenda, setAgenda] = useState<{ cwd: string; draft: Draft } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -106,7 +111,7 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
   }
 
   async function start() {
-    const r = await call<{ debate: Debate }>("/debates", { topic, cwd: cwd.trim() || undefined, rounds, participants: picked.map((p) => ({ kind: p.kind, model: p.model.trim() || undefined })) });
+    const r = await call<{ debate: Debate }>("/debates", { topic, cwd: cwd.trim() || undefined, rounds, participants: picked.map((p) => (p.kind === "person" ? { kind: p.kind, label: p.model.trim() } : { kind: p.kind, model: p.model.trim() || undefined })) });
     if (r) {
       setCreating(false);
       setTopic("");
@@ -116,6 +121,8 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
 
   const shown = debates.find((d) => d.id === openId) ?? null;
   const name = (d: Debate, id: string) => d.participants.find((p) => p.id === id)?.label ?? id;
+  const live1 = shown !== null && (shown.state === "waiting-web" || shown.state === "running");
+  const seats = shown && live1 ? shown.participants.filter((p) => p.kind === "person" && !shown.turns.some((t) => t.who === p.id && t.round === shown.round)) : [];
   const webWaiting = shown && shown.state === "waiting-web" ? shown.participants.filter((p) => p.kind === "web" && !shown.turns.some((t) => t.who === p.id && t.round === shown.round)) : [];
 
   return (
@@ -147,7 +154,7 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
                   ))}
                 </select>
                 {p.kind !== "web" && (
-                  <input className="input min-h-9 w-28" placeholder={p.kind === "local" ? (local?.model ?? "모델") : "모델(선택)"} value={p.model} onChange={(e) => setPicked(picked.map((x, j) => (j === i ? { ...x, model: e.target.value } : x)))} />
+                  <input className="input min-h-9 w-28" placeholder={p.kind === "person" ? "이름" : p.kind === "local" ? (local?.model ?? "모델") : "모델(선택)"} value={p.model} onChange={(e) => setPicked(picked.map((x, j) => (j === i ? { ...x, model: e.target.value } : x)))} />
                 )}
                 <button className="btn min-h-9 text-xs" disabled={picked.length <= 2} onClick={() => setPicked(picked.filter((_, j) => j !== i))}>
                   빼기
@@ -172,7 +179,7 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
             </select>
             <span className="text-muted">1라운드는 각자 답, 다음부터 서로 반박하며 고침, 끝에 정리</span>
           </label>
-          <button className="btn btn-primary min-h-10 w-full" disabled={busy || !topic.trim()} onClick={() => void start()}>
+          <button className="btn btn-primary min-h-10 w-full" disabled={busy || !topic.trim() || picked.some((p) => p.kind === "person" && !p.model.trim())} onClick={() => void start()}>
             토론 시작
           </button>
         </div>
@@ -225,6 +232,44 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
               </button>
             </div>
           )}
+          {live1 && (
+            <div className="space-y-2 rounded border border-border p-2 text-xs">
+              {seats.length > 0 && (
+                <p>
+                  {seats.map((p) => p.label).join(", ")}의 {shown.round}라운드 답을 기다립니다. 본인 계정으로 접속해 답하면 자기 자리에 올라갑니다.
+                </p>
+              )}
+              <textarea className="input min-h-16 w-full" aria-label="내 말" placeholder="토론에 하고 싶은 말" value={mine} onChange={(e) => setMine(e.target.value)} />
+              <div className="flex flex-wrap gap-2">
+                {seats.map((p) => (
+                  <button
+                    key={p.id}
+                    className="btn btn-primary min-h-9 text-xs"
+                    disabled={busy || !mine.trim()}
+                    onClick={async () => {
+                      if (await call(`/debates/${shown.id}/post`, { text: mine, as: p.id, round: shown.round })) setMine("");
+                    }}
+                  >
+                    {p.label}의 답으로 올리기
+                  </button>
+                ))}
+                <button
+                  className="btn min-h-9 text-xs"
+                  disabled={busy || !mine.trim()}
+                  onClick={async () => {
+                    if (await call(`/debates/${shown.id}/say`, { text: mine })) setMine("");
+                  }}
+                >
+                  끼어들어 한마디
+                </button>
+              </div>
+            </div>
+          )}
+          {(shown.says ?? []).map((s, i) => (
+            <p key={i} className="whitespace-pre-wrap break-words rounded border border-border px-2 py-1 text-xs">
+              <span className="font-medium">{s.who}</span> <span className="text-muted">{s.round}라운드 중</span> {s.text}
+            </p>
+          ))}
           <p className="whitespace-pre-wrap break-words rounded bg-accent/10 px-2 py-1 text-xs">{shown.topic}</p>
           {Array.from({ length: shown.rounds }, (_, i) => i + 1).map((r) => {
             const turns = shown.turns.filter((t) => t.round === r);
@@ -256,7 +301,29 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
             <div className="space-y-2 rounded border border-ok/50 p-2">
               <div className="text-[11px] font-medium">정리 · {name(shown, shown.moderator)}</div>
               <div className="whitespace-pre-wrap break-words text-xs">{shown.verdict}</div>
+              {agenda && (
+                <AgendaForm
+                  runner={runner}
+                  cwd={agenda.cwd}
+                  people={[]}
+                  draft={agenda.draft}
+                  onDone={(ok) => {
+                    setAgenda(null);
+                    if (ok) setNote("안건을 올렸습니다. 더보기의 안건과 투표에서 투표하세요");
+                  }}
+                />
+              )}
               <div className="flex flex-wrap gap-1">
+                <button
+                  className="btn min-h-9 text-xs"
+                  disabled={busy}
+                  onClick={async () => {
+                    const r = await call<{ draft: Draft }>("/agenda/draft", { root: shown.cwd, debate: shown.id });
+                    if (r) setAgenda({ cwd: shown.cwd, draft: r.draft });
+                  }}
+                >
+                  갈린 것을 안건으로
+                </button>
                 {(
                   [
                     ["claude", "Claude Code로 적용"],

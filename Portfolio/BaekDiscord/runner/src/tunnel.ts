@@ -36,6 +36,37 @@ export function cleanDomain(v: string | null | undefined): string | null {
 
 const URL_RE = /https:\/\/[a-z0-9.-]+\.(?:ngrok(?:-free)?\.(?:app|dev)|ngrok\.io|trycloudflare\.com)\b/i;
 
+const portOf = (addr: unknown): string | null => /(?::|^)(\d{2,5})\/?$/.exec(String(addr ?? ""))?.[1] ?? null;
+
+/**
+ * The address ngrok opened for *our* port, from its JSON log. Only a "started tunnel" line counts: an error
+ * line can carry someone else's address ("endpoint https://… is already online"), and a link with the
+ * runner's token must never point there.
+ */
+export function ngrokLogUrl(log: string, port: number): string | null {
+  for (const line of log.split(/\r?\n/)) {
+    if (!line.includes("started tunnel")) continue;
+    try {
+      const j = JSON.parse(line) as { msg?: string; url?: string; addr?: string };
+      if (j.msg === "started tunnel" && j.url?.startsWith("https://") && portOf(j.addr) === String(port)) return j.url;
+    } catch {
+      /* a line cut in half */
+    }
+  }
+  return null;
+}
+/** The same from ngrok's local API, which may belong to another project's ngrok running on this PC. */
+export function ngrokApiUrl(body: unknown, port: number): string | null {
+  const list = (body as { tunnels?: Array<{ public_url?: string; config?: { addr?: string } }> })?.tunnels;
+  return (Array.isArray(list) ? list : []).find((t) => t.public_url?.startsWith("https://") && portOf(t.config?.addr) === String(port))?.public_url ?? null;
+}
+/** Why ngrok stopped, in words a person can act on. */
+export function ngrokProblem(log: string): string | null {
+  if (/ERR_NGROK_(334|108)\b|already online|simultaneous ngrok agent sessions/i.test(log)) return "이 ngrok 계정의 주소를 이미 다른 프로그램이 쓰고 있습니다(무료 계정은 한 번에 하나). 그 ngrok을 끄거나, cloudflared를 설치해 쓰세요: winget install Cloudflare.cloudflared";
+  if (/ERR_NGROK_(4018|105|107)\b|authtoken/i.test(log)) return "ngrok 로그인이 필요합니다: ngrok config add-authtoken <토큰>";
+  return null;
+}
+
 /**
  * Starts an outbound tunnel (ngrok or cloudflared) to the runner so a phone or another machine
  * can reach the dashboard. Emits "change" with the new status.
@@ -115,8 +146,9 @@ export class TunnelManager extends EventEmitter {
       buffer += d;
       if (buffer.length > 20_000) buffer = buffer.slice(-10_000);
       if (this.current.url) return;
-      const m = buffer.match(urlRe);
-      if (m) void this.announce(m[0], gen);
+      const found = chosen === "ngrok" ? ngrokLogUrl(buffer, port) : (buffer.match(urlRe)?.[0] ?? null);
+      // cloudflared prints its own API address when a request to it fails.
+      if (found && !/^https:\/\/api\./i.test(found)) void this.announce(found, gen);
     };
     proc.stdout?.setEncoding("utf8");
     proc.stderr?.setEncoding("utf8");
@@ -137,7 +169,7 @@ export class TunnelManager extends EventEmitter {
           state: code === 0 || this.current.state === "running" ? "stopped" : "error",
           url: null,
           qrSvg: null,
-          error: code === 0 ? null : `${chosen} 종료 (code ${code}) ${tail}`.slice(0, 300),
+          error: code === 0 ? null : (chosen === "ngrok" && ngrokProblem(buffer)) || `${chosen} 종료 (code ${code}) ${tail}`.slice(0, 300),
         });
       }
     });
@@ -150,8 +182,7 @@ export class TunnelManager extends EventEmitter {
           await new Promise((r) => setTimeout(r, 1500));
           try {
             const res = await fetch("http://127.0.0.1:4040/api/tunnels");
-            const j = (await res.json()) as { tunnels?: Array<{ public_url?: string }> };
-            const url = j.tunnels?.map((t) => t.public_url).find((u) => u?.startsWith("https://"));
+            const url = ngrokApiUrl(await res.json(), port);
             if (url) await this.announce(url, gen);
           } catch {
             /* not up yet */

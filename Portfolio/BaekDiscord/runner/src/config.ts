@@ -10,6 +10,8 @@ export interface RunnerConfig {
   linkQuietMs?: number;
   /** Where the runner keeps its state (work log, queue, diffs). Default: `.data` under the working directory. */
   dataDir?: string;
+  /** Fetch for the personal news digest (tests pass a fake one; DEVHUB_NEWS=off turns it off). */
+  newsFetch?: typeof fetch;
   host: string;
   port: number;
   /**

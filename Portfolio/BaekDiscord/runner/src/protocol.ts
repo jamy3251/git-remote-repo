@@ -1348,6 +1348,53 @@ export interface TeamMember {
   manual: Record<string, number | null>;
 }
 
+/** 팀 지금: one person's recent work, read from git and .devhub (runner/src/pulse.ts). */
+export interface PulseBranch {
+  name: string;
+  /** Only known as a remote-tracking branch (someone else's PC pushed it). */
+  remote: boolean;
+  /** Commits not yet in the base branch (touching this project). */
+  ahead: number;
+  lastAt: number;
+  lastSubject: string;
+  areas: string[];
+  files: number;
+}
+
+export interface PulseMember {
+  /** Team list id; null for a git author who is not on the list. */
+  id: string | null;
+  name: string;
+  commits: number;
+  lastAt: number | null;
+  lastSubject: string | null;
+  areas: string[];
+  branches: PulseBranch[];
+  /** Titles of change reports waiting for agreement. */
+  waiting: string[];
+  /** Open handoffs addressed to the person. */
+  handed: string[];
+}
+
+export interface PulseOverlap {
+  level: "file" | "folder";
+  areas: string[];
+  files: string[];
+  /** Files git could not merge by itself when the two branches were tried together; null when it could not be tried. */
+  conflicts: string[] | null;
+  who: Array<{ name: string; branch: string }>;
+}
+
+export interface TeamPulse {
+  root: string;
+  at: number;
+  base: string | null;
+  days: number;
+  fetchedAt: number | null;
+  members: PulseMember[];
+  overlaps: PulseOverlap[];
+}
+
 /** A folder of the project and who knows it best (from the commit history). */
 export interface TeamArea {
   field: string;

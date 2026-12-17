@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { TokenLedger, parseClaudeLine, tipsFor, weekStart } from "../src/tokens.js";
-import { chunkMarkdown, gather, heuristicWiki, KnowledgeStore, search, terms } from "../src/knowledge.js";
+import { chunkMarkdown, extraMarkdown, gather, heuristicWiki, KnowledgeStore, search, terms } from "../src/knowledge.js";
 import { heuristicMinutes, MinutesStore, parseMinutes, renderMinutesMd } from "../src/minutes.js";
 import { detectCommand, freePort, staticServer } from "../src/preview.js";
 import { proposeMemory, confirmMemory, readMemory } from "../src/memory.js";
@@ -114,6 +114,36 @@ describe("token ledger", () => {
     const tips = tipsFor({ ...base, week: { ...base.week, costUsd: 10, inputTokens: 100, cacheReadTokens: 10, cacheWriteTokens: 0 }, cacheRatio: 0.1 }, "claude-cli");
     expect(tips.some((t) => t.text.includes("캐시"))).toBe(true);
     expect(tips.some((t) => t.text.includes("claude -p"))).toBe(true);
+  });
+});
+
+describe("markdown outside docs", () => {
+  it("indexes sub-folder guides by git, skips ignored and generated folders, and never repeats docs", () => {
+    const root = path.join(scratch, "mono");
+    const w = (rel: string, t: string) => (fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }), fs.writeFileSync(path.join(root, rel), t));
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: root, encoding: "utf8", windowsHide: true });
+    fs.mkdirSync(root, { recursive: true });
+    g("init", "-q", "-b", "main");
+    w("README.md", "# 모노\n\n여러 앱을 담은 저장소입니다. 웹과 서버가 있습니다.\n");
+    w("docs/a.md", "# 문서\n\n이미 docs에서 읽는 문서입니다. 두 번 들어가면 안 됩니다.\n");
+    w("web/AGENTS.md", "# 웹 규칙\n\n이 폴더의 Next.js는 16판이라 예전 방식과 다릅니다. 문서를 먼저 읽습니다.\n");
+    w("server/notes/deep/x.md", "# 메모\n\n깊은 곳의 메모도 지식이 됩니다. 서버 큐는 하나만 씁니다.\n");
+    w("node_modules/pkg/README.md", "# 남의 패키지\n\n이것은 색인하면 안 되는 남의 설명서입니다.\n");
+    w("art-src/README.md", "# 무시된 폴더\n\n.gitignore로 뺀 폴더의 설명서입니다. 들어가면 안 됩니다.\n");
+    w(".gitignore", "art-src/\nnode_modules/\n");
+    const rels = extraMarkdown(root).map((f) => path.relative(root, f).split(path.sep).join("/"));
+    expect(rels).toEqual(["web/AGENTS.md", "server/notes/deep/x.md"]);
+    const chunks = gather(root);
+    expect(chunks.filter((c) => c.ref === "docs/a.md")).toHaveLength(1);
+    expect(search(chunks, "Next.js 16판", 3)[0]?.ref).toBe("web/AGENTS.md");
+    expect(chunks.some((c) => /남의|무시된/.test(c.text))).toBe(false);
+    // Outside git the walk still finds them, and still skips node_modules.
+    const plain = path.join(scratch, "plain");
+    fs.mkdirSync(path.join(plain, "app"), { recursive: true });
+    fs.mkdirSync(path.join(plain, "node_modules", "z"), { recursive: true });
+    fs.writeFileSync(path.join(plain, "app", "README.md"), "# 앱\n");
+    fs.writeFileSync(path.join(plain, "node_modules", "z", "README.md"), "# z\n");
+    expect(extraMarkdown(plain).map((f) => path.relative(plain, f).split(path.sep).join("/"))).toEqual(["app/README.md"]);
   });
 });
 

@@ -460,6 +460,8 @@ export interface CreateReportInput {
 }
 
 export class ReportStore {
+  /** Signs a commit made from a report (runner/src/identity.ts): returns the trailer line, or null. Set by the runner. */
+  stamp: ((root: string, r: ChangeReport, by: string) => string | null) | null = null;
   constructor(private ctx: ReportContext) {}
 
   dir(root: string): string {
@@ -669,6 +671,16 @@ export class ReportStore {
     return this.get(root, id);
   }
 
+  /** A commit without a stamp is still a commit; the identity check will then say "도장 없음". */
+  private stampLine(root: string, r: ChangeReport, by: string): string {
+    try {
+      const line = this.stamp?.(root, r, by);
+      return line ? `${line}\n` : "";
+    } catch {
+      return "";
+    }
+  }
+
   /** Commit the reviewed snapshot, with the report folder and the log, onto the current branch. */
   commit(root: string, id: string, by: string, message?: string | null): ChangeReport {
     const r = this.read(root, id);
@@ -677,7 +689,7 @@ export class ReportStore {
     if (blocking.length) throw new RunnerError("bad_request", `커밋을 막는 문제가 있습니다: ${blocking.map((f) => f.text).join(" / ")}`);
     const reviewers = approversOf(r);
     const body = (message ?? r.commitMessage).trim() || r.title;
-    const msg = `${body}\n\nDevHub-Report: ${REPORTS_DIR.replace(/\\/g, "/")}/${id}/index.html\n${reviewers.map((n) => `Reviewed-by: ${n}`).join("\n")}\n`;
+    const msg = `${body}\n\nDevHub-Report: ${REPORTS_DIR.replace(/\\/g, "/")}/${id}/index.html\n${reviewers.map((n) => `Reviewed-by: ${n}`).join("\n")}\n${this.stampLine(root, r, by)}`;
     const extra = [`${REPORTS_DIR.replace(/\\/g, "/")}/${id}`, `${REPORTS_DIR.replace(/\\/g, "/")}/log.jsonl`];
     this.appendLog(root, { at: Date.now(), report: id, event: "saved", by, note: "커밋 직전 기록" });
     this.save(root, r);
