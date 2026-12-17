@@ -132,6 +132,8 @@ export interface CreateSessionRequest {
   allowCommands?: string[];
   /** Claude and Codex: the model to run (`--model` / `-m`), e.g. "haiku" for cheap work. */
   model?: string;
+  /** Claude and Codex: how hard to think (`--effort` / `model_reasoning_effort`): low, medium, high, xhigh, max. */
+  effort?: string;
 }
 
 /** A session request waiting for a free slot. */

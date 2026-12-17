@@ -96,6 +96,35 @@ describe("takeover routes", () => {
     expect((await fetch(`${base}/conversations/claude/${OUT}`, { headers: auth })).status).toBeGreaterThanOrEqual(400);
   });
 
+  it("a web AI through the connector reads where another AI stood and leaves a record the next session gets", async () => {
+    const made = (await (await fetch(`${base}/mcp/key`, { method: "POST", headers: auth, body: "{}" })).json()) as { path: string };
+    const host = base.replace(/\/runner$/, "");
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = await fetch(`${host}${made.path}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      return ((await r.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text;
+    };
+    expect(await call("devhub_resume", { cwd: proj })).toContain(`claude ${IN}`);
+    const brief = await call("devhub_resume", { cwd: proj, agent: "claude", id: IN });
+    expect(brief).toContain("# 이어받기");
+    expect(brief).toContain("쿠폰 넣어줘");
+    expect(await call("devhub_handoff", { cwd: proj, title: "쿠폰 계산 절반", done: ["할인 계산"], decisions: ["정률만: 정액은 다음에"], next: ["만료 막기"] })).toContain("인계 기록을 남겼습니다");
+    const files = fs.readdirSync(path.join(proj, ".devhub", "handoffs"));
+    const text = fs.readFileSync(path.join(proj, ".devhub", "handoffs", files.find((f) => f.endsWith(".md") && !f.startsWith("README"))!), "utf8");
+    for (const s of ["쿠폰 계산 절반", "정률만: 정액은 다음에", "만료 막기", "author: MCP"]) expect(text).toContain(s);
+    // what only a person can give: the AI asks, it heads the person's to-do list, only a person answers
+    expect(await call("devhub_ask", { cwd: proj, kind: "decision", title: "정액 할인도 넣을지", why: "쿠폰 종류가 기획에 없음", how: "(1) 정률만 (2) 정액도", blocking: true })).toContain("부탁을 올렸습니다");
+    const over = (await (await fetch(`${base}/control`, { headers: auth })).json()) as { overview: { actions: Array<{ text: string; level: string; target?: string }> } };
+    expect(over.overview.actions[0]).toMatchObject({ level: "high", text: expect.stringContaining("정액 할인도 넣을지") });
+    const id = over.overview.actions[0].target!.slice(4);
+    const viaAi = await fetch(`${base}/asks/${id}/done`, { method: "POST", headers: { ...auth, "x-devhub-via": "mcp" }, body: JSON.stringify({ answer: "정액도" }) });
+    expect(viaAi.status).toBe(403);
+    expect((await fetch(`${base}/asks/${id}/done`, { method: "POST", headers: auth, body: JSON.stringify({ answer: "정률만, 정액은 다음 판에" }) })).status).toBe(200);
+    expect(await call("devhub_asks", { cwd: proj })).toContain("정률만, 정액은 다음 판에");
+    const pick = (await (await fetch(`${base}/modelpick`, { method: "POST", headers: auth, body: JSON.stringify({ prompt: "README 오타 고쳐", agent: "claude" }) })).json()) as { pick: { model: string; kind: string }; tag: string };
+    expect(pick.pick).toMatchObject({ model: "haiku", kind: "small" });
+    expect(pick.tag).toBe("pick:claude:light:small");
+  });
+
   it("lets an external agent in with its own key only, and answers A2A", async () => {
     const root = base.replace(/\/runner$/, "");
     const card = (await (await fetch(`${root}/.well-known/agent-card.json`)).json()) as { url: string; skills: unknown[] };

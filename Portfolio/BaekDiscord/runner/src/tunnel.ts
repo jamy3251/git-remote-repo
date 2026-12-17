@@ -113,6 +113,16 @@ export class TunnelManager extends EventEmitter {
 
   async start(provider?: Provider): Promise<TunnelStatus> {
     if (this.proc) return this.status();
+    // Looked up again: a tool installed after the runner started counts.
+    this.current.available = { ngrok: binaryAvailable("ngrok"), cloudflared: binaryAvailable("cloudflared") };
+    // No provider asked for: when ngrok fails (another program holds this account's address, not logged in),
+    // try cloudflared once instead of stopping at the error.
+    const fallback = (why: string) => {
+      if (provider || chosen !== "ngrok" || !this.current.available.cloudflared) return false;
+      this.emit("warn", `ngrok으로 열지 못해 cloudflared로 엽니다: ${why.slice(0, 200)}`);
+      setTimeout(() => void this.start("cloudflared"), 0);
+      return true;
+    };
     const chosen: Provider | null = provider ?? (this.current.available.ngrok ? "ngrok" : this.current.available.cloudflared ? "cloudflared" : null);
     if (!chosen) {
       this.set({ state: "error", error: "ngrok 또는 cloudflared가 설치되어 있지 않습니다. (winget install Ngrok.Ngrok / Cloudflare.cloudflared)" });
@@ -165,11 +175,15 @@ export class TunnelManager extends EventEmitter {
       this.proc = null;
       if (this.current.state !== "stopped") {
         const tail = buffer.split(/\r?\n/).filter(Boolean).slice(-3).join(" | ");
+        // Ending before an address came is a failure whatever the exit code: through cmd.exe ngrok's own code is lost.
+        const failed = this.current.state !== "running" || code !== 0;
+        const why = (chosen === "ngrok" && ngrokProblem(buffer)) || `${chosen} 종료 (code ${code}) ${tail}`.slice(0, 300);
+        if (this.current.state !== "running" && fallback(why)) return;
         this.set({
-          state: code === 0 || this.current.state === "running" ? "stopped" : "error",
+          state: failed ? "error" : "stopped",
           url: null,
           qrSvg: null,
-          error: code === 0 ? null : (chosen === "ngrok" && ngrokProblem(buffer)) || `${chosen} 종료 (code ${code}) ${tail}`.slice(0, 300),
+          error: failed ? why : null,
         });
       }
     });
@@ -189,8 +203,9 @@ export class TunnelManager extends EventEmitter {
           }
         }
         if (!this.current.url && this.proc === proc) {
-          this.set({ state: "error", error: "터널 URL을 20초 안에 받지 못했습니다. ngrok 로그인(ngrok config add-authtoken) 여부를 확인하세요." });
+          const why = ngrokProblem(buffer) || "터널 URL을 20초 안에 받지 못했습니다. ngrok 로그인(ngrok config add-authtoken) 여부를 확인하세요.";
           this.stop();
+          if (!fallback(why)) this.set({ state: "error", error: why });
         }
       };
       void poll();

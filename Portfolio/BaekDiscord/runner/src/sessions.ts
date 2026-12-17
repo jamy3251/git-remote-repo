@@ -281,6 +281,10 @@ export class SessionManager extends EventEmitter {
     const model = !preset.local && typeof req.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(req.model) ? req.model : null;
     if (model && info.agent === "claude" && !/--model\b/.test(spawnCommand)) spawnCommand = `${spawnCommand} --model ${model}`;
     else if (model && info.agent === "codex" && !/\s-m\s|--model\b/.test(spawnCommand)) spawnCommand = spawnCommand.replace(/^codex(\s+exec)?/, (m) => `${m} -m ${model}`);
+    // How hard it thinks: kept when taking over deep work, lowered for small work.
+    const effort = !preset.local && typeof req.effort === "string" && /^(low|medium|high|xhigh|max)$/.test(req.effort) ? req.effort : null;
+    if (effort && info.agent === "claude" && !/--effort\b/.test(spawnCommand)) spawnCommand = `${spawnCommand} --effort ${effort}`;
+    else if (effort && info.agent === "codex" && !/model_reasoning_effort/.test(spawnCommand)) spawnCommand = spawnCommand.replace(/^codex(\s+exec)?/, (m) => `${m} -c model_reasoning_effort=${effort === "max" ? "xhigh" : effort}`);
     // Taking over (takeover.ts): the same AI goes on with its own conversation; any AI can be handed a first message.
     if (info.interactive) {
       const resume = typeof req.resume === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(req.resume) ? req.resume : null;

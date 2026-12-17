@@ -32,6 +32,8 @@ jobs:
           cache: npm
           cache-dependency-path: Portfolio/BaekDiscord/package-lock.json
       - run: npm ci
+      # Tests make commits and tags; a fresh CI machine has no git name, a developer PC does.
+      - run: git config --global user.name "DevHub CI" && git config --global user.email "ci@devhub.invalid"
       - run: npm run typecheck -w runner
       - run: npm test -w runner
       # Aggregate + heuristic re-run on a fixed sample (model re-runs never run in CI).

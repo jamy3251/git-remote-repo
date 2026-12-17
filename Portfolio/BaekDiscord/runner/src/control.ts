@@ -33,6 +33,8 @@ export interface ControlDeps {
   /** Urgent alert that must arrive (alerts.ts); falls back to notify. */
   alert?: (key: string, level: "high" | "mid", text: string) => void;
   knowledge?: (root: string, query: string) => string;
+  /** Open asks for a person (asks.ts), shown first in the to-do list. */
+  asks?: () => Array<{ id: string; title: string; from: string; blocking: boolean; root: string | null }>;
 }
 
 type Reply = { status: number; body: unknown } | { status: number; html: string };
@@ -190,6 +192,7 @@ export class Control {
     if (waiting) actions.unshift({ level: "mid", text: `입력을 기다리는 세션 ${waiting}개` });
     if (errored) actions.unshift({ level: "high", text: `오류 상태 세션 ${errored}개` });
     if (pendingSkills) actions.push({ level: "low", text: `승인 기다리는 스킬 버전 ${pendingSkills}개` });
+    for (const a of (this.d.asks?.() ?? []).slice(0, 8).reverse()) actions.unshift({ level: a.blocking ? "high" : "mid", text: `${a.from}의 부탁${a.root ? `(${path.basename(a.root)})` : ""}: ${a.title}`, target: `ask:${a.id}` });
     const today = this.todayCost();
     if (st.dailyBudgetUsd !== null && today >= st.dailyBudgetUsd * 0.8) actions.unshift({ level: today >= st.dailyBudgetUsd ? "high" : "mid", text: `오늘 추정 비용 $${today.toFixed(2)} / 한도 $${st.dailyBudgetUsd}` });
     const rank = { high: 0, mid: 1, low: 2 } as const;

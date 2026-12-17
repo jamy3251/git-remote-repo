@@ -9,6 +9,7 @@ import { FolderPicker, rememberFolder } from "./folder-picker";
 import { HandoffLine } from "./handoff-line";
 import { TaskSources } from "./task-sources";
 import { CodePlaceHint } from "./code-place";
+import { runnerFetch } from "@/lib/runner/settings";
 
 /** Pre-fill from elsewhere (work log "이 지시로 다시"); `nonce` makes a repeat of the same draft apply again. */
 export interface TaskDraft {
@@ -28,6 +29,12 @@ interface Props {
   collapsible?: boolean;
 }
 
+
+interface AutoPick {
+  pick: { agent: "claude" | "codex"; model: string | null; effort: string; depth: string; kind: string; why: string[]; warn: string | null };
+  tag: string;
+  fixedAgent: string | null;
+}
 
 /** Claude presets whose cost the runner can cap: the CLI flag for run-once, the transcript for a conversation. */
 const BUDGET_PRESETS = new Set(["claude-print", "claude"]);
@@ -57,6 +64,9 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
 
   // Apply a draft handed over from the work log.
   const [appliedNonce, setAppliedNonce] = useState<number | null>(null);
+  const [pick, setPick] = useState<AutoPick | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
   if (draft && draft.nonce !== appliedNonce) {
     setAppliedNonce(draft.nonce);
     setCwd(draft.cwd);
@@ -93,6 +103,26 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
     setRefined(null);
   }
 
+  /** Which AI, model and depth for this work: from the work itself, the room left in the limits and what worked here. */
+  async function choose() {
+    setPicking(true);
+    setPickError(null);
+    try {
+      const fixed = preset?.id.startsWith("codex") ? "codex" : preset?.id.startsWith("claude") ? "claude" : null;
+      const r = await runnerFetch<{ pick: AutoPick["pick"]; tag: string }>(runner.settings, "/modelpick", { method: "POST", body: JSON.stringify({ prompt, agent: fixed }) });
+      setPick({ ...r, fixedAgent: fixed });
+      // Keep the way it runs (once or as a conversation); change only which AI.
+      const once = !preset || preset.id.endsWith("-print") || preset.id.endsWith("-exec");
+      const id = r.pick.agent === "codex" ? (once ? "codex-exec" : "codex") : once ? "claude-print" : "claude";
+      if (choices.some((c) => c.id === id)) setPresetId(id);
+    } catch (e) {
+      setPickError((e as Error).message);
+    } finally {
+      setPicking(false);
+    }
+  }
+  const pickOn = pick && preset && preset.id.startsWith(pick.pick.agent) ? pick : null;
+
   function start() {
     if (!preset) return;
     if (cwd.trim()) rememberFolder(cwd.trim());
@@ -104,7 +134,9 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       name: name.trim() || undefined,
       command: preset.id === "custom" ? command.trim() : undefined,
       policy,
-      tags: ["control"],
+      tags: pickOn ? ["control", pickOn.tag] : ["control"],
+      model: pickOn?.pick.model ?? undefined,
+      effort: pickOn?.pick.effort,
       crossReview: verify && canVerify ? "auto" : undefined,
       handoff: handoff ? undefined : false,
       worktree: worktree || undefined,
@@ -118,6 +150,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
     setGoal("");
     setName("");
     setRefined(null);
+    setPick(null);
     onStarted?.();
   }
 
@@ -190,11 +223,36 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
                 <span className="min-w-0 flex-1 text-xs text-muted">
                   {refining ? "프롬프트 모델이 목표·할 일·완료 기준을 정리하는 중입니다 (20초 안팎)" : "짧게 써도 됩니다. 다듬기를 누르면 에이전트용 지시서로 바꿔 줍니다."}
                 </span>
+                <button type="button" className="btn min-h-9 shrink-0 px-3 text-xs" onClick={() => void choose()} disabled={!canRefine || picking}>
+                  {picking ? "고르는 중" : "알맞은 모델 고르기"}
+                </button>
                 <button type="button" className="btn min-h-9 shrink-0 px-3 text-xs" onClick={refine} disabled={!canRefine}>
                   {refining ? "다듬는 중…" : "지시서로 다듬기"}
                 </button>
               </div>
               {refineError && <p className="mt-1 text-xs text-danger">{refineError}</p>}
+              {pickError && <p className="mt-1 text-xs text-danger">{pickError}</p>}
+              {pick && (
+                <div className="mt-2 rounded-md border border-border px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">
+                      {pick.pick.agent === "claude" ? "Claude Code" : "Codex"}
+                      {pick.pick.model ? ` · ${pick.pick.model}` : ""} · 생각 깊이 {pick.pick.effort}
+                    </span>
+                    {!pickOn && <span className="text-warn">실행 방식을 바꿔 이 선택은 빠졌습니다</span>}
+                    <button type="button" className="ml-auto text-muted underline" onClick={() => setPick(null)}>
+                      쓰지 않기
+                    </button>
+                  </div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
+                    {pick.pick.why.map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                  {pick.pick.warn && <p className="mt-1 text-warn">{pick.pick.warn}</p>}
+                  <p className="mt-1 text-muted">이렇게 시작한 작업이 끝나면 결과를 기록해 다음 선택에 씁니다.</p>
+                </div>
+              )}
             </div>
           )}
 

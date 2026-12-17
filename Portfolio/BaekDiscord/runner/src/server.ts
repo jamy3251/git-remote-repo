@@ -35,6 +35,7 @@ import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } 
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
 import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
+import { StrengthBook, autoPick, parsePickTag, pickTag } from "./modelpick.js";
 import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
 import { Doctor } from "./doctor.js";
 import { IssueWatcher } from "./issuewatch.js";
@@ -56,6 +57,7 @@ import { JobBoard, NodeBook, nodeApi, nodeRoutes } from "./nodes.js";
 import { listNotes, troubleRoutes } from "./trouble.js";
 import { structureRoutes } from "./structure.js";
 import { SideworkDesk, sideworkRoutes } from "./sidework.js";
+import { AskBook, askRoutes, syncNeeds } from "./asks.js";
 import { checkDocs } from "./doccheck.js";
 import { shelfRoutes } from "./shelves.js";
 import { charterBlock, findCharterRoot, readCharter } from "./charter.js";
@@ -570,9 +572,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
     saver: () => insight?.saver() ?? false,
     alert: (key, level, text) => void alerts.raise(key, level, text),
     knowledge: (root, q) => insight?.contextFor(root, q) ?? "",
+    asks: () => asks.open(),
   });
   // 총괄 보강 (insight.ts): usage, project knowledge, minutes, previews, patrol. Built after the debates and crew it reads.
   let insight: Insight | null = null;
+  const strengths = StrengthBook.at(dataDir);
   const pm = new PmManager({
     brain,
     file: path.join(dataDir, "pm.json"),
@@ -1038,9 +1042,39 @@ export function createRunnerServer(cfg: RunnerConfig) {
     picture.remind([...new Set([...roots, ...accounts.list().flatMap((a) => (a.scope && !a.revokedAt ? [a.scope] : []))])].slice(0, 20));
   }, 5 * 60_000);
   remindTimer.unref?.();
+  // 부탁함: what only a person can give, asked for plainly (runner/src/asks.ts).
+  const asks = new AskBook({ file: path.join(dataDir, "asks.json"), alert: (key, level, text) => void alerts.raise(key, level, text), say: (root, text) => void room.say(root, "부탁", "system", text) });
+  let gitNameCache: { at: number; name: string | null } | null = null;
+  const globalGitName = (): string | null => {
+    if (gitNameCache && Date.now() - gitNameCache.at < 10 * 60_000) return gitNameCache.name;
+    let name: string | null = null;
+    try {
+      name = execFileSync("git", ["config", "--global", "user.name"], { encoding: "utf8", timeout: 5000, windowsHide: true }).trim() || null;
+    } catch {
+      name = null;
+    }
+    gitNameCache = { at: Date.now(), name };
+    return name;
+  };
+  const checkNeeds = () => {
+    const t = tunnel.status();
+    syncNeeds(asks, { has: { claude: binaryAvailable("claude"), codex: binaryAvailable("codex"), git: binaryAvailable("git"), tunnel: binaryAvailable("ngrok") || binaryAvailable("cloudflared") }, gitName: globalGitName(), tunnelError: t.state === "error" ? t.error : null, guests: accounts.list().filter((a) => a.scope && !a.revokedAt).length });
+  };
+  if (!process.env.VITEST) {
+    setTimeout(checkNeeds, 20_000).unref?.();
+    setInterval(checkNeeds, 10 * 60_000).unref?.();
+  }
   const sidework = new SideworkDesk({
     dataDir,
-    ask: (engine, prompt, cwd) => (engine === "cloud" ? claudeOnce(prompt, cwd, null) : localOnce(() => localModel)(prompt, null)),
+    ask: (engine, prompt, cwd, model) => (engine === "cloud" ? claudeOnce(prompt, cwd, model ?? null) : localOnce(() => localModel)(prompt, null)),
+    pickModel: (text) => autoPick({ prompt: text, agent: "claude", available: { claude: true, codex: false }, usage: insight?.ledger.report() ?? null, book: strengths })?.model ?? null,
+    write: (prompt, cwd, title, model) => {
+      const r = startSession({ preset: "claude-print", cwd, name: `보조 업무 · ${title.slice(0, 40)}`, prompt, worktree: true, ...(model ? { model } : {}), tags: ["sidework"] }, "system", "보조 업무");
+      if ("overlaps" in r) throw new Error(overlapMessage(r.overlaps));
+      if ("queued" in r) return `대기열 ${r.queued.id}`;
+      broadcast({ type: "created", session: r.session });
+      return r.session.id;
+    },
     usage: () => insight?.ledger.report() ?? null,
     frozen: () => control.frozen(),
     busy: () => sessions.list().some((s) => s.status === "running"),
@@ -1281,6 +1315,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
     }
     worklog.add(entry);
     broadcast({ type: "worklog_entry", entry });
+    // An automatically chosen AI and depth: did it do the work? (read-only kinds count when they ended well)
+    const picked = parsePickTag(s.tags);
+    if (picked) {
+      const ended = s.status === "exited" && (s.exitCode === 0 || s.exitCode === null) && !entry.stopReason;
+      const changed = (entry.git?.files.length ?? 0) > 0;
+      strengths.record(picked.agent, picked.depth, picked.kind, ended && (changed || ["review", "research", "docs"].includes(picked.kind)));
+    }
     // The overall AI writes a change report of what this session changed, when the project asks for it.
     control.sessionEnded(entry, s.tags).catch((e: Error) => supervisor.log("error", id, "system", `변경 보고서를 만들지 못했습니다: ${e.message}`));
     // Does what it changed still fit the team's charter? (a difference waits for a person's answer)
@@ -2266,6 +2307,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
           );
           if (r) return json(r.status, r.body);
         }
+        if (route === "/asks" || route.startsWith("/asks/")) {
+          const r = await askRoutes(asks, req.method ?? "GET", route, url, () => readJson(req, 20_000), { by: viaMcp ? "AI" : name, ai: viaMcp }, (cwd) => charterRoot(sessions.resolveCwd(cwd)));
+          if (r) return json(r.status, r.body);
+        }
         if (route === "/sidework" || route.startsWith("/sidework/")) {
           if (viaMcp && req.method !== "GET") return fail("bad_request", "보조 업무는 사람이 켜고 시킵니다");
           const r = await sideworkRoutes({ desk: sidework, root: (cwd: string | null | undefined) => teamDeps.resolveRoot(cwd ?? "") }, req.method ?? "GET", route, url, () => readJson(req, 100_000), name);
@@ -2745,6 +2790,38 @@ export function createRunnerServer(cfg: RunnerConfig) {
         else return fail("bad_request", "unknown action");
         return json(200, { project: pm.project(root) });
       }
+      // A record written by an agent that is not a session here (a web AI, an outside agent): the next session gets it.
+      if (route === "/handoffs/write" && req.method === "POST") {
+        const body = (await readJson(req, 64_000)) as Record<string, unknown>;
+        const cwd = sessions.resolveCwd(typeof body.cwd === "string" ? body.cwd : undefined);
+        const root = findHandoffRoot(cwd, cfg.cwdRoot) ?? cwd;
+        const list = (v: unknown, n = 30) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()).slice(0, n).map((x) => redactSecrets(x.trim()).slice(0, 600)) : []);
+        const title = clampString(body.title, 120).trim();
+        if (!title) return fail("bad_request", "제목을 적으세요");
+        const writer = clampString(body.who, 60).trim() || "MCP";
+        const at = Date.now();
+        const h = {
+          id: recordName(at, writer, `mcp${at.toString(36)}`),
+          title,
+          author: writer,
+          at,
+          folder: relFolder(root, cwd),
+          branch: null,
+          agent: writer,
+          source: "agent" as const,
+          files: list(body.files, 60),
+          done: list(body.done),
+          decisions: list(body.decisions),
+          failed: list(body.failed),
+          next: list(body.next),
+          cautions: list(body.cautions),
+          closed: [],
+          ...(list(body.to, 5).length ? { to: list(body.to, 5) } : {}),
+        };
+        const file = writeHandoff(root, h);
+        supervisor.log("info", null, "system", `인계 기록 저장(${writer}): ${relFolder(root, file)}`);
+        return json(201, { file: relFolder(root, file), handoff: h });
+      }
       if (route === "/handoffs/init" && req.method === "POST") {
         const body = (await readJson(req, 4000)) as { cwd?: string };
         if (typeof body.cwd !== "string" || !body.cwd.trim()) return fail("bad_request", "cwd required");
@@ -2918,13 +2995,13 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return json(200, { conversation: conv, turns: conversationTurns(conv) });
       }
       if (route === "/takeover" && req.method === "POST") {
-        const body = (await readJson(req, 16_000)) as { agent?: string; id?: string; target?: string; folder?: string; native?: boolean; note?: string; dryRun?: boolean; worktree?: boolean };
+        const body = (await readJson(req, 16_000)) as { agent?: string; id?: string; target?: string; folder?: string; native?: boolean; note?: string; dryRun?: boolean; worktree?: boolean; keepDepth?: boolean };
         if ((body.agent !== "claude" && body.agent !== "codex") || typeof body.id !== "string") return fail("bad_request", "agent (claude|codex) and id required");
         const target = (TAKEOVER_TARGETS as readonly string[]).includes(body.target ?? "") ? (body.target as TakeoverTarget) : (body.agent as TakeoverTarget);
         const conv = findConversation(body.agent, body.id);
         if (!conv) return fail("not_found", "그 대화를 찾지 못했습니다");
         const folder = sessions.resolveCwd(typeof body.folder === "string" && body.folder.trim() ? body.folder : conv.cwd);
-        const plan = planTakeover(conv, target, { stopAt: cfg.cwdRoot, folder, native: body.native !== false, note: clampString(body.note, 400) || null });
+        const plan = planTakeover(conv, target, { stopAt: cfg.cwdRoot, folder, native: body.native !== false, note: clampString(body.note, 400) || null, keepDepth: body.keepDepth !== false });
         if (body.dryRun === true) return json(200, { plan, brief: fs.readFileSync(plan.file, "utf8") });
         const r = startSession(
           {
@@ -2935,6 +3012,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
             ...(plan.resume ? { resume: plan.resume } : {}),
             ...(plan.initialMessage ? { initialMessage: plan.initialMessage } : {}),
             ...(plan.prompt ? { prompt: plan.prompt } : {}),
+            ...(plan.model ? { model: plan.model } : {}),
+            ...(plan.effort ? { effort: plan.effort } : {}),
             tags: ["takeover", `takeover:${conv.agent}:${conv.id.slice(0, 8)}`],
             worktree: body.worktree === true,
           },
@@ -2949,6 +3028,17 @@ export function createRunnerServer(cfg: RunnerConfig) {
         broadcast({ type: "created", session: r.session });
         return json(201, { session: r.session, plan });
       }
+      // Which AI, model and depth for a piece of work (modelpick.ts), and what it learned here.
+      if (route === "/modelpick" && req.method === "POST") {
+        const body = (await readJson(req, 32_000)) as { prompt?: unknown; agent?: unknown };
+        const prompt = clampString(body.prompt, 16_000);
+        if (!prompt.trim()) return fail("bad_request", "할 일을 적으세요");
+        const agent = body.agent === "claude" || body.agent === "codex" ? body.agent : null;
+        const pick = autoPick({ prompt, agent, available: { claude: binaryAvailable("claude"), codex: binaryAvailable("codex") }, usage: insight?.ledger.report() ?? null, book: strengths });
+        if (!pick) return fail("bad_request", "Claude Code도 Codex도 이 PC에 없습니다");
+        return json(200, { pick, tag: pickTag(pick) });
+      }
+      if (route === "/strengths" && req.method === "GET") return json(200, { rows: strengths.list() });
       if (route === "/queue" && req.method === "GET") return json(200, { jobs: queue.list(), running: runningCount(), max: cfg.maxSessions });
       const queueRoute = route.match(/^\/queue\/([A-Za-z0-9_-]{1,64})\/cancel$/);
       if (queueRoute && req.method === "POST") {

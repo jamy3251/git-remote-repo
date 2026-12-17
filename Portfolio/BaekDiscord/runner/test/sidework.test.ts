@@ -112,3 +112,65 @@ describe("desk", () => {
     expect(await call("GET", "/sideworks")).toBeNull();
   });
 });
+
+describe("a person's orders for spare tokens", () => {
+  const day = 86_400_000;
+  it("uses tokens about to reset unused: twice the daily number", () => {
+    const now = Date.parse("2026-12-17T00:00:00Z");
+    const soon = { week: { percent: 20, projectedPercent: null, resetsAt: now + 10 * 3_600_000 }, window: { percent: 10 } };
+    expect(gate(on, { ...free, usage: soon, doneToday: 3, now })).toMatchObject({ ok: true, why: expect.stringContaining("두 배") });
+    expect(gate(on, { ...free, usage: soon, doneToday: 6, now }).ok).toBe(false);
+    expect(gate({ ...on, useExpiring: false }, { ...free, usage: soon, doneToday: 3, now }).ok).toBe(false);
+    expect(gate(on, { ...free, usage: { ...soon, week: { ...soon.week, resetsAt: now + 3 * day } }, doneToday: 3, now }).ok).toBe(false);
+  });
+
+  it("brings a standing order back, gives every job the direction, picks the model, and hands writing to a worktree session", async () => {
+    let t = Date.parse("2026-12-17T00:00:00Z");
+    const asked: Array<{ prompt: string; model: string | null | undefined }> = [];
+    const wrote: string[] = [];
+    const d = new SideworkDesk({
+      dataDir: path.join(scratch, "orders"),
+      ask: async (_e, prompt, _cwd, model) => (asked.push({ prompt, model }), "결론: 확인함"),
+      pickModel: (text) => (/보안/.test(text) ? "opus" : "haiku"),
+      write: (prompt) => (wrote.push(prompt), "s-77"),
+      usage: () => usage(10, 10),
+      frozen: () => false,
+      busy: () => false,
+      hasLocal: () => false,
+      roots: () => [scratch],
+      sources: () => ({}),
+      now: () => t,
+    });
+    d.setSettings({ guide: "보안 쪽 위주로, 시험 없는 곳부터" });
+    const daily = d.add(scratch, "의존성 보안 공지 확인", "정모", { repeat: "daily" });
+    expect(daily.repeat).toBe("daily");
+    d.run(daily.id);
+    await d.idle();
+    expect(asked[0].prompt).toContain("보안 쪽 위주로, 시험 없는 곳부터");
+    expect(asked[0].model).toBe("opus");
+    expect(d.get(daily.id).model).toBe("opus");
+    // the next day it is back; within the day it is not
+    t += 3_600_000;
+    await d.refresh(scratch);
+    expect(d.list(scratch).filter((j) => j.state === "queued")).toHaveLength(0);
+    t += day;
+    await d.refresh(scratch);
+    const again = d.list(scratch).filter((j) => j.state === "queued");
+    expect(again.map((j) => [j.title, j.repeat])).toEqual([["의존성 보안 공지 확인", "daily"]]);
+    // dropping it stops it for good
+    d.drop(again[0].id);
+    t += 2 * day;
+    await d.refresh(scratch);
+    expect(d.list(scratch).filter((j) => j.state === "queued")).toHaveLength(0);
+
+    const w = d.add(scratch, "README 오타 고치기", "정모", { write: true });
+    d.run(w.id);
+    await d.idle();
+    expect(d.get(w.id)).toMatchObject({ state: "done", session: "s-77", model: "haiku" });
+    expect(wrote[0]).toContain("따로 떼어 낸 작업 폴더(worktree)");
+    expect(d.note(w.id)).toContain("s-77");
+    // without a way to start sessions, writing is refused rather than done read-only
+    const plain = new SideworkDesk({ dataDir: path.join(scratch, "plain"), ask: async () => "x", usage: () => usage(10, 10), frozen: () => false, busy: () => false, hasLocal: () => false, roots: () => [], sources: () => ({}) });
+    expect(() => plain.add(scratch, "고쳐", "정모", { write: true })).toThrow(/시작할 수 없습니다/);
+  });
+});

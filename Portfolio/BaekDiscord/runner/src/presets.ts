@@ -150,14 +150,38 @@ export const PRESETS: Preset[] = [
   },
 ];
 
-const availabilityCache = new Map<string, boolean>();
+/** Found stays found; "not installed" is asked again after a minute, so a tool installed while the runner runs shows up. */
+const availabilityCache = new Map<string, { ok: boolean; at: number }>();
+const MISS_MS = 60_000;
+let pathReadAt = 0;
+
+/**
+ * Windows: an installer (winget, msi) adds its folder to the PATH in the registry, but a process that is already
+ * running keeps the PATH it started with. Read the saved PATH again and add the folders this process lacks.
+ */
+export function refreshWindowsPath(now = Date.now()): boolean {
+  if (!isWindows || now - pathReadAt < 30_000) return false;
+  pathReadAt = now;
+  const read = (key: string) => {
+    const r = spawnSync("reg", ["query", key, "/v", "Path"], { windowsHide: true, encoding: "utf8" });
+    const m = /Path\s+REG_(?:EXPAND_)?SZ\s+(.*)/i.exec(r.stdout ?? "");
+    return m ? m[1].trim().replace(/%([^%]+)%/g, (all, v: string) => process.env[v] ?? all) : "";
+  };
+  const saved = [read("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"), read("HKCU\\Environment")].join(";").split(";").map((d) => d.trim()).filter(Boolean);
+  const have = new Set((process.env.PATH ?? "").split(";").map((d) => d.trim().replace(/\\$/, "").toLowerCase()));
+  const add = saved.filter((d) => !have.has(d.replace(/\\$/, "").toLowerCase()));
+  if (!add.length) return false;
+  process.env.PATH = [process.env.PATH ?? "", ...add].filter(Boolean).join(";");
+  return true;
+}
 
 export function binaryAvailable(bin: string): boolean {
   const cached = availabilityCache.get(bin);
-  if (cached !== undefined) return cached;
-  const probe = isWindows ? spawnSync("where", [bin], { windowsHide: true }) : spawnSync("which", [bin]);
-  const ok = probe.status === 0;
-  availabilityCache.set(bin, ok);
+  if (cached && (cached.ok || Date.now() - cached.at < MISS_MS)) return cached.ok;
+  const probe = () => (isWindows ? spawnSync("where", [bin], { windowsHide: true }) : spawnSync("which", [bin])).status === 0;
+  let ok = probe();
+  if (!ok && refreshWindowsPath()) ok = probe();
+  availabilityCache.set(bin, { ok, at: Date.now() });
   return ok;
 }
 

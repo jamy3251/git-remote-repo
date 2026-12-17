@@ -21,6 +21,8 @@ interface Conv {
   lastPrompt: string;
   updatedAt: number;
   bytes: number;
+  model?: string | null;
+  effort?: string | null;
 }
 
 const TARGETS: Array<{ id: string; label: string }> = [
@@ -44,6 +46,7 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
   const [target, setTarget] = useState("claude");
   const [note, setNote] = useState("");
   const [worktree, setWorktree] = useState(false);
+  const [keepDepth, setKeepDepth] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -94,16 +97,17 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
     setError(null);
     setDone(null);
     try {
-      const r = await runnerFetch<{ session?: { id: string; name: string }; queued?: { id: string }; plan: { resume: string | null; file: string }; brief?: string }>(settings, "/takeover", {
+      const r = await runnerFetch<{ session?: { id: string; name: string }; queued?: { id: string }; plan: { resume: string | null; file: string; model?: string | null; effort?: string | null }; brief?: string }>(settings, "/takeover", {
         method: "POST",
-        body: JSON.stringify({ agent: picked.agent, id: picked.id, target, note: note.trim() || undefined, dryRun, worktree }),
+        body: JSON.stringify({ agent: picked.agent, id: picked.id, target, note: note.trim() || undefined, dryRun, worktree, keepDepth }),
       });
+      const depth = r.plan.effort ? ` · ${r.plan.model ? `${r.plan.model}, ` : ""}생각 깊이 ${r.plan.effort}` : "";
       if (dryRun) {
         setHistory(null);
         setBrief(r.brief ?? "");
       }
       else {
-        setDone(r.session ? `시작했습니다: ${r.session.name}${r.plan.resume ? " (자기 대화를 그대로 이어감)" : " (정리 문서를 읽고 시작)"}` : r.queued ? "자리가 없어 대기열에 넣었습니다" : "시작했습니다");
+        setDone(r.session ? `시작했습니다: ${r.session.name}${r.plan.resume ? " (자기 대화를 그대로 이어감)" : " (정리 문서를 읽고 시작)"}${depth}` : r.queued ? "자리가 없어 대기열에 넣었습니다" : "시작했습니다");
         setBrief(null);
         onStarted?.();
       }
@@ -116,7 +120,7 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
 
   return (
     <div className="space-y-3 text-sm">
-      <p className="text-xs text-muted">이 PC에서 Claude Code·Codex가 한 대화를 골라, 기록과 기억을 그대로 넘겨 이어서 일하게 합니다. 같은 AI면 자기 대화를 다시 열고, 다른 AI면 정리 문서(요청·바꾼 파일·요약·기억·저장소 상태)를 읽고 시작합니다.</p>
+      <p className="text-xs text-muted">이 PC에서 Claude Code·Codex가 한 대화를 골라, 기록과 기억을 그대로 넘겨 이어서 일하게 합니다. 같은 AI면 자기 대화를 다시 열고, 다른 AI면 정리 문서(요청·바꾼 파일·따르던 계획·판단 이유·요약·기억·저장소 상태)를 읽고 시작합니다. 웹 AI나 다른 에이전트는 MCP 도구 devhub_resume으로 같은 문서를 읽고, 멈출 때 devhub_handoff로 인계 기록을 남깁니다.</p>
       <div className="flex gap-2">
         <input className="input min-h-10 flex-1" placeholder="제목·요청·폴더로 찾기" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <button className="btn min-h-10 text-xs" onClick={load}>
@@ -141,6 +145,12 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
               <div className="flex items-center gap-2">
                 <span className="rounded border border-border px-1 text-[11px] text-muted">{AGENT[c.agent]}</span>
                 <span className="truncate font-medium">{c.title || c.firstPrompt || c.id}</span>
+                {c.model && (
+                  <span className="shrink-0 text-[11px] text-muted">
+                    {c.model.replace(/^claude-/, "")}
+                    {c.effort ? ` · ${c.effort}` : ""}
+                  </span>
+                )}
                 <span className="ml-auto shrink-0 text-[11px] text-muted">{fmtTime(c.updatedAt)}</span>
               </div>
               {c.lastPrompt && c.lastPrompt !== c.title && <div className="mt-0.5 truncate text-xs text-muted">마지막 요청: {c.lastPrompt}</div>}
@@ -165,6 +175,15 @@ export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStart
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
             따로 작업 공간(worktree)에서
+          </label>
+          <label className="flex items-start gap-2 text-xs">
+            <input type="checkbox" className="mt-0.5" checked={keepDepth} onChange={(e) => setKeepDepth(e.target.checked)} />
+            <span>
+              같은 깊이로 이어받기
+              <span className="block text-muted">
+                {picked.model ? `앞선 AI(${picked.model}${picked.effort ? `, ${picked.effort}` : ""})와 같은 수준의 모델과 생각 깊이로 시작하고, 따르던 계획과 판단 이유를 문서에 넣습니다.` : "앞선 AI의 모델을 알 수 없어 계획과 판단 이유만 넣습니다."}
+              </span>
+            </span>
           </label>
           <div className="flex gap-2">
             <button className="btn btn-primary min-h-10 flex-1" disabled={busy} onClick={() => void go(false)}>

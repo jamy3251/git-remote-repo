@@ -13,6 +13,8 @@ interface Settings {
   weekMaxPct: number;
   windowMaxPct: number;
   localOnly: boolean;
+  guide?: string;
+  useExpiring?: boolean;
 }
 interface Job {
   id: string;
@@ -24,6 +26,10 @@ interface Job {
   engine: "local" | "cloud" | null;
   endedAt: number | null;
   error: string | null;
+  repeat?: "once" | "daily" | "weekly";
+  write?: boolean;
+  session?: string | null;
+  model?: string | null;
 }
 interface Desk {
   settings: Settings;
@@ -69,6 +75,9 @@ export function SideworkView({ runner }: { runner: RunnerApi }) {
   const cwd = repo || folders[0] || "";
   const [desk, setDesk] = useState<Desk | null>(null);
   const [text, setText] = useState("");
+  const [repeat, setRepeat] = useState<"once" | "daily" | "weekly">("once");
+  const [write, setWrite] = useState(false);
+  const [guide, setGuide] = useState<string | null>(null);
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -133,6 +142,9 @@ export function SideworkView({ runner }: { runner: RunnerApi }) {
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={s.localOnly} disabled={busy} onChange={(e) => void post("/sidework/settings", { localOnly: e.target.checked })} />이 PC 모델만
             </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={s.useExpiring !== false} disabled={busy} onChange={(e) => void post("/sidework/settings", { useExpiring: e.target.checked })} />곧 초기화될 토큰은 두 배까지
+            </label>
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             <Num label="하루" unit="개까지" value={s.dailyMax} disabled={busy} onSave={(n) => void post("/sidework/settings", { dailyMax: n })} />
@@ -140,7 +152,22 @@ export function SideworkView({ runner }: { runner: RunnerApi }) {
             <Num label="5시간 사용" unit="% 아래일 때" value={s.windowMaxPct} disabled={busy} onSave={(n) => void post("/sidework/settings", { windowMaxPct: n })} />
           </div>
           <p className={`text-xs ${desk.gate.ok ? "text-ok" : "text-muted"}`}>지금: {desk.gate.why}</p>
-          <p className="text-xs leading-5 text-muted">파일을 바꾸지 않고 읽기만 합니다. 결과는 이 PC에 노트로 남고, 팀에 올릴지는 사람이 정합니다.</p>
+          <label className="block">
+            <span className="label">보조 업무 방향 (모든 일에 붙음)</span>
+            <textarea
+              className="input min-h-16 text-sm"
+              value={guide ?? s.guide ?? ""}
+              maxLength={1000}
+              placeholder="예: 보안과 결제 쪽 위주로, 시험이 없는 곳부터. 새 라이브러리는 제안만."
+              onChange={(e) => setGuide(e.target.value)}
+            />
+          </label>
+          {guide !== null && guide !== (s.guide ?? "") && (
+            <button className="btn min-h-9 text-xs" disabled={busy} onClick={() => void post("/sidework/settings", { guide }).then((ok) => ok && setGuide(null))}>
+              방향 저장
+            </button>
+          )}
+          <p className="text-xs leading-5 text-muted">조사는 파일을 바꾸지 않고 읽기만 하며 결과는 이 PC에 노트로 남습니다. 「고쳐도 됨」으로 적은 일만 따로 떼어 낸 작업 폴더에서 고치고, 사람이 동의해야 적용됩니다. 모델은 일의 종류와 남은 토큰을 보고 고릅니다.</p>
         </section>
       )}
 
@@ -150,10 +177,19 @@ export function SideworkView({ runner }: { runner: RunnerApi }) {
           className="flex flex-wrap gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void post("/sidework/jobs", { root: cwd, text }).then((ok) => ok && setText(""));
+            void post("/sidework/jobs", { root: cwd, text, repeat, write }).then((ok) => ok && (setText(""), setWrite(false), setRepeat("once")));
           }}
         >
-          <input className="input min-h-10 min-w-0 flex-1 text-sm" aria-label="조사할 것" value={text} placeholder="조사할 것 (예: 결제 실패 때 주문이 어떻게 되는지)" onChange={(e) => setText(e.target.value)} />
+          <input className="input min-h-10 min-w-0 flex-1 basis-full text-sm" aria-label="시킬 일" value={text} placeholder="시킬 일 (예: 결제 실패 때 주문이 어떻게 되는지, 매일 의존성 보안 공지 확인)" onChange={(e) => setText(e.target.value)} />
+          <select className="input min-h-10 w-auto text-xs" aria-label="반복" value={repeat} onChange={(e) => setRepeat(e.target.value as typeof repeat)}>
+            <option value="once">한 번</option>
+            <option value="daily">매일</option>
+            <option value="weekly">매주</option>
+          </select>
+          <label className="flex min-h-10 items-center gap-1.5 text-xs">
+            <input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} />
+            고쳐도 됨
+          </label>
           <button className="btn min-h-10 text-xs" disabled={busy || !cwd || !text.trim()}>
             적어 두기
           </button>
@@ -194,6 +230,10 @@ export function SideworkView({ runner }: { runner: RunnerApi }) {
               <p className="mt-0.5 text-[11px] text-muted">
                 {KIND[j.kind]} · {j.by} · {when(j.endedAt ?? j.at)}
                 {j.engine ? ` · ${j.engine === "local" ? "이 PC 모델" : "남는 토큰"}` : ""}
+                {j.model ? ` · ${j.model}` : ""}
+                {j.repeat && j.repeat !== "once" ? ` · ${j.repeat === "daily" ? "매일" : "매주"} 반복` : ""}
+                {j.write ? " · 고쳐도 됨(작업 폴더 따로)" : ""}
+                {j.session ? ` · 세션 ${j.session}` : ""}
                 {j.error ? ` · ${j.error}` : ""}
               </p>
               {note?.id === j.id && <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded border border-border bg-surface-2 p-2.5 text-xs leading-5">{note.text}</pre>}

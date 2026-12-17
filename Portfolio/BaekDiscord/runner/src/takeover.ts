@@ -1,3 +1,4 @@
+import { CLAUDE_MODEL, EFFORT, depthOfModel, type Depth } from "./modelpick.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -35,6 +36,9 @@ export interface ConvSummary {
   bytes: number;
   /** a run-once call (`claude -p`, `codex exec`): DevHub's own helpers among them */
   oneOff: boolean;
+  /** The model and thinking effort of its last turns, when the transcript says. */
+  model?: string | null;
+  effort?: string | null;
 }
 
 export interface ConvTurn {
@@ -164,6 +168,8 @@ function summarizeClaude(file: string): ConvSummary | null {
     updatedAt: st.mtimeMs,
     bytes: st.size,
     oneOff: head.some((r) => r.entrypoint === "sdk-cli"),
+    model: [...tail].reverse().find((r) => r.type === "assistant" && typeof r.message?.model === "string" && r.message.model !== "<synthetic>")?.message.model ?? null,
+    effort: [...tail].reverse().find((r) => typeof r.effort === "string")?.effort ?? null,
   };
 }
 
@@ -188,7 +194,65 @@ function summarizeCodex(file: string): ConvSummary | null {
     updatedAt: st.mtimeMs,
     bytes: st.size,
     oneOff: meta.originator === "codex_exec" || meta.source === "exec",
+    ...codexDepth([...head, ...tail]),
   };
+}
+
+function codexDepth(recs: Record<string, any>[]): { model: string | null; effort: string | null } {
+  const ctx = [...recs].reverse().find((r) => r.type === "turn_context")?.payload ?? {};
+  const effort = ctx.effort ?? ctx.reasoning_effort ?? ctx.model_reasoning_effort ?? null;
+  return { model: typeof ctx.model === "string" ? ctx.model : null, effort: typeof effort === "string" ? effort : null };
+}
+
+/**
+ * Where the work stood: the last task list or plan the AI kept (Claude's TodoWrite/TaskCreate/TaskUpdate,
+ * Codex's update_plan), and the reasons it gave for its choices. A new AI that only reads the last request
+ * redoes the thinking shallowly; these are what it would otherwise lose.
+ */
+export function workState(conv: Pick<ConvSummary, "agent" | "file">): { plan: string[]; reasons: string[] } {
+  const recs = records(fs.statSync(conv.file).size > 8 * 1024 * 1024 ? readPart(conv.file, "tail", 8 * 1024 * 1024) : fs.readFileSync(conv.file, "utf8"));
+  let plan: string[] = [];
+  const tasks = new Map<string, { subject: string; status: string }>();
+  const mark = (s: string) => (s === "completed" ? "[x]" : s === "in_progress" ? "[~]" : "[ ]");
+  const texts: string[] = [];
+  for (const r of recs) {
+    if (r.isSidechain) continue;
+    const items: any[] = conv.agent === "claude" ? (r.type === "assistant" && Array.isArray(r.message?.content) ? r.message.content : []) : r.type === "response_item" ? [r.payload] : [];
+    for (const c of items) {
+      if (c?.type === "text" && typeof c.text === "string") texts.push(c.text);
+      if (c?.type === "message" && c.role === "assistant" && Array.isArray(c.content)) texts.push(c.content.map((x: any) => x?.text ?? "").join("\n"));
+      const name = String(c?.name ?? "");
+      let input: any = c?.input ?? null;
+      if (!input && typeof c?.arguments === "string") {
+        try {
+          input = JSON.parse(c.arguments);
+        } catch {
+          input = null;
+        }
+      }
+      if (!input) continue;
+      if (name === "TodoWrite" && Array.isArray(input.todos)) plan = input.todos.map((t: any) => `${mark(t.status)} ${clip(oneLine(String(t.content ?? t.activeForm ?? "")), 200)}`);
+      else if (name === "update_plan" && Array.isArray(input.plan)) plan = input.plan.map((t: any) => `${mark(t.status)} ${clip(oneLine(String(t.step ?? "")), 200)}`);
+      else if (name === "TaskCreate" && input.subject) tasks.set(String(tasks.size + 1), { subject: clip(oneLine(String(input.subject)), 200), status: "pending" });
+      else if (name === "TaskUpdate" && input.taskId && tasks.has(String(input.taskId))) {
+        const t = tasks.get(String(input.taskId))!;
+        if (input.status) t.status = input.status === "deleted" ? "deleted" : String(input.status);
+        if (input.subject) t.subject = clip(oneLine(String(input.subject)), 200);
+      }
+    }
+  }
+  if (tasks.size) plan = [...tasks.values()].filter((t) => t.status !== "deleted").map((t) => `${mark(t.status)} ${t.subject}`);
+  // Sentences that carry a choice and its reason.
+  const REASON = /(왜냐하면|때문|이유는|탓에|해서입니다|대신에?\s|으로 정했|로 정했|기로 했|결정했|선택했|하지 않기로|미루기로|보류|원인은|원인이|확인해 보니|because|instead of|decided|chose|so that|root cause|trade-?off|rather than)/i;
+  const reasons: string[] = [];
+  for (const t of texts.slice(-120)) {
+    for (const s of t.split(/(?<=[.!?。])\s+|\n+/)) {
+      const line = oneLine(s);
+      // A bullet in a report to the person is a list of what was done, not a reason.
+      if (line.length >= 20 && line.length <= 400 && !/^([-*+>]\s|\d+[.)]\s|[|#])/.test(line) && REASON.test(line) && !reasons.includes(line)) reasons.push(line);
+    }
+  }
+  return { plan: plan.slice(0, 40), reasons: reasons.slice(-15) };
 }
 
 function newest(files: { file: string; mtime: number }[], n: number) {
@@ -466,7 +530,7 @@ function gitState(cwd: string): string {
 const AGENT_NAME: Record<ConvAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
 /** The document the next AI reads first. */
-export function buildTakeoverBrief(input: { conv: ConvSummary; turns: ConvTurn[]; memories: MemoryFile[]; devhub: string; git: string; target: string; note?: string | null }): string {
+export function buildTakeoverBrief(input: { conv: ConvSummary; turns: ConvTurn[]; memories: MemoryFile[]; devhub: string; git: string; target: string; note?: string | null; state?: { plan: string[]; reasons: string[] } | null; depth?: string | null }): string {
   const { conv, turns } = input;
   const prompts = turns.filter((t) => t.role === "user").map((t) => clip(oneLine(t.text), 300));
   const files = [...new Set(turns.filter((t) => t.file).map((t) => t.file as string))];
@@ -501,8 +565,19 @@ export function buildTakeoverBrief(input: { conv: ConvSummary; turns: ConvTurn[]
     "",
     "## 이어서 할 일",
     "",
-    "아래 대화의 마지막 요청을 이어서 끝내세요. 먼저 '바꾼 파일'과 '지금 저장소 상태'를 확인해 이미 끝난 일은 다시 하지 말고, 기억에 적힌 규칙과 사용자 취향을 그대로 따르세요. 판단이 갈리는 것은 사람에게 물으세요.",
+    "앞선 AI가 맡았던 일 전체(처음 요청과 이후 요청)를 끝내는 것이 목표입니다. 사람이 앞선 AI에게 '여기서 멈춰', '일단 거기까지'처럼 그 AI의 차례를 끝내라고 한 말은 이어받는 당신에게 한 말이 아니니 남은 일을 이어서 하세요. 다만 '이 파일은 건드리지 마'처럼 범위를 정한 말과 사람이 덧붙인 말은 그대로 지키세요. 먼저 '바꾼 파일'과 '지금 저장소 상태'를 확인해 이미 끝난 일은 다시 하지 말고, 기억에 적힌 규칙과 사용자 취향을 그대로 따르세요. 판단이 갈리는 것은 사람에게 물으세요.",
     "",
+    ...(conv.model || conv.effort || input.depth
+      ? [
+          "## 앞선 AI의 사고 수준",
+          "",
+          `${AGENT_NAME[conv.agent]}가 ${conv.model ?? "알 수 없는 모델"}${conv.effort ? `, 생각 깊이 ${conv.effort}` : ""}로 하던 일입니다.${input.depth ? ` 이어받는 쪽도 ${input.depth}로 시작합니다.` : ""}`,
+          "같은 깊이로 이어가세요: 결론만 따라 하지 말고 아래 '계획'과 '판단과 이유'를 먼저 읽어 왜 그렇게 정했는지 확인하고, 그 이유가 지금 코드와 맞는지 직접 확인한 뒤 진행하세요. 이유가 틀렸으면 고치기 전에 사람에게 알리세요.",
+          "",
+        ]
+      : []),
+    ...(input.state?.plan.length ? ["## 앞선 AI가 따르던 계획 ([x] 끝, [~] 하던 중, [ ] 남음)", "", ...input.state.plan.map((p) => `- ${p}`), ""] : []),
+    ...(input.state?.reasons.length ? ["## 판단과 이유 (앞선 AI가 쓴 문장 그대로)", "", ...input.state.reasons.map((r) => `- ${r}`), ""] : []),
     `## 지금까지 사람이 요청한 것 (${prompts.length}개 중 최근 ${Math.min(prompts.length, 20)}개)`,
     "",
     ...prompts.slice(-20).map((p, i) => `${i + 1}. ${p}`),
@@ -557,6 +632,20 @@ export interface TakeoverPlan {
   initialMessage: string | null;
   prompt: string | null;
   cwd: string;
+  /** Set when the depth is kept: passed to the new session as `--model`/`--effort`. */
+  model?: string | null;
+  effort?: string | null;
+  depth?: Depth | null;
+}
+
+/** The model and effort that keep the depth the work was done at, on the AI taking it over. */
+export function matchDepth(conv: Pick<ConvSummary, "model" | "effort">, targetAgent: ConvAgent): { depth: Depth; model: string | null; effort: string; label: string } | null {
+  const d = depthOfModel(conv.model, conv.effort);
+  if (!d) return null;
+  const model = targetAgent === "claude" ? CLAUDE_MODEL[d] : null;
+  // The same AI keeps its own effort word when it had one.
+  const effort = conv.effort && /^(low|medium|high|xhigh|max)$/.test(conv.effort) ? conv.effort : EFFORT[d];
+  return { depth: d, model, effort, label: `${model ? `${model}, ` : ""}생각 깊이 ${effort}` };
 }
 
 export const TAKEOVER_TARGETS = ["claude", "codex", "claude-print", "codex-exec"] as const;
@@ -566,12 +655,21 @@ export type TakeoverTarget = (typeof TAKEOVER_TARGETS)[number];
  * Prepare a takeover: write the brief, and say how to start. `native` (default on) lets the same kind of
  * AI resume its own conversation instead of reading the brief; the brief is written either way.
  */
-export function planTakeover(conv: ConvSummary, target: TakeoverTarget, opts: Homes & { stopAt: string; folder?: string | null; native?: boolean; note?: string | null; now?: number }): TakeoverPlan {
+export function planTakeover(conv: ConvSummary, target: TakeoverTarget, opts: Homes & { stopAt: string; folder?: string | null; native?: boolean; note?: string | null; now?: number; keepDepth?: boolean }): TakeoverPlan {
   const folder = opts.folder && fs.existsSync(opts.folder) ? opts.folder : fs.existsSync(conv.cwd) ? conv.cwd : null;
   if (!folder) throw new Error(`원래 폴더가 없습니다: ${conv.cwd}`);
   const targetAgent: ConvAgent = target.startsWith("codex") ? "codex" : "claude";
   const interactive = target === "claude" || target === "codex";
+  const keep = opts.keepDepth === false ? null : matchDepth(conv, targetAgent);
+  let state: { plan: string[]; reasons: string[] } | null = null;
+  try {
+    state = workState(conv);
+  } catch {
+    /* an unreadable transcript still leaves the rest of the brief */
+  }
   const brief = buildTakeoverBrief({
+    state,
+    depth: keep?.label ?? null,
     conv,
     turns: readConversation(conv),
     memories: memoryFiles(folder, { ...opts, stopAt: opts.stopAt }),
@@ -584,13 +682,15 @@ export function planTakeover(conv: ConvSummary, target: TakeoverTarget, opts: Ho
   const rel = path.relative(folder, file).replace(/\\/g, "/");
   // the same AI, interactive, in the folder it ran in: its own conversation goes on
   const sameFolder = path.resolve(folder).toLowerCase() === path.resolve(conv.cwd).toLowerCase();
+  const depth = keep ? { model: keep.model, effort: keep.effort, depth: keep.depth } : {};
   if (opts.native !== false && interactive && targetAgent === conv.agent && sameFolder) {
-    return { conv, file, preset: target, resume: conv.id, initialMessage: opts.note ? `${opts.note} (정리: ${rel})` : null, prompt: null, cwd: folder };
+    // Its own conversation goes on with the same model; only the effort is kept.
+    return { conv, file, preset: target, resume: conv.id, initialMessage: opts.note ? `${opts.note} (정리: ${rel})` : null, prompt: null, cwd: folder, ...(keep ? { effort: keep.effort, depth: keep.depth } : {}) };
   }
   const message = `다른 AI(${AGENT_NAME[conv.agent]})가 하던 일을 이어받습니다. 먼저 ${rel} 파일을 끝까지 읽고, 거기 적힌 마지막 요청을 이어서 하세요.${opts.note ? ` 덧붙임: ${opts.note}` : ""}`;
   return interactive
-    ? { conv, file, preset: target, resume: null, initialMessage: message, prompt: null, cwd: folder }
-    : { conv, file, preset: target, resume: null, initialMessage: null, prompt: `${message}\n\n${brief}`, cwd: folder };
+    ? { conv, file, preset: target, resume: null, initialMessage: message, prompt: null, cwd: folder, ...depth }
+    : { conv, file, preset: target, resume: null, initialMessage: null, prompt: `${message}\n\n${brief}`, cwd: folder, ...depth };
 }
 
 /**

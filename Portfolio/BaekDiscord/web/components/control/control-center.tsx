@@ -5,6 +5,7 @@ import type { ControlOverview, GovernancePolicyInfo, PatrolNote, PlaybookInput, 
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { RepoPicker, useRepos, when } from "./repo-picker";
+import { AsksPanel } from "./asks-panel";
 
 const LEVEL = { high: "text-danger", mid: "text-warn", low: "text-muted" } as const;
 
@@ -66,6 +67,7 @@ export function ControlCenter({ runner, onPlaybook, onTask, onReports, onGo }: {
 
   return (
     <div className="space-y-3">
+      <AsksPanel runner={runner} onChange={() => setTick((n) => n + 1)} />
       <section className="card">
         <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-medium">총괄 통제</h2>
@@ -86,6 +88,7 @@ export function ControlCenter({ runner, onPlaybook, onTask, onReports, onGo }: {
             <li key={i} className="flex items-baseline gap-2 px-3 py-2 text-[13px]">
               <span className={`w-10 shrink-0 text-[11px] ${LEVEL[a.level]}`}>{a.level === "high" ? "급함" : a.level === "mid" ? "할 일" : "참고"}</span>
               <span className="min-w-0 flex-1">{a.text}</span>
+              {a.target?.startsWith("ask:") && <span className="text-[11px] text-muted">위 부탁함에서 답하기</span>}
               {a.target?.includes("#r-") && (
                 <button className="text-[11px] text-accent underline" onClick={onReports}>
                   보고서 열기

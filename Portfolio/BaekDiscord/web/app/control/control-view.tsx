@@ -60,6 +60,7 @@ import { LibraryView } from "@/components/control/library-view";
 import { GitView } from "@/components/control/git-view";
 import { NewsView } from "@/components/control/news-view";
 import { ResearchView } from "@/components/control/research-view";
+import { AsksBar } from "@/components/control/asks-panel";
 import { ProductsView, type ProductDraft } from "@/components/products/products-view";
 import { needsAttention, policyLabel, policyOptions } from "@/components/control/labels";
 
@@ -102,6 +103,8 @@ export function ControlView() {
   const openSection = (s: Section) => {
     setTab("more");
     setSection(s);
+    // Asked for from elsewhere (a bar, a link): bring it into view, not just open it below the fold.
+    setTimeout(() => document.getElementById(`section-${s}`)?.scrollIntoView({ block: "start" }), 50);
   };
   const fromProduct = (d: ProductDraft) => {
     setDraft({ ...d, nonce: Date.now() });
@@ -198,7 +201,14 @@ export function ControlView() {
 
   const content = (
     <>
-      {tab === "chat" && <RoomView runner={runner} onOpenTerminal={setTermId} onOpenLog={() => openSection("log")} />}
+      {tab === "chat" && (
+        <div className="flex h-full flex-col">
+          <AsksBar runner={runner} onOpen={() => openSection("control")} />
+          <div className="min-h-0 flex-1">
+            <RoomView runner={runner} onOpenTerminal={setTermId} onOpenLog={() => openSection("log")} />
+          </div>
+        </div>
+      )}
       {tab === "work" && (
         <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
           <DoctorBar runner={runner} onOpenTerminal={setTermId} />
@@ -226,7 +236,7 @@ export function ControlView() {
           />
           {find.trim() && shown.length === 0 && <p className="px-1 text-xs text-muted">맞는 기능이 없습니다.</p>}
           {shown.map((s) => (
-            <section key={s.id} className="card">
+            <section key={s.id} id={`section-${s.id}`} className="card scroll-mt-3">
               <button className="flex min-h-12 w-full items-center gap-2 px-3 text-left" aria-expanded={section === s.id} onClick={() => setSection(section === s.id ? null : s.id)}>
                 <span className="font-medium">{s.title}</span>
                 <span className="truncate text-xs text-muted">{s.hint}</span>
