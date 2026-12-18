@@ -20,6 +20,7 @@ interface Read {
   asks: Array<{ title: string; why: string; how: string }>;
   handoff: { title: string } | null;
   checks: Check[];
+  retry: string | null;
 }
 interface Applied {
   written: string[];
@@ -29,6 +30,7 @@ interface Applied {
   asks: string[];
   report: string | null;
   wants: string[];
+  retry: string | null;
 }
 interface Conv {
   agent: "claude" | "codex";
@@ -107,6 +109,7 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
     if (r) {
       setRead(r);
       setApplied(null);
+      setRetryCopied(false);
     }
   }
 
@@ -129,6 +132,8 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
   }
 
   const wants = applied?.wants ?? read?.wants ?? [];
+  const retry = applied?.retry ?? read?.retry ?? null;
+  const [retryCopied, setRetryCopied] = useState(false);
 
   return (
     <div className="space-y-3 text-sm">
@@ -249,6 +254,23 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
               )}
             </p>
           )}
+        </section>
+      )}
+
+      {retry && (
+        <section className="flex flex-wrap items-center gap-2 rounded border border-warn/50 p-2.5 text-xs">
+          <span className="min-w-0 flex-1">넣지 못한 파일이 있습니다. 그 파일의 지금 내용을 붙여 전체를 다시 달라는 글을 만들었습니다.</span>
+          <button
+            className="btn min-h-9 text-xs"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(retry)
+                .then(() => setRetryCopied(true))
+                .catch(() => undefined)
+            }
+          >
+            {retryCopied ? "복사됨: 채팅에 붙여 넣으세요" : "다시 요청할 글 복사"}
+          </button>
         </section>
       )}
 

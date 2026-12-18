@@ -304,6 +304,9 @@ export class SessionManager extends EventEmitter {
       }
       const first = firstMessageArg(req.initialMessage);
       if (first && (info.agent === "claude" || info.agent === "codex")) spawnCommand = `${spawnCommand} ${first}`;
+      // Codex asks to update itself on start, with "Update now" chosen: nobody watches this terminal, and one
+      // Enter there would reinstall a global npm package. The person updates when they choose (부탁함).
+      if (info.agent === "codex" && !/check_for_update_on_startup/.test(spawnCommand)) spawnCommand = spawnCommand.replace(/^codex\b/, "codex -c check_for_update_on_startup=false");
     }
     // A session id of our own, so its transcript (tokens, cost) can be found when it ends.
     const ownId = withClaudeSessionId(spawnCommand, info.agent);

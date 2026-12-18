@@ -279,6 +279,7 @@ export function UsageView({ runner }: { runner: RunnerApi }) {
           </ul>
         </section>
       </div>
+      <Strengths runner={runner} />
       <p className="px-1 text-[11px] text-muted">
         대화 기록 {u.scannedFiles}개를 읽었습니다 · {when(u.at)}
         <button className="ml-2 text-accent underline" disabled={busy !== null} onClick={() => void post("scan", "/usage/scan")}>
@@ -302,5 +303,73 @@ function Meter({ label, used, pct, sub }: { label: string; used: number; pct: nu
       )}
       <div className="mt-0.5 text-[11px] text-muted">{pct !== null ? `${usd(used)}${sub ? ` · ${sub}` : ""}` : sub}</div>
     </div>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = { design: "설계", debug: "디버그", code: "코드", test: "시험", review: "리뷰", research: "조사", docs: "문서", small: "작은 수정" };
+const DEPTH_LABEL: Record<string, string> = { deep: "깊게", normal: "보통", light: "가볍게" };
+
+/**
+ * What "알맞은 모델 고르기" learned on this PC (runner/src/modelpick.ts): per kind of work, how each AI at each
+ * depth ended. A row counts only work started with that button, and it decides only after 3 tries each.
+ */
+function Strengths({ runner }: { runner: RunnerApi }) {
+  const [rows, setRows] = useState<Array<{ agent: string; depth: string; kind: string; done: number; failed: number }> | null>(null);
+  useEffect(() => {
+    let stale = false;
+    runnerFetch<{ rows: NonNullable<typeof rows> }>(runner.settings, "/strengths")
+      .then((r) => !stale && setRows(r.rows))
+      .catch(() => !stale && setRows([]));
+    return () => {
+      stale = true;
+    };
+  }, [runner.settings]);
+  if (!rows) return null;
+  const kinds = [...new Set(rows.map((r) => r.kind))];
+  return (
+    <section className="card">
+      <header className="border-b border-border px-3 py-2.5">
+        <h3 className="text-sm font-medium">모델 강점</h3>
+        <p className="mt-0.5 text-xs text-muted">새 작업의 &lsquo;알맞은 모델 고르기&rsquo;로 시작한 일이 어떻게 끝났는지입니다. 같은 종류의 일에서 3번 이상 해 보고 성공률이 20%p 넘게 앞선 AI를 고릅니다.</p>
+      </header>
+      {rows.length === 0 ? (
+        <p className="px-3 py-3 text-xs text-muted">아직 기록이 없습니다. 새 작업에서 &lsquo;알맞은 모델 고르기&rsquo;로 시작하면 쌓입니다.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13px]">
+            <thead className="text-left text-[11px] text-muted">
+              <tr>
+                <th className="px-3 py-1.5 font-normal">일</th>
+                <th className="px-3 py-1.5 font-normal">AI · 깊이</th>
+                <th className="px-3 py-1.5 text-right font-normal">끝냄</th>
+                <th className="px-3 py-1.5 text-right font-normal">실패</th>
+                <th className="px-3 py-1.5 text-right font-normal">성공률</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/70">
+              {kinds.flatMap((k) =>
+                rows
+                  .filter((r) => r.kind === k)
+                  .sort((a, b) => b.done + b.failed - (a.done + a.failed))
+                  .map((r, i) => {
+                    const n = r.done + r.failed;
+                    return (
+                      <tr key={`${r.kind}:${r.agent}:${r.depth}`}>
+                        <td className="px-3 py-1.5">{i === 0 ? (KIND_LABEL[k] ?? k) : ""}</td>
+                        <td className="px-3 py-1.5">
+                          {r.agent === "claude" ? "Claude Code" : "Codex"} · {DEPTH_LABEL[r.depth] ?? r.depth}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{r.done}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{r.failed}</td>
+                        <td className={`px-3 py-1.5 text-right tabular-nums ${n < 3 ? "text-muted" : ""}`}>{n ? `${Math.round((r.done / n) * 100)}%` : "-"}{n < 3 ? " (적음)" : ""}</td>
+                      </tr>
+                    );
+                  }),
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

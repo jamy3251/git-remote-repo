@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { applyReply, buildPacket, checkReply, parseReply, readForPacket, repoFiles } from "../src/webrelay.js";
+import { applyReply, buildPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "../src/webrelay.js";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-webrelay-"));
 const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, encoding: "utf8" });
@@ -112,5 +112,12 @@ describe("working with a web AI by pasting", () => {
     const again = checkReply(repo, r);
     expect(again.find((x) => x.path === "calc.js")?.kind).toBe("same");
     expect(again.find((x) => x.kind === "diff")?.ok).toBe(false);
+    // what to paste back: the file that did not fit, as it is now, asked for whole
+    const retry = retryText(repo, again)!;
+    expect(retry).toContain("<<<FILE notes.md");
+    expect(retry).toContain("- div 추가");
+    expect(retry).toContain("HANDOFF_BEGIN");
+    expect(retry).not.toContain("<<<FILE calc.js");
+    expect(retryText(repo, checkReply(repo, parseReply("<<<FILE calc.js\nx\n>>>FILE")))).toBeNull();
   });
 });

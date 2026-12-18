@@ -57,8 +57,9 @@ import { JobBoard, NodeBook, nodeApi, nodeRoutes } from "./nodes.js";
 import { listNotes, troubleRoutes } from "./trouble.js";
 import { structureRoutes } from "./structure.js";
 import { SideworkDesk, sideworkRoutes } from "./sidework.js";
-import { AskBook, askRoutes, syncNeeds } from "./asks.js";
-import { applyReply, buildPacket, checkReply, parseReply, readForPacket, repoFiles } from "./webrelay.js";
+import { AskBook, askLines, askRoutes, messengerAnswer, syncNeeds, TRUST_SCREEN, trustKey, trustKeys, CODEX_UPDATE_SCREEN } from "./asks.js";
+import { telegramReplies, type ReplyListener } from "./replies.js";
+import { applyReply, buildPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "./webrelay.js";
 import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
 import { checkDocs } from "./doccheck.js";
 import { shelfRoutes } from "./shelves.js";
@@ -154,6 +155,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 const guestScope = new AsyncLocalStorage<string | undefined>();
 /** The token an MCP call came with, so what it asks of this runner is judged as that caller and not as the owner. */
 const mcpToken = new AsyncLocalStorage<string>();
+/** The DevHub session whose AI is calling MCP tools (crew MCP address ?s=<id>), passed on to the routes the tools call. */
+const mcpSession = new AsyncLocalStorage<string>();
 
 function readJson(req: http.IncomingMessage, limit = 1_000_000): Promise<unknown> {
   const scope = guestScope.getStore();
@@ -217,7 +220,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const mcp = new McpServer(async (method, route, body) => {
     const r = await fetch(`http://${loopHost}:${boundPort || cfg.port}${API_PREFIX}${route}`, {
       method,
-      headers: { authorization: `Bearer ${mcpToken.getStore() ?? cfg.token}`, "content-type": "application/json", "x-devhub-via": "mcp" },
+      headers: { authorization: `Bearer ${mcpToken.getStore() ?? cfg.token}`, "content-type": "application/json", "x-devhub-via": "mcp", ...(mcpSession.getStore() ? { "x-devhub-session": mcpSession.getStore()! } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const out = (await r.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -228,13 +231,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
   // Crew sessions reach a narrower MCP (board, notes, memory) with a key that lives only as long as this runner.
   const crewMcpKey = crypto.randomBytes(24).toString("base64url");
   const crewMcpFile = path.join(dataDir, "crew-mcp.json");
-  const crewMcpConfig = (): string | null => {
+  const crewMcpConfig = (sessionId?: string): string | null => {
     if (process.env.DEVHUB_CREW_MCP === "off" || !boundPort) return null;
     try {
-      const url = `http://${loopHost}:${boundPort}${API_PREFIX}/mcp/c/${crewMcpKey}`;
-      fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(crewMcpFile, JSON.stringify({ mcpServers: { devhub: { type: "http", url } } }, null, 1), { mode: 0o600 });
-      return crewMcpFile;
+      // Each session its own address (?s=), so what its AI asks for comes back to that session.
+      const url = `http://${loopHost}:${boundPort}${API_PREFIX}/mcp/c/${crewMcpKey}${sessionId ? `?s=${encodeURIComponent(sessionId)}` : ""}`;
+      const file = sessionId ? path.join(dataDir, "crew-mcp", `${sessionId.replace(/[^A-Za-z0-9_-]/g, "")}.json`) : crewMcpFile;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ mcpServers: { devhub: { type: "http", url } } }, null, 1), { mode: 0o600 });
+      return file;
     } catch {
       return null;
     }
@@ -260,7 +265,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
     maxSessions: cfg.maxSessions,
     historyBytes: cfg.historyBytes,
     defaultPolicy: cfg.supervisor.defaultPolicy,
-    mcpConfigFor: (info) => (info.tags.includes("crew") ? crewMcpConfig() : null),
+    mcpConfigFor: (info) => (info.tags.includes("crew") ? crewMcpConfig(info.id) : null),
     beforeSpawn: (info) => {
       if (!info.tags.includes("review")) gitBaseline.set(info.id, gitChangesSync(info.cwd));
     },
@@ -1045,7 +1050,31 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }, 5 * 60_000);
   remindTimer.unref?.();
   // 부탁함: what only a person can give, asked for plainly (runner/src/asks.ts).
-  const asks = new AskBook({ file: path.join(dataDir, "asks.json"), alert: (key, level, text) => void alerts.raise(key, level, text), say: (root, text) => void room.say(root, "부탁", "system", text) });
+  /** Keys pressed one after another, a moment apart, so a menu reads each one. */
+  const pressKeys = (id: string, keys: string[]) =>
+    keys.forEach((k, i) => setTimeout(() => sessions.get(id)?.status === "running" && sessions.write(id, k), i * 250));
+  const asks = new AskBook({
+    file: path.join(dataDir, "asks.json"),
+    alert: (key, level, text) => void alerts.raise(key, level, text),
+    say: (root, text) => void room.say(root, "부탁", "system", text),
+    // A session that still runs and reads input gets the answer typed in; a run-once session has ended by then.
+    deliver: (id, text, ask) => {
+      const s = sessions.get(id);
+      if (!s || s.status !== "running" || !s.interactive) return false;
+      // The person answers Codex's update menu in its own terminal: nothing typed there may pick "Update now".
+      if (ask.key.startsWith("codex-update:")) return false;
+      // The folder trust screen: the keys differ by AI (trustKeys).
+      if (ask.key === trustKey(id)) {
+        const keys = trustKeys(s.agent, ask.state === "done");
+        if (keys) pressKeys(id, keys);
+        else sessions.kill(id);
+        return true;
+      }
+      sessions.write(id, text.replace(/\s*\n\s*/g, " "));
+      setTimeout(() => sessions.get(id)?.status === "running" && sessions.write(id, "\r"), 300);
+      return true;
+    },
+  });
   let gitNameCache: { at: number; name: string | null } | null = null;
   const globalGitName = (): string | null => {
     if (gitNameCache && Date.now() - gitNameCache.at < 10 * 60_000) return gitNameCache.name;
@@ -1095,6 +1124,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
     setTimeout(checkNeeds, 20_000).unref?.();
     setInterval(checkNeeds, 10 * 60_000).unref?.();
   }
+  // A blocking ask nobody answered is alerted once more after a while.
+  const askRemindTimer = process.env.VITEST ? null : setInterval(() => asks.remind(), 5 * 60_000);
+  askRemindTimer?.unref?.();
+  // Answers from the phone: a reply to DevHub's Telegram message answers the ask it names.
+  const answerFromPhone = (text: string, replyTo: string | null): string | null => {
+    const r = messengerAnswer(asks, text, replyTo);
+    if (!r) return null;
+    if (r.answer) {
+      const a = asks.answer(r.answer.id, r.answer.state, r.answer.text, "휴대폰");
+      return `${r.reply}${a.session ? (a.delivered ? " · 세션에 전달함" : " · 세션이 끝나 AI가 부탁함에서 읽습니다") : ""}`;
+    }
+    return r.reply;
+  };
+  const phone: ReplyListener | null =
+    notifyCfg.telegramToken && notifyCfg.telegramChatId && process.env.NOTIFY_TELEGRAM_REPLIES !== "off" && (!process.env.VITEST || process.env.DEVHUB_TEST_REPLIES)
+      ? telegramReplies({ token: notifyCfg.telegramToken, chatId: notifyCfg.telegramChatId, onText: (m) => answerFromPhone(m.text, m.replyTo), log: (msg) => console.warn(`[devhub] ${msg}`), fetch: process.env.DEVHUB_TEST_REPLIES ? (globalThis as { __devhubTelegramFetch?: typeof fetch }).__devhubTelegramFetch : undefined })
+      : null;
   const sidework = new SideworkDesk({
     dataDir,
     ask: (engine, prompt, cwd, model) => (engine === "cloud" ? claudeOnce(prompt, cwd, model ?? null) : localOnce(() => localModel)(prompt, null)),
@@ -1275,6 +1321,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
     gitBaseline.delete(id);
     const handoffRoot = sessions.handoffOf(id) ? findHandoffRoot(s.cwd, cfg.cwdRoot) : null;
     const handoffBody = handoffRoot ? extractHandoff(sessions.history(id)) : null;
+    // A session without the ask tool writes "[부탁] 무엇 / 왜 / 어떻게" in its answer: those become asks too.
+    if (s.agent) {
+      const lines = askLines(stripHandoffBlock(sessions.tail(id, 400)).join("\n"));
+      for (const a of lines) asks.ask({ root: findCharterRoot(s.cwd, cfg.cwdRoot) ?? s.cwd, kind: "other", title: a.title, why: a.why, how: a.how, from: s.name, fromKind: "ai" });
+    }
     const tailLines = sessions.tail(id, handoffBody ? 140 : 80);
     const entry: WorkLogEntry = {
       id,
@@ -1609,6 +1660,43 @@ export function createRunnerServer(cfg: RunnerConfig) {
     quietMs: cfg.linkQuietMs,
   });
   sessions.on("output", (id: string, data: string) => links.onOutput(id, data));
+  // A new folder stops an interactive Claude Code at "do you trust this folder?". Nobody sees that terminal,
+  // so it becomes an ask: the person decides, and the answer is pressed in the session.
+  const trustAsked = new Set<string>();
+  const updateSkipped = new Set<string>();
+  sessions.on("output", (id: string, data: string) => {
+    const s = sessions.get(id);
+    if (!s || (s.agent !== "claude" && s.agent !== "codex") || !s.interactive) return;
+    // Codex asking to update itself would wait forever, and Enter there runs a global npm install: skip, and ask.
+    if (s.agent === "codex" && !updateSkipped.has(id) && /Skip|Update/.test(data)) {
+      const m = CODEX_UPDATE_SCREEN.exec(sessions.tail(id, 30).join("\n"));
+      if (m) {
+        updateSkipped.add(id);
+        asks.ask({ key: `codex-update:${id}`, root: findCharterRoot(s.cwd, cfg.cwdRoot) ?? s.cwd, kind: "decision", title: `Codex가 새 버전(${m[1]})으로 업데이트할지 묻고 멈춤`, why: `세션 '${s.name}'의 Codex가 시작 화면에서 기다립니다. 처음 골라진 것이 '지금 업데이트'라 DevHub는 키를 누르지 않았습니다`, how: "세션 화면을 열어 2(건너뛰기)나 1(업데이트)을 직접 고르세요. 업데이트는 npm 전역 설치라 다른 Codex 세션이 없을 때가 안전합니다. 끝나면 '해 둠'", blocking: true, from: "DevHub", fromKind: "system", session: id });
+        return;
+      }
+    }
+    // The screen is drawn in pieces with cursor moves between them: look at the drawn lines, not the raw chunk.
+    if (trustAsked.has(id) || !/trust/i.test(data) || !TRUST_SCREEN.test(sessions.tail(id, 30).join("\n"))) return;
+    trustAsked.add(id);
+    const who = s.agent === "codex" ? "Codex" : "Claude Code";
+    asks.ask({
+      key: trustKey(id),
+      root: findCharterRoot(s.cwd, cfg.cwdRoot) ?? s.cwd,
+      kind: "decision",
+      title: `${who}가 이 폴더를 믿고 시작해도 될지: ${path.basename(s.cwd)}`,
+      why: `세션 '${s.name}'이(가) 처음 여는 폴더라 ${who}가 신뢰 확인을 기다리며 멈춰 있습니다(${s.cwd})`,
+      how: "해 둠: 믿고 시작합니다(이 폴더의 파일이 코드를 실행하고 설정을 바꿀 수 있음). 안 하기로: 세션을 끝냅니다. 모르는 사람의 저장소면 먼저 내용을 보세요",
+      blocking: true,
+      from: "DevHub",
+      fromKind: "system",
+      session: id,
+    });
+  });
+  sessions.on("exit", (id: string) => {
+    if (updateSkipped.delete(id)) asks.resolve(`codex-update:${id}`, "세션이 끝남");
+    if (trustAsked.delete(id)) asks.resolve(trustKey(id), "세션이 끝남");
+  });
   sessions.on("input", (id: string, data: string) => links.onInput(id, data));
   sessions.on("exit", (id: string) => links.onExit(id));
   sessions.on("removed", (id: string) => links.onRemoved(id));
@@ -2126,6 +2214,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return fail("auth_invalid", "invalid crew MCP key", { remainingAttempts: f.remaining });
       }
       lockout.recordSuccess(client);
+      const of = url.searchParams.get("s");
+      if (of && sessions.get(of)) return mcpSession.run(of, () => handleMcp(req, res, "작업반", CREW_TOOLS));
       return handleMcp(req, res, "작업반", CREW_TOOLS);
     }
     const keyed = /^\/mcp\/k\/([^/]+)$/.exec(route);
@@ -2386,8 +2476,16 @@ export function createRunnerServer(cfg: RunnerConfig) {
           );
           if (r) return json(r.status, r.body);
         }
+        if (route === "/asks/phone" && req.method === "GET") return json(200, { phone: phone?.state ?? (notifyCfg.telegramToken && notifyCfg.telegramChatId ? "off" : "none") });
+        // The same words as a phone reply, typed in DevHub (and how tests drive it without Telegram).
+        if (route === "/asks/reply" && req.method === "POST") {
+          if (viaMcp) return fail("level_forbidden", "부탁에 답하는 것은 사람입니다");
+          const b = (await readJson(req, 8_000)) as { text?: unknown; replyTo?: unknown };
+          return json(200, { reply: answerFromPhone(typeof b.text === "string" ? b.text.slice(0, 2000) : "", typeof b.replyTo === "string" ? b.replyTo.slice(0, 4000) : null) });
+        }
         if (route === "/asks" || route.startsWith("/asks/")) {
-          const r = await askRoutes(asks, req.method ?? "GET", route, url, () => readJson(req, 20_000), { by: viaMcp ? "AI" : name, ai: viaMcp }, (cwd) => charterRoot(sessions.resolveCwd(cwd)));
+          const from = viaMcp && typeof req.headers["x-devhub-session"] === "string" ? req.headers["x-devhub-session"].slice(0, 80) : null;
+          const r = await askRoutes(asks, req.method ?? "GET", route, url, () => readJson(req, 20_000), { by: viaMcp ? (from && sessions.get(from)?.name) || "AI" : name, ai: viaMcp, session: from && sessions.get(from) ? from : null }, (cwd) => charterRoot(sessions.resolveCwd(cwd)));
           if (r) return json(r.status, r.body);
         }
         if (route === "/sidework" || route.startsWith("/sidework/")) {
@@ -3136,7 +3234,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (!text.trim()) return fail("bad_request", "웹 AI의 답을 붙여 넣으세요");
         const parsed = parseReply(text);
         const summary = { files: parsed.files.map((f) => f.path), diffs: parsed.diffs.length, wants: parsed.wants, asks: parsed.asks, handoff: parsed.handoff };
-        if (route === "/webai/read") return json(200, { ...summary, checks: checkReply(root, parsed) });
+        if (route === "/webai/read") {
+          const checks = checkReply(root, parsed);
+          return json(200, { ...summary, checks, retry: retryText(root, checks) });
+        }
         if (route === "/webai/apply") {
           const who = clampString(body.who, 40).trim() || "웹 AI";
           const me = authorOf(cwd);
@@ -3161,7 +3262,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
             }
           }
           supervisor.log("action", null, "human", `${who} 답 적용(${path.basename(root)}): 파일 ${written.length}개${skipped.length ? `, 건너뜀 ${skipped.length}` : ""}${handoffFile ? ", 인계 기록" : ""}${raised.length ? `, 부탁 ${raised.length}` : ""}`);
-          return json(200, { ...summary, written, skipped, snapshot: snapshot?.id ?? null, handoffFile, asks: raised, report });
+          return json(200, { ...summary, retry: retryText(root, skipped), written, skipped, snapshot: snapshot?.id ?? null, handoffFile, asks: raised, report });
         }
       }
       // Which AI, model and depth for a piece of work (modelpick.ts), and what it learned here.
@@ -3643,6 +3744,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         duet.close();
         sidework.close();
         clearInterval(remindTimer);
+        if (askRemindTimer) clearInterval(askRemindTimer);
+        phone?.stop();
         room.close();
         doctor.stop();
         issueWatch.stop();

@@ -17,6 +17,9 @@ interface Ask {
   blocking: boolean;
   from: string;
   fromKind: "ai" | "system";
+  session?: string | null;
+  delivered?: boolean;
+  options?: string[];
   at: number;
   state: "open" | "done" | "declined";
   answer: string | null;
@@ -48,11 +51,11 @@ export function AsksPanel({ runner, onChange }: { runner: RunnerApi; onChange?: 
     };
   }, [runner.settings, tick]);
 
-  async function reply(a: Ask, state: "done" | "declined") {
+  async function reply(a: Ask, state: "done" | "declined", picked?: string) {
     setBusy(a.id);
     setErr(null);
     try {
-      await runnerFetch(runner.settings, `/asks/${a.id}/${state}`, { method: "POST", body: JSON.stringify({ answer: draft[a.id] ?? "" }) });
+      await runnerFetch(runner.settings, `/asks/${a.id}/${state}`, { method: "POST", body: JSON.stringify({ answer: picked ? [picked, draft[a.id]?.trim()].filter(Boolean).join(" · ") : (draft[a.id] ?? "") }) });
       setTick((n) => n + 1);
       onChange?.();
     } catch (e) {
@@ -89,17 +92,27 @@ export function AsksPanel({ runner, onChange }: { runner: RunnerApi; onChange?: 
               <span className="text-muted">왜 </span>
               {a.why}
             </p>
+            {a.session && <p className="text-[11px] text-muted">답하면 이 AI의 세션에 바로 입력됩니다.</p>}
             {a.how && (
               <p className="whitespace-pre-wrap text-xs leading-5">
                 <span className="text-muted">어떻게 </span>
                 {a.how}
               </p>
             )}
+            {a.options && a.options.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="고를 것">
+                {a.options.map((o, i) => (
+                  <button key={o} className="btn min-h-9 text-xs" disabled={busy === a.id} onClick={() => void reply(a, "done", o)}>
+                    <span className="text-muted">{i + 1}</span> {o}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               <input
                 className="input min-h-9 min-w-0 flex-1 text-sm"
                 aria-label="답"
-                placeholder={a.kind === "key" || a.kind === "account" ? "한 일만 적으세요 (키 값은 적지 말고 직접 설정)" : "답이나 고른 것 (선택)"}
+                placeholder={a.kind === "key" || a.kind === "account" ? "한 일만 적으세요 (키 값은 적지 말고 직접 설정)" : a.options?.length ? "덧붙일 말 (선택, 위에서 고르면 함께 갑니다)" : "답이나 고른 것 (선택)"}
                 value={draft[a.id] ?? ""}
                 maxLength={2000}
                 onChange={(e) => setDraft({ ...draft, [a.id]: e.target.value })}
@@ -125,6 +138,7 @@ export function AsksPanel({ runner, onChange }: { runner: RunnerApi; onChange?: 
                 <li key={a.id} className="text-muted">
                   <span className={a.state === "done" ? "text-ok" : ""}>{a.state === "done" ? "해 줌" : "안 하기로"}</span> · {a.title}
                   {a.answer ? ` → ${a.answer}` : ""} · {a.answeredBy}
+                  {a.session ? (a.delivered ? " · 세션에 전달함" : " · 세션이 끝나 전달 못 함(AI가 부탁함에서 읽음)") : ""}
                 </li>
               ))}
             </ul>

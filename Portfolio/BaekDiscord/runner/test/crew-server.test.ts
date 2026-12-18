@@ -176,7 +176,7 @@ describe("crew on a running runner, and an MCP client joining it", () => {
     }
     expect(out).toContain("--mcp-config");
     expect(out).toContain("mcp__devhub");
-    const cfgFile = path.join(scratch, ".data", "crew-mcp.json");
+    const cfgFile = path.join(scratch, ".data", "crew-mcp", `${session.id}.json`);
     const url = (JSON.parse(fs.readFileSync(cfgFile, "utf8")) as { mcpServers: { devhub: { url: string } } }).mcpServers.devhub.url;
     const call = async (body: unknown) => (await (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as any;
     const list = await call({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -185,6 +185,19 @@ describe("crew on a running runner, and an MCP client joining it", () => {
     expect(refused.result.isError).toBe(true);
     const board = await call({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "devhub_board", arguments: { cwd: proj } } });
     expect(board.result.isError).toBeFalsy();
+    // what this session's AI asks for remembers the session, so the answer can be typed back into it
+    expect(url).toContain(`?s=${session.id}`);
+    const asked = await call({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "devhub_ask", arguments: { cwd: proj, title: "결제 키", why: "시험이 막힘" } } });
+    expect(asked.result.isError).toBeFalsy();
+    const list2 = await get<{ asks: Array<{ title: string; session: string | null; from: string }> }>(`/asks?cwd=${encodeURIComponent(proj)}`);
+    expect(list2.asks.find((x) => x.title === "결제 키")).toMatchObject({ session: session.id, from: "작업반 시험" });
+    // answered the way a phone reply would be: the code from the list, then the answer
+    const mine = list2.asks.find((x) => x.title === "결제 키") as unknown as { id: string };
+    const replied = (await (await post("/asks/reply", { text: `/a ${mine.id.slice(4, 8)} 해 둠 .env에 넣음` })).json()) as { reply: string };
+    expect(replied.reply).toContain("해 둠으로 답했습니다");
+    const after = await get<{ asks: Array<{ id: string; state: string; answer: string; answeredBy: string }> }>(`/asks?cwd=${encodeURIComponent(proj)}`);
+    expect(after.asks.find((x) => x.id === mine.id)).toMatchObject({ state: "done", answer: ".env에 넣음", answeredBy: "휴대폰" });
+    expect((await get<{ phone: string }>("/asks/phone")).phone).toBe("none");
     expect((await fetch(url.replace(/c\/[^/]+$/, "c/wrongkey"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
     await post(`/sessions/${session.id}/kill`, {});
   });

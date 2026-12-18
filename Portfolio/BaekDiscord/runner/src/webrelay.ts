@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BEGIN, END, extractHandoff, type HandoffBody } from "./handoff.js";
 import { RunnerError } from "./errors.js";
+import { askLines } from "./asks.js";
 
 /**
  * 붙여 넣기 왕복: working with any web AI (claude.ai, ChatGPT, Gemini) without a connector.
@@ -127,11 +128,7 @@ export function parseReply(text: string): ParsedReply {
   const diffs: string[] = [];
   for (const m of outside.matchAll(/^```(?:diff|patch)[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm)) if (/^(---|\+\+\+) /m.test(m[1])) diffs.push(`${m[1]}\n`);
   const wants = [...new Set([...outside.matchAll(/\[파일 요청\]\s*`?([^\s`]+)`?/g)].map((m) => m[1]))].slice(0, 30);
-  const asks = [...outside.matchAll(/\[부탁\]\s*(.+)/g)]
-    .map((m) => m[1].split(/\s+\/\s+/))
-    .map(([title, why, ...how]) => ({ title: (title ?? "").trim().slice(0, 160), why: (why ?? "").trim().slice(0, 1200) || "웹 AI가 이유를 적지 않았습니다", how: how.join(" / ").trim().slice(0, 2000) }))
-    .filter((a) => a.title)
-    .slice(0, 10);
+  const asks = askLines(outside);
   return { files, diffs, wants, asks, handoff: extractHandoff(outside) };
 }
 
@@ -272,4 +269,31 @@ export function readForPacket(root: string, wanted: string[]): Array<{ path: str
     }
   }
   return out;
+}
+
+/**
+ * What to paste back when part of an answer could not be used: the files cut short or whose diff no longer fits,
+ * each with its content as it is now, asking for the whole file. Null when everything fit.
+ */
+export function retryText(root: string, checks: FileCheck[]): string | null {
+  const bad = checks.filter((c) => !c.ok);
+  if (!bad.length) return null;
+  const paths = [...new Set(bad.flatMap((c) => c.path.split(", ")).filter((p) => p && p !== "(diff)"))];
+  const lines = ["앞 답의 일부를 저장소에 넣지 못했습니다. 아래 파일은 줄이지 말고 파일 전체를 <<<FILE 형식으로 다시 주세요. 나머지 파일은 다시 줄 필요 없습니다.", ""];
+  for (const c of bad) lines.push(`- ${c.path}: ${c.note}`);
+  const files = readForPacket(root, paths);
+  if (files.length) {
+    lines.push("", "## 지금 저장소에 있는 그대로");
+    let size = 0;
+    for (const f of files) {
+      if (size + f.text.length > 60_000) {
+        lines.push(`(${f.path} 등은 길어서 뺐습니다)`);
+        break;
+      }
+      size += f.text.length;
+      lines.push(`<<<FILE ${f.path}`, "````", f.text, "````", ">>>FILE");
+    }
+  }
+  lines.push("", "답 끝에는 앞 답과 같이 HANDOFF_BEGIN ... HANDOFF_END 인계 기록을 다시 적어 주세요.");
+  return lines.join("\n");
 }
