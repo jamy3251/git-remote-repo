@@ -1,0 +1,16 @@
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+Build/
+Dist/
+.vs/
+*.sln
+__pycache__/
+# 다시 만들 수 있는 것: tools/ll.py setup 이 엔진과 story.json 에서 생성한다. 엔진 마네킹은 공개 저장소에 올리지 않는다.
+AudioSrc/
+Content/Characters/
+Content/Voice/
+Content/Sfx/
+Content/Mat/
+Content/Maps/
