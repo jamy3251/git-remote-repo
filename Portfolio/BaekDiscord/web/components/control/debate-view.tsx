@@ -55,13 +55,14 @@ const STATE: Record<Debate["state"], { text: string; cls: string }> = {
  * The debate room (runner/src/debate.ts): Claude, Codex, a local model and web AIs answer a question,
  * critique each other round by round, and a moderator writes the conclusion, which a session can apply.
  */
-export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted?: () => void }) {
+/** liveOnly: shown while watching, only while a debate is running or waiting (starting one belongs to step 1). */
+export function DebateView({ runner, onStarted, liveOnly = false, startOpen = false }: { runner: RunnerApi; onStarted?: () => void; liveOnly?: boolean; startOpen?: boolean }) {
   const { settings, status, info } = runner;
   const open = status === "open" && info?.demo !== true;
   const [debates, setDebates] = useState<Debate[]>([]);
   const [local, setLocal] = useState<{ model: string } | null>(null);
   const [tick, setTick] = useState(0);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(startOpen);
   const [topic, setTopic] = useState("");
   const [cwd, setCwd] = useState("");
   const [picked, setPicked] = useState<Array<{ kind: Kind; model: string }>>([{ kind: "claude", model: "" }, { kind: "codex", model: "" }]);
@@ -94,6 +95,7 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
   }, [open, settings, tick, live]);
 
   if (!open) return null;
+  if (liveOnly && !live) return null;
 
   async function call<T>(path: string, body?: unknown): Promise<T | null> {
     setBusy(true);
@@ -130,9 +132,11 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
       <div className="flex items-center gap-2">
         <h2 className="font-medium">토론방</h2>
         <span className="truncate text-xs text-muted">CLI·로컬 모델·웹 AI가 함께 토론하고 결론을 개선</span>
-        <button className="btn ml-auto min-h-9 text-xs" onClick={() => setCreating(!creating)}>
-          {creating ? "닫기" : "새 토론"}
-        </button>
+        {!liveOnly && (
+          <button className="btn ml-auto min-h-9 text-xs" onClick={() => setCreating(!creating)}>
+            {creating ? "닫기" : "새 토론"}
+          </button>
+        )}
       </div>
 
       {creating && (

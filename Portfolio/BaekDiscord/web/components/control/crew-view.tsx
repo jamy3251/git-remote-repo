@@ -27,7 +27,8 @@ const usd = (n: number) => `$${n < 0.1 ? n.toFixed(3) : n.toFixed(2)}`;
  * The crew: one goal split into tasks, each routed to the AI best placed and cheapest for its role
  * (Claude, Codex, a local model, a web LLM by paste, or any MCP tool), sharing one board.
  */
-export function CrewView({ runner, className = "" }: { runner: RunnerApi; className?: string }) {
+/** liveOnly: shown while watching, only when some board still has work left (starting one belongs to step 2). */
+export function CrewView({ runner, className = "", liveOnly = false }: { runner: RunnerApi; className?: string; liveOnly?: boolean }) {
   const { settings, status, info, sessions, worklog } = runner;
   const open = status === "open" && info?.demo !== true;
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -54,7 +55,9 @@ export function CrewView({ runner, className = "" }: { runner: RunnerApi; classN
   const refresh = useCallback(() => setReload((n) => n + 1), []);
   const folders = useMemo(() => [...new Set([...sessions.map((s) => s.cwd), ...worklog.map((e) => e.worktree?.original ?? e.cwd)])].slice(0, 12), [sessions, worklog]);
   if (!open) return null;
-  const boards = load.state === "ready" ? load.boards : null;
+  const all = load.state === "ready" ? load.boards : null;
+  const boards = liveOnly ? (all?.filter(boardLive) ?? null) : all;
+  if (liveOnly && !boards?.length) return null;
   const members = load.state === "ready" ? load.members : [];
   const current = boards?.find((b) => b.root === pick) ?? boards?.[0] ?? null;
 
@@ -75,7 +78,7 @@ export function CrewView({ runner, className = "" }: { runner: RunnerApi; classN
       </header>
       {load.state === "loading" && <p className="px-3 py-6 text-center text-sm text-muted">읽는 중…</p>}
       {load.state === "error" && <p className="px-3 py-6 text-center text-sm text-danger">작업반을 읽지 못했습니다: {load.message}</p>}
-      {boards && (!current || newGoal) && <PlanForm runner={runner} folders={current ? [current.root, ...folders] : folders} onDone={() => (setNewGoal(false), refresh())} onCancel={current ? () => setNewGoal(false) : undefined} />}
+      {boards && !liveOnly && (!current || newGoal) && <PlanForm runner={runner} folders={current ? [current.root, ...folders] : folders} onDone={() => (setNewGoal(false), refresh())} onCancel={current ? () => setNewGoal(false) : undefined} />}
       {current && !newGoal && <Board key={current.root} b={current} members={members} runner={runner} onChanged={refresh} onNewGoal={() => setNewGoal(true)} />}
       {members.length > 0 && <Roster members={members} />}
     </section>
@@ -387,4 +390,9 @@ function Roster({ members }: { members: Member[] }) {
       </p>
     </details>
   );
+}
+
+/** Work is still under way on this board: being split, or a task neither finished nor skipped. */
+function boardLive(b: CrewBoard): boolean {
+  return b.planning || b.tasks.some((t) => t.status !== "done" && t.status !== "skipped");
 }

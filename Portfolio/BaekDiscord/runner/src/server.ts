@@ -444,7 +444,20 @@ export function createRunnerServer(cfg: RunnerConfig) {
     playbook: (q) => playbook.search(q, 5),
     liveFolders: () => listFolder(cfg.cwdRoot, null, folderContext()).live,
     overlaps: (cwd) => findOverlaps(cwd, sessions.list(), cfg.cwdRoot),
-    extraTools: () => ({ ...control.chatTools(), ...(insight ? insight.chatTools() : {}) }),
+    extraTools: () => ({
+      ...control.chatTools(),
+      ...(insight ? insight.chatTools() : {}),
+      ...picture.chatTools(),
+      debate_start: {
+        doc: 'debate_start {"topic":"주제(코드를 보고 판단할 것까지)","cwd":"프로젝트 폴더","who":["claude","codex","local"],"rounds":2} — AI 여럿에게 같은 주제로 토론시켜 합의·갈린 점·결론·할 일을 냄. "토론시켜", "의견 들어 보자", "어느 쪽이 나아"에. 갈린 것은 안건으로 올릴 수 있음.',
+        run: (a: Record<string, unknown>) => {
+          const kinds = (Array.isArray(a.who) ? a.who : ["claude", "codex"]).filter((k): k is string => typeof k === "string" && ["claude", "codex", "local"].includes(k)).slice(0, 4);
+          const d = debates.start({ topic: a.topic, cwd: sessions.resolveCwd(typeof a.cwd === "string" ? a.cwd : undefined), participants: (kinds.length ? kinds : ["claude", "codex"]).map((kind) => ({ kind })), rounds: a.rounds });
+          supervisor.log("action", null, "chat", `토론 시작 ${d.id}(관제 AI): ${d.participants.map((p) => p.label).join(" · ")} — ${d.topic.split("\n")[0].slice(0, 60)}`);
+          return `토론을 열었습니다(${d.id}): ${d.participants.map((p) => p.label).join(" · ")}. 작업 중 페이지에서 진행이 보이고, 끝나면 정리가 나옵니다.`;
+        },
+      },
+    }),
     doctor: {
       status: async () => {
         await doctor.scan();
@@ -1048,7 +1061,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
           kind: "decision",
           title: "기획 기준 정하기",
           why: "방에서 AI에게 물었지만 기획 기준이 비어 있어 관제 AI가 프로젝트를 설명하지 못했습니다",
-          how: "관제 화면 1. 정하기 → 'README와 커밋으로 초안 만들기'를 누르고, 틀린 줄을 고친 뒤 저장하세요. 저장해야 친구와 친구의 AI가 봅니다. 끝나면 '해 둠'",
+          how: "관제 화면 왼쪽 '기획 기준' 페이지를 열면 README와 커밋으로 초안이 저절로 만들어집니다. , 틀린 줄을 고친 뒤 저장하세요. 저장해야 친구와 친구의 AI가 봅니다. 끝나면 '해 둠'",
           from: "DevHub",
           fromKind: "system",
         });

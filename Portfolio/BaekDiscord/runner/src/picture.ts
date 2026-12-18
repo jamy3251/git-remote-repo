@@ -126,6 +126,41 @@ export class Picture {
     }
   }
 
+  /** What the control AI can start from plain words: read the charter, check a plan against it, put a choice to a vote. */
+  chatTools(): Record<string, { doc: string; run: (a: Record<string, unknown>) => Promise<string> | string }> {
+    const rootOf = (a: Record<string, unknown>) => this.d.root(typeof a.root === "string" ? a.root : typeof a.cwd === "string" ? a.cwd : undefined);
+    return {
+      charter_read: {
+        doc: 'charter_read {"root":"프로젝트 폴더"} — 기획 기준(대주제·확정 기획·기술 스택·맡은 사람)을 읽음. 방향·범위·"뭘 만들기로 했지"에 답하기 전에.',
+        run: (a) => {
+          const c = readCharter(rootOf(a));
+          return c ? charterBlock(c, { mcp: false }) : "이 프로젝트에는 아직 기획 기준이 없습니다. 기획 기준 페이지에서 README와 커밋으로 초안을 만들 수 있다고 알려 주세요.";
+        },
+      },
+      align_check: {
+        doc: 'align_check {"root":"...","text":"하려는 일(목표와 방법)","files":["선택: 고칠 파일"]} — 하려는 일이 기획 기준에 맞는지 점검(확정 기획과 어긋남·범위 넓힘·쓰지 않기로 한 것·남이 맡은 곳). 큰 일을 맡기기 전, "기준에 맞아?"에.',
+        run: async (a) => {
+          const text = clip(a.text, 4000);
+          if (!text) return "점검할 일을 text로 주세요";
+          const files = Array.isArray(a.files) ? a.files.map((f) => clip(f, 300)).filter(Boolean).slice(0, 50) : [];
+          const r = await this.check(rootOf(a), { what: text.split("\n")[0].slice(0, 200), text, files, who: "관제 AI" }, this.d.allowAi());
+          return r ? `${ALIGN_LABEL[r.result.verdict]}\n${r.text}` : "이 프로젝트에는 기획 기준이 없어 점검할 수 없습니다.";
+        },
+      },
+      agenda_propose: {
+        doc: 'agenda_propose {"root":"...","title":"한 문장 질문","why":"왜 지금 정해야 하나","options":[{"label":"...","pros":["..."],"cons":["..."]}],"recommended":0,"recommendedWhy":"..."} — 안건 올리기: 방향이 갈리거나 기준을 바꿔야 할 때 선택지 2~4개로 투표에 부침. 결정은 사람이. "투표하자", "어느 쪽으로 할지 정하자"에.',
+        run: (a) => {
+          const root = rootOf(a);
+          const x = this.agenda.create(root, { ...(a as unknown as AgendaDraft), voters: this.d.people(root) }, "관제 AI", "ai");
+          this.d.log(`안건 올라옴(${path.basename(root)}): ${x.title} — 관제 AI (AI)`);
+          this.d.notice?.(root, `${aiName("관제 AI")} 안건을 올림: ${x.title}`);
+          this.d.alert(`agenda:${x.id}`, `투표할 안건: ${x.title} (${path.basename(root)})`);
+          return `안건을 올렸습니다(${x.id}): ${x.title}. 사람이 투표해 정할 때까지 그 부분은 진행하지 않습니다.`;
+        },
+      },
+    };
+  }
+
   /** In front of a session's instruction. */
   promptBlock(root: string): string {
     return charterBlock(readCharter(root));

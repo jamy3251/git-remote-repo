@@ -2,14 +2,20 @@
 
 import { useDraft } from "@/lib/use-draft";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatTurn, CrossReview, SessionInfo, WorkLogEntry } from "@/lib/runner/protocol";
+import type { AlertRecord, ChatTurn, CrossReview, SessionInfo, WorkLogEntry } from "@/lib/runner/protocol";
+import { runnerFetch } from "@/lib/runner/settings";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { needsAttention, shortPath, stateMeta, sessionTitle } from "./labels";
+import { PlusButton } from "./room-view";
 
 interface Props {
   runner: RunnerApi;
   onOpenTerminal: (id: string) => void;
   onOpenLog?: () => void;
+  /** "+" next to the composer and "/" typed first: pick something other than talking. */
+  onCommand?: () => void;
+  /** Shown above the timeline: what came up by itself and waits for a person. */
+  top?: React.ReactNode;
   className?: string;
 }
 
@@ -17,7 +23,8 @@ type Item =
   | { kind: "turn"; ts: number; key: string; turn: ChatTurn }
   | { kind: "started"; ts: number; key: string; session: SessionInfo }
   | { kind: "finished"; ts: number; key: string; entry: WorkLogEntry }
-  | { kind: "reviewed"; ts: number; key: string; entry: WorkLogEntry; review: CrossReview };
+  | { kind: "reviewed"; ts: number; key: string; entry: WorkLogEntry; review: CrossReview }
+  | { kind: "alert"; ts: number; key: string; alert: AlertRecord };
 
 const QUICK = ["지금 켜진 폴더랑 상태 알려줘", "오늘 끝난 작업 정리해줘", "입력 기다리는 세션 처리해줘"];
 const DAY = 24 * 3600_000;
@@ -30,13 +37,14 @@ function clock(ts: number): string {
  * Messenger-style control: talk to the control AI, and see sessions start, finish and ask for
  * input in the same timeline. Sessions waiting for a human stay pinned above the composer.
  */
-export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Props) {
+export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, className = "" }: Props) {
   const { chat, chatBusy, supervisor, status, sessions, worklog } = runner;
   const [text, setText] = useDraft("feed:chat");
   const [confirm, setConfirm] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const noBrain = supervisor?.brain === "heuristic";
   const [since] = useState(() => Date.now() - DAY);
+  const alerts = useAlerts(runner);
 
   const items = useMemo<Item[]>(() => {
     const out: Item[] = chat.map((t) => ({ kind: "turn", ts: t.ts, key: `t${t.id}`, turn: t }));
@@ -45,8 +53,10 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Prop
       if (e.endedAt >= since) out.push({ kind: "finished", ts: e.endedAt, key: `f${e.id}`, entry: e });
       for (const r of e.reviews ?? []) if (r.endedAt && r.endedAt >= since) out.push({ kind: "reviewed", ts: r.endedAt, key: `r${r.sessionId}`, entry: e, review: r });
     }
+    // What the runner noticed by itself (off the charter, patrol, usage, vote deadlines, a duet checkpoint…).
+    for (const a of alerts.list) if (a.at >= since) out.push({ kind: "alert", ts: a.at, key: `a${a.id}`, alert: a });
     return out.sort((a, b) => a.ts - b.ts).slice(-150);
-  }, [chat, sessions, worklog, since]);
+  }, [chat, sessions, worklog, since, alerts.list]);
 
   const pinned = sessions.filter((s) => s.status === "running" && needsAttention(s));
 
@@ -65,6 +75,7 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Prop
 
   return (
     <section className={`flex min-h-0 flex-col ${className}`}>
+      {top}
       <div ref={listRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-3">
         {items.length === 0 && (
           <div className="mx-auto max-w-sm py-10 text-center text-sm text-muted">
@@ -87,6 +98,8 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Prop
                 <span className="text-foreground">{sessionTitle(it.session)}</span> 시작 · <span className="font-mono">{shortPath(it.session.cwd, 28)}</span>
               </button>
             </Notice>
+          ) : it.kind === "alert" ? (
+            <Alert key={it.key} alert={it.alert} onAck={alerts.ack} />
           ) : it.kind === "finished" ? (
             <Finished key={it.key} entry={it.entry} onOpenLog={onOpenLog} />
           ) : (
@@ -126,11 +139,12 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Prop
             submit();
           }}
         >
+          {onCommand && <PlusButton onClick={onCommand} />}
           <textarea
             className="input max-h-32 min-h-11 flex-1 resize-none py-2.5 text-[16px] leading-snug"
             rows={1}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => (onCommand && e.target.value === "/" ? (setText(""), onCommand()) : setText(e.target.value))}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia("(pointer: fine)").matches) {
                 e.preventDefault();
@@ -158,6 +172,54 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, className = "" }: Prop
         </div>
       </div>
     </section>
+  );
+}
+
+/** Alerts the runner raised on its own, read every half minute; a person marks them seen right in the timeline. */
+function useAlerts(runner: RunnerApi) {
+  const { settings, status, info } = runner;
+  const [list, setList] = useState<AlertRecord[]>([]);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (status !== "open" || info?.demo) return;
+    let stale = false;
+    const read = () =>
+      runnerFetch<{ alerts: AlertRecord[] }>(settings, "/alerts")
+        .then((r) => !stale && setList(r.alerts))
+        .catch(() => undefined);
+    void read();
+    const t = setInterval(read, 30_000);
+    return () => {
+      stale = true;
+      clearInterval(t);
+    };
+  }, [settings, status, info?.demo, tick]);
+  const ack = (id: string) =>
+    void runnerFetch(settings, "/alerts/ack", { method: "POST", body: JSON.stringify({ id }) })
+      .then(() => setTick((n) => n + 1))
+      .catch(() => undefined);
+  return { list, ack };
+}
+
+function Alert({ alert: a, onAck }: { alert: AlertRecord; onAck: (id: string) => void }) {
+  const high = a.level === "high";
+  return (
+    <div className="flex justify-start">
+      <div className={`max-w-[92%] rounded-lg border px-3 py-2 ${a.ackedAt ? "border-border opacity-70" : high ? "border-warn/50" : "border-border"} bg-surface-2`}>
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className={`shrink-0 ${high && !a.ackedAt ? "text-warn" : "text-muted"}`}>DevHub가 알아챔</span>
+          <span className="shrink-0 text-muted">{clock(a.at)}</span>
+          {a.ackedAt ? (
+            <span className="ml-auto shrink-0 text-muted">확인함</span>
+          ) : (
+            <button className="ml-auto shrink-0 text-accent hover:underline" onClick={() => onAck(a.id)}>
+              확인함
+            </button>
+          )}
+        </div>
+        <p className="mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-snug text-foreground/90">{a.text}</p>
+      </div>
+    </div>
   );
 }
 

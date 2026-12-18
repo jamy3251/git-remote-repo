@@ -27,7 +27,8 @@ import { DemoBanner } from "@/components/control/demo-banner";
 import { NewTaskForm, type TaskDraft } from "@/components/control/new-task-form";
 import { SessionCard } from "@/components/control/session-card";
 import { OverlapDialog } from "@/components/control/overlap-dialog";
-import { RoomView } from "@/components/control/room-view";
+import { NewRoom, ProjectRoom, roomBusy, roomWaiting, useCrew } from "@/components/control/room-view";
+import { Feed } from "@/components/control/feed";
 import { WorkLogView, type DraftRequest } from "@/components/control/worklog-view";
 import { TerminalScreen } from "@/components/control/terminal-screen";
 import { EventLog } from "@/components/control/event-log";
@@ -68,73 +69,94 @@ import { needsAttention, policyLabel, policyOptions } from "@/components/control
 
 type Filter = "all" | "running" | "attention";
 /**
- * One flow, the same on a phone and a PC: decide what to build, hand it to the AIs, watch them, check what they
- * changed, keep what was learned. Each step opens on its one main tool; the rest sit under it as "when you need to…".
- * Settings are not a step.
+ * Laid out like a chat app. On the left, places to talk (the control AI, one room per project) and four pages that
+ * fill by themselves as work moves: what we build, what runs now, what waits for you, what was done. Anything else
+ * is picked from "+" (or "/" typed in a composer) and opens beside the conversation. Nothing is a list to browse.
  */
-type Tab = "plan" | "assign" | "watch" | "review" | "record" | "settings";
-const STEPS: Array<{ id: Exclude<Tab, "settings">; n: number; label: string; lead: string; next?: { tab: Tab; label: string } }> = [
-  { id: "plan", n: 1, label: "정하기", lead: "무엇을 왜 만드는지 한 장으로 정합니다. 모든 AI가 이 글을 먼저 읽고, 벗어나면 사람에게 묻습니다.", next: { tab: "assign", label: "정한 대로 맡기기" } },
-  { id: "assign", n: 2, label: "맡기기", lead: "관제 AI에게 말로 시키면 알맞은 AI를 골라 세션을 띄웁니다.", next: { tab: "watch", label: "맡긴 일 지켜보기" } },
-  { id: "watch", n: 3, label: "지켜보기", lead: "지금 도는 AI와 사람을 기다리는 곳만 봅니다. 막히면 여기서 답합니다.", next: { tab: "review", label: "끝난 일 확인하기" } },
-  { id: "review", n: 4, label: "확인하기", lead: "AI가 바꾼 것을 읽고 동의한 것만 합칩니다.", next: { tab: "record", label: "한 일 남기기" } },
-  { id: "record", n: 5, label: "남기기", lead: "끝난 세션과 인계 기록이 쌓입니다. 다음 사람과 다음 AI가 여기서 이어받습니다.", next: { tab: "plan", label: "다음 방향 정하기" } },
-];
-/** Where each tool lives in the flow, and the situation it is for, in the words a person would use. */
-type Place = { tab: Tab; when: string };
-type Section = "webai" | "invite" | "charter" | "agenda" | "sync" | "structure" | "sidework" | "nodes" | "trouble" | "shelves" | "duet" | "inbox" | "team" | "access" | "git" | "news" | "library" | "kmap" | "activity" | "identity" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Page = "charter" | "work" | "review" | "record" | "settings";
+type View = { kind: "chat"; room: string } | { kind: "page"; page: Page };
+type Section = "debate" | "crew" | "webai" | "invite" | "charter" | "agenda" | "sync" | "structure" | "sidework" | "nodes" | "trouble" | "shelves" | "duet" | "inbox" | "team" | "access" | "git" | "news" | "library" | "kmap" | "activity" | "identity" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
-const PLACE: Record<Section, Place> = {
-  // 1 정하기
-  charter: { tab: "plan", when: "무엇을 왜 만드는지 정하기" },
-  agenda: { tab: "plan", when: "방향이 갈려서 같이 고를 때" },
-  sync: { tab: "plan", when: "서로 생각이 같은지 맞춰 볼 때" },
-  research: { tab: "plan", when: "정하기 전에 근거를 모을 때" },
-  pm: { tab: "plan", when: "프로젝트 방향과 팀이 기억할 것을 적어 둘 때" },
-  invite: { tab: "plan", when: "친구를 불러 같이 정할 때" },
-  team: { tab: "plan", when: "새 팀원이 들어왔을 때" },
-  // 2 맡기기
-  new: { tab: "assign", when: "폴더·AI·권한을 직접 골라 시작할 때" },
-  duet: { tab: "assign", when: "밤새 맡기고 자리를 비울 때" },
-  takeover: { tab: "assign", when: "다른 AI가 하던 대화를 이어서 시킬 때" },
-  webai: { tab: "assign", when: "claude.ai·ChatGPT 웹 채팅에 시킬 때" },
-  issues: { tab: "assign", when: "GitHub 이슈를 그대로 맡길 때" },
-  sidework: { tab: "assign", when: "남는 토큰으로 빈 곳을 조사시킬 때" },
-  nodes: { tab: "assign", when: "쉬는 PC·공기계에 시험·빌드를 맡길 때" },
-  // 3 지켜보기
-  control: { tab: "watch", when: "전부 멈추거나 비용 한도를 정할 때" },
-  usage: { tab: "watch", when: "토큰이 얼마나 남았는지 볼 때" },
-  events: { tab: "watch", when: "러너가 무엇을 했는지 하나하나 볼 때" },
-  // 4 확인하기
-  inbox: { tab: "review", when: "AI가 남긴 변경에 동의하기" },
-  reports: { tab: "review", when: "여러 AI가 고친 것을 한 보고서로 읽을 때" },
-  preview: { tab: "review", when: "바뀐 화면을 PC·폰으로 찍어 볼 때" },
-  git: { tab: "review", when: "이 줄은 왜 바뀌었나, 브랜치·CI를 볼 때" },
-  identity: { tab: "review", when: "누가(사람·AI) 쓴 커밋인지 확인할 때" },
-  // 5 남기기
-  log: { tab: "record", when: "끝난 세션과 인계 기록" },
-  playbook: { tab: "record", when: "푼 문제를 다음에 또 쓰게 적어 둘 때" },
-  trouble: { tab: "record", when: "아직 못 푼 문제를 같이 기록할 때" },
-  minutes: { tab: "record", when: "토론·대화에서 결정과 할 일을 뽑을 때" },
-  knowledge: { tab: "record", when: "예전에 정한 것을 물어볼 때" },
-  library: { tab: "record", when: "hwp·pdf·노션 같은 자료를 넣어 둘 때" },
-  shelves: { tab: "record", when: "문서가 낡았거나 겹치는지 볼 때" },
-  kmap: { tab: "record", when: "문서 없는 코드를 찾을 때" },
-  structure: { tab: "record", when: "브랜치마다 폴더 구조가 다를 때" },
-  skills: { tab: "record", when: "잘 된 방법을 스킬로 나눌 때" },
-  story: { tab: "record", when: "그동안 누가 무엇을 해 왔는지 볼 때" },
-  activity: { tab: "record", when: "오늘 한 일과 내 작업 방식을 돌아볼 때" },
-  // 설정
-  remote: { tab: "settings", when: "폰이나 밖에서 들어오기" },
-  notify: { tab: "settings", when: "알림 받을 곳" },
-  supervisor: { tab: "settings", when: "관제 AI가 얼마나 스스로 답할지" },
-  access: { tab: "settings", when: "사람마다 접속 권한과 공유 링크" },
-  agents: { tab: "settings", when: "밖의 AI가 DevHub를 쓰게 하기" },
-  products: { tab: "settings", when: "이 PC의 프로젝트 목록" },
-  news: { tab: "settings", when: "내 프로젝트에 맞춘 소식" },
-  connection: { tab: "settings", when: "러너 주소와 토큰" },
-  app: { tab: "settings", when: "홈 화면에 앱으로 추가" },
-};
+/** These are pages, not things to open beside the conversation. */
+const PAGE_OF: Partial<Record<Section, Page>> = { charter: "charter", inbox: "review", log: "record" };
+
+const PAGES: Array<{ id: Exclude<Page, "settings">; label: string; lead: string }> = [
+  { id: "charter", label: "기획 기준", lead: "무엇을 왜 만드는지. 모든 AI가 이 글을 먼저 읽고, 벗어나면 사람에게 묻습니다." },
+  { id: "work", label: "작업 중", lead: "지금 도는 AI와 사람을 기다리는 곳. 끝나면 확인할 것으로 넘어갑니다." },
+  { id: "review", label: "확인할 것", lead: "AI가 바꾼 것. 동의한 것만 합칩니다." },
+  { id: "record", label: "기록", lead: "끝난 세션과 인계 기록. 다음 사람과 다음 AI가 여기서 이어받습니다." },
+];
+
+/** What "+" offers, by the moment it belongs to. Each says what you do, not what the feature is called. */
+const ACTIONS: Array<{ group: string; items: Array<{ id: Section; label: string; hint: string }> }> = [
+  {
+    group: "같이 정하기",
+    items: [
+      { id: "agenda", label: "투표 올리기", hint: "방향이 갈릴 때 선택지마다 장단점을 놓고" },
+      { id: "debate", label: "AI끼리 토론시키기", hint: "Claude·Codex·로컬 모델의 의견을 듣고 결론을 안건으로" },
+      { id: "research", label: "근거 조사시키기", hint: "학술·GitHub·웹·내 프로젝트에서" },
+      { id: "sync", label: "생각 맞춰 보기", hint: "같은 질문에 각자 답하고 비교" },
+      { id: "invite", label: "친구 초대하기", hint: "링크 하나로 우리 방에, 친구의 AI도 함께" },
+      { id: "team", label: "새 팀원 맞이하기", hint: "지금 진행·첫 할 일·버디를 정리" },
+      { id: "pm", label: "방향·팀 기억 적기", hint: "프로젝트 PM" },
+    ],
+  },
+  {
+    group: "맡기기",
+    items: [
+      { id: "crew", label: "여러 AI에게 나눠 맡기기", hint: "목표를 나눠 역할마다 맞는 AI가" },
+      { id: "duet", label: "맡겨 두고 자리 비우기", hint: "중요한 순간에만 확인을 기다림" },
+      { id: "new", label: "직접 골라 세션 시작", hint: "폴더·AI·권한을 고름" },
+      { id: "takeover", label: "하던 대화 이어받기", hint: "다른 AI의 대화·기억 그대로" },
+      { id: "webai", label: "웹 AI에 붙여 넣기로", hint: "claude.ai·ChatGPT·Gemini와 묶음 주고받기" },
+      { id: "issues", label: "GitHub 이슈 맡기기", hint: "라벨 붙은 이슈를 승인하면 시작" },
+      { id: "nodes", label: "쉬는 기기에 맡기기", hint: "다른 PC·공기계가 시험·빌드" },
+      { id: "sidework", label: "남는 토큰으로 조사", hint: "한도가 남을 때 읽기 전용으로" },
+    ],
+  },
+  {
+    group: "살피기",
+    items: [
+      { id: "reports", label: "변경 보고서 읽기", hint: "여러 AI가 고친 것을 한 번에" },
+      { id: "preview", label: "화면 찍어 보기", hint: "PC·폰 크기로" },
+      { id: "git", label: "깃·CI 보기", hint: "이 줄은 왜 · 브랜치 · 릴리스 노트" },
+      { id: "identity", label: "누가 쓴 변경인지", hint: "사람·AI · 서명" },
+      { id: "control", label: "전부 멈추기·비용 한도", hint: "총괄 통제 · 막힘 레이더" },
+      { id: "usage", label: "토큰 남은 양", hint: "이 PC의 Claude Code·Codex" },
+      { id: "events", label: "러너가 한 일", hint: "이벤트 하나하나" },
+    ],
+  },
+  {
+    group: "남기기·찾기",
+    items: [
+      { id: "knowledge", label: "예전에 정한 것 묻기", hint: "프로젝트 지식" },
+      { id: "minutes", label: "회의록 만들기", hint: "대화에서 결정·할 일·남은 질문" },
+      { id: "playbook", label: "푼 문제 적어 두기", hint: "난제 해결 사전" },
+      { id: "trouble", label: "못 푼 문제 같이 적기", hint: "트러블슈팅 노트" },
+      { id: "library", label: "자료 넣기", hint: "hwp·pdf·docx·노션" },
+      { id: "shelves", label: "문서 정리 상태", hint: "낡은 글 · 겹치는 글 · 문서와 코드 대조" },
+      { id: "kmap", label: "지식 지도", hint: "문서 없는 코드 · 낡을 수 있는 문서" },
+      { id: "structure", label: "폴더 구조 맞추기", hint: "브랜치마다 다른 구조" },
+      { id: "skills", label: "스킬 나누기", hint: "SKILL.md" },
+      { id: "story", label: "기여 나무 보기", hint: "누가 무엇을 해 왔나" },
+      { id: "activity", label: "오늘 한 일 돌아보기", hint: "활동 기록 · 내 작업 방식" },
+      { id: "news", label: "오늘 볼 소식", hint: "내 의존성의 보안 공지 · 새 판" },
+    ],
+  },
+];
+
+const SETTINGS: Array<{ id: Section; label: string }> = [
+  { id: "remote", label: "폰·밖에서 들어오기" },
+  { id: "notify", label: "알림" },
+  { id: "supervisor", label: "관제 AI" },
+  { id: "access", label: "계정과 공유" },
+  { id: "agents", label: "밖의 AI 연결" },
+  { id: "products", label: "이 PC의 프로젝트" },
+  { id: "connection", label: "러너 연결" },
+  { id: "app", label: "앱 설치" },
+];
+
+const LABEL: Partial<Record<Section, string>> = Object.fromEntries([...ACTIONS.flatMap((g) => g.items.map((x) => [x.id, x.label])), ...SETTINGS.map((x) => [x.id, x.label])]);
 
 const DESKTOP = "(min-width: 1024px)";
 
@@ -154,9 +176,14 @@ export function ControlView() {
   const runner = useRunner();
   const attention = useAttention(runner);
   const desktop = useIsDesktop();
+  const crew = useCrew(runner);
+  const waiting = useInboxCount(runner);
   const fromUrl = typeof window !== "undefined" && !!new URLSearchParams(window.location.search).get("cwd");
-  const [tab, setTab] = useState<Tab>(fromUrl ? "assign" : "assign");
-  const [section, setSection] = useState<Section | null>(fromUrl ? "new" : null);
+  const [view, setView] = useState<View>({ kind: "chat", room: "관제" });
+  const [peek, setPeek] = useState<Section | null>(fromUrl ? "new" : null);
+  const [menu, setMenu] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const [setting, setSetting] = useState<Section>("remote");
   const [termId, setTermId] = useState<string | null>(null);
   // `/control?cwd=...` (from the products page) opens the new-task form on that folder.
   const [draft, setDraft] = useState<TaskDraft | null>(() => {
@@ -166,11 +193,24 @@ export function ControlView() {
   const [playbookDraft, setPlaybookDraft] = useState<PlaybookInput | null>(null);
   const termSession = termId ? runner.sessions.find((s) => s.id === termId) : undefined;
 
+  const go = (v: View) => {
+    setView(v);
+    setDrawer(false);
+  };
+  const page = (p: Page) => go({ kind: "page", page: p });
   const openSection = (s: Section) => {
-    setTab(PLACE[s].tab);
-    setSection(s);
-    // Asked for from elsewhere (a bar, a link): bring it into view, not just open it below the fold.
-    setTimeout(() => document.getElementById(`section-${s}`)?.scrollIntoView({ block: "start" }), 50);
+    setMenu(false);
+    const p = PAGE_OF[s];
+    if (p) return page(p);
+    if (SETTINGS.some((x) => x.id === s)) {
+      setSetting(s);
+      return page("settings");
+    }
+    setPeek(s);
+  };
+  const toWork = () => {
+    setPeek(null);
+    page("work");
   };
   const fromProduct = (d: ProductDraft) => {
     setDraft({ ...d, nonce: Date.now() });
@@ -185,6 +225,18 @@ export function ControlView() {
     openSection("playbook");
   };
 
+  // Ctrl+K anywhere opens the same menu as "+".
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setMenu((m) => !m);
+      }
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
+
   const sections: Array<{ id: Section; title: string; hint: string; body: React.ReactNode }> = [
     { id: "invite", title: "친구 초대 · 우리 방", hint: "링크 하나로 들어와 같이 대화하고 투표, 친구의 AI도 함께", body: <InviteView runner={runner} /> },
     { id: "charter", title: "기획 기준", hint: "대주제 · 확정 기획 · 기술 스택 공지 · 맡은 사람 · 기준에서 벗어난 작업에 답하기", body: <CharterView runner={runner} /> },
@@ -192,6 +244,8 @@ export function ControlView() {
     { id: "sync", title: "생각 맞추기", hint: "같은 질문에 각자 답하고 비교 · 시키는 방향 비교 · 기준에서 나온 제안", body: <SyncView runner={runner} /> },
     { id: "duet", title: "듀엣 · 맡겨 두기", hint: "크든 작든 맡기고 자리를 비우면 계속 진행, 중요한 순간에만 확인을 기다림", body: <DuetView runner={runner} onOpenInbox={() => openSection("inbox")} /> },
     { id: "inbox", title: "결재함", hint: "AI가 남긴 변경 · 한꺼번에 동의 · 확인 안 한 알림 · 성적표", body: <InboxView runner={runner} onOpenReports={() => openSection("reports")} /> },
+    { id: "debate", title: "토론방", hint: "CLI·로컬 모델·웹 AI가 함께 토론하고 결론을 안건으로", body: <DebateView runner={runner} onStarted={() => toWork()} startOpen /> },
+    { id: "crew", title: "작업반", hint: "목표를 나눠 역할마다 맞는 AI 중 가장 싼 쪽이 맡음", body: <CrewView runner={runner} /> },
     { id: "research", title: "목적 맞춤 조사", hint: "목적을 적으면 질문을 나눠 학술·GitHub·웹·내 프로젝트에서 근거를 모아 정리", body: <ResearchView runner={runner} /> },
     { id: "team", title: "팀과 합류 안내", hint: "사람을 추가하면 관제 AI가 지금 진행·지금까지 한 일·코드 지도·첫 할 일·버디를 정리, 결재함에 검토자 추천", body: <TeamView runner={runner} /> },
     { id: "access", title: "계정과 공유", hint: "사람마다 단계 있는 접속 토큰 · 한 일은 그 사람 이름으로 · 만료되는 읽기 전용 링크", body: <AccessView runner={runner} /> },
@@ -219,8 +273,8 @@ export function ControlView() {
     { id: "knowledge", title: "프로젝트 지식", hint: "예전에 정한 것 묻기 · 안내 페이지", body: <KnowledgeView runner={runner} /> },
     { id: "minutes", title: "회의록", hint: "토론·작업반 대화·붙여 넣은 글 → 결정·할 일·남은 질문", body: <MinutesView runner={runner} /> },
     { id: "skills", title: "스킬 공유", hint: "사람과 AI가 함께 고치는 SKILL.md", body: <SkillsView runner={runner} /> },
-    { id: "new", title: "새 작업", hint: "세션 하나를 세부 설정으로 시작", body: <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => setTab("watch")} /> },
-    { id: "takeover", title: "이어받기", hint: "다른 AI가 하던 대화·기억 그대로", body: <TakeoverView runner={runner} onStarted={() => setTab("watch")} /> },
+    { id: "new", title: "새 작업", hint: "세션 하나를 세부 설정으로 시작", body: <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => toWork()} /> },
+    { id: "takeover", title: "이어받기", hint: "다른 AI가 하던 대화·기억 그대로", body: <TakeoverView runner={runner} onStarted={() => toWork()} /> },
     { id: "webai", title: "웹 AI와 붙여 넣기로", hint: "커넥터 없이 claude.ai·ChatGPT·Gemini와 묶음을 주고받아 고친 파일·인계 기록·부탁을 읽어 들임", body: <WebAiRelay runner={runner} onReports={() => openSection("reports")} /> },
     {
       id: "log",
@@ -256,134 +310,259 @@ export function ControlView() {
     { id: "app", title: "앱 설치", hint: "홈 화면에 추가", body: <AppPanel /> },
   ];
   const byId = new Map(sections.map((x) => [x.id, x]));
-  /** One tool, folded, under the step it belongs to: titled by when you would reach for it. */
-  const tool = (id: Section) => {
-    const x = byId.get(id)!;
-    return (
-      <section key={id} id={`section-${id}`} className="card scroll-mt-3">
-        <button className="flex min-h-12 w-full items-center gap-2 px-3 text-left" aria-expanded={section === id} onClick={() => setSection(section === id ? null : id)}>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm">{PLACE[id].when}</span>
-            <span className="block truncate text-xs text-muted">{x.title}</span>
-          </span>
-          <span className="shrink-0 text-xs text-muted">{section === id ? "접기" : "열기"}</span>
-        </button>
-        {section === id && <div className="border-t border-border p-3">{x.body}</div>}
-      </section>
-    );
-  };
-  /** The step's main tool, open without a click. */
-  const main = (id: Section) => (
-    <section id={`section-${id}`} className="card scroll-mt-3 p-3">
-      {byId.get(id)!.body}
-    </section>
-  );
-  const others = (t: Tab, skip: Section[] = []) => {
-    const list = (Object.keys(PLACE) as Section[]).filter((id) => PLACE[id].tab === t && !skip.includes(id) && byId.has(id));
-    return list.length ? (
-      <div className="space-y-2">
-        <h3 className="px-1 pt-2 text-xs font-medium text-muted">필요할 때</h3>
-        {list.map(tool)}
-      </div>
-    ) : null;
-  };
-  const step = STEPS.find((x) => x.id === tab);
-  const stepHead = step && (
-    <div className="px-1">
-      <h2 className="text-base font-semibold">
-        <span className="mr-1.5 text-muted">{step.n}</span>
-        {step.label}
-      </h2>
-      <p className="text-xs text-muted">{step.lead}</p>
-    </div>
-  );
-  const stepNext = step?.next && (
-    <button className="btn mt-2 min-h-11 w-full justify-between" onClick={() => setTab(step.next!.tab)}>
-      <span className="text-xs text-muted">다음</span>
-      <span>{step.next.label}</span>
-    </button>
-  );
-  const page = (body: React.ReactNode) => (
-    <div className="h-full space-y-3 overflow-y-auto px-3 py-3">
-      {stepHead}
-      {body}
-      {stepNext}
-    </div>
-  );
 
-  const content = (
+  const running = runner.sessions.filter((s) => s.status === "running").length;
+  const stuck = runner.sessions.filter((s) => s.status === "running" && needsAttention(s)).length;
+  /** Things that came up by themselves and wait for a person, shown where you already are. */
+  const needs = (
     <>
-      {tab === "plan" &&
-        page(
-          <>
-            {main("charter")}
-            {others("plan", ["charter"])}
-          </>,
-        )}
-      {tab === "assign" && (
-        <div className="flex h-full flex-col">
-          <AsksBar runner={runner} onOpen={() => openSection("control")} />
-          <div className="min-h-0 flex-1">
-            <RoomView runner={runner} onOpenTerminal={setTermId} onOpenLog={() => openSection("log")} />
-          </div>
-          <details className="border-t border-border">
-            <summary className="flex min-h-11 cursor-pointer items-center px-3 text-xs text-muted">말 대신 다른 방법으로 맡기기 · 밤새 맡기기 · 다른 AI가 하던 일 이어받기</summary>
-            <div className="max-h-[50vh] space-y-2 overflow-y-auto px-3 pb-3">{others("assign")}</div>
-          </details>
-        </div>
-      )}
-      {tab === "watch" &&
-        page(
-          <>
-            <DoctorBar runner={runner} onOpenTerminal={setTermId} />
-            <CatchupBar runner={runner} />
-            <QueueBar runner={runner} />
-            <SessionsSection runner={runner} />
-            <LinksBar runner={runner} onOpenTerminal={setTermId} />
-            <DebateView runner={runner} />
-            <CrewView runner={runner} />
-            <Link href="/control/office" className="card flex min-h-10 items-center gap-2 px-3 py-2.5 text-sm hover:bg-surface-2">
-              <span className="font-medium">AI 사무실</span>
-              <span className="min-w-0 flex-1 truncate text-xs text-muted">AI들이 하는 일을 3D 사무실로 보기</span>
-            </Link>
-            {others("watch")}
-          </>,
-        )}
-      {tab === "review" &&
-        page(
-          <>
-            {main("inbox")}
-            {others("review", ["inbox"])}
-          </>,
-        )}
-      {tab === "record" &&
-        page(
-          <>
-            {main("log")}
-            {others("record", ["log"])}
-          </>,
-        )}
-      {tab === "settings" && (
-        <div className="h-full space-y-2 overflow-y-auto px-3 py-3">
-          <h2 className="px-1 text-base font-semibold">설정</h2>
-          {(Object.keys(PLACE) as Section[]).filter((id) => PLACE[id].tab === "settings").map(tool)}
-        </div>
+      <AsksBar runner={runner} onOpen={() => openSection("control")} />
+      {waiting > 0 && (
+        <button className="flex min-h-10 w-full items-center gap-2 border-b border-border bg-accent/5 px-3 text-left text-sm" onClick={() => page("review")}>
+          <span className="min-w-0 flex-1">AI가 바꾼 것 {waiting}개가 확인을 기다립니다</span>
+          <span className="shrink-0 text-xs text-accent">확인할 것</span>
+        </button>
       )}
     </>
+  );
+
+  const board = view.kind === "chat" ? (crew.boards.find((b) => b.root === view.room) ?? null) : null;
+  const title =
+    view.kind === "chat" ? (view.room === "관제" ? "관제" : view.room === "+" ? "새 방" : (board?.name ?? "방")) : view.page === "settings" ? "설정" : PAGES.find((p) => p.id === view.page)!.label;
+
+  const pageBody = (p: Page) => {
+    const lead = PAGES.find((x) => x.id === p)?.lead;
+    const wrap = (body: React.ReactNode, wide = false) => (
+      <div className="h-full overflow-y-auto">
+        <div className={`mx-auto space-y-3 px-4 py-5 ${wide ? "max-w-6xl" : "max-w-3xl"}`}>
+          {lead && <p className="text-sm text-muted">{lead}</p>}
+          {body}
+        </div>
+      </div>
+    );
+    if (p === "charter") return wrap(byId.get("charter")!.body);
+    if (p === "review") return wrap(byId.get("inbox")!.body);
+    if (p === "record") return wrap(byId.get("log")!.body);
+    if (p === "work")
+      return wrap(
+        <>
+          {waiting > 0 && (
+            <button className="card flex min-h-11 w-full items-center gap-2 border-accent px-3 text-left text-sm" onClick={() => page("review")}>
+              <span className="min-w-0 flex-1">끝난 일 {waiting}개가 확인을 기다립니다</span>
+              <span className="shrink-0 text-xs text-accent">확인할 것으로</span>
+            </button>
+          )}
+          <DoctorBar runner={runner} onOpenTerminal={setTermId} />
+          <CatchupBar runner={runner} />
+          <QueueBar runner={runner} />
+          <SessionsSection runner={runner} />
+          <LinksBar runner={runner} onOpenTerminal={setTermId} />
+          <DebateView runner={runner} liveOnly />
+          <CrewView runner={runner} liveOnly />
+          <Link href="/control/office" className="card flex min-h-10 items-center gap-2 px-3 py-2.5 text-sm hover:bg-surface-2">
+            <span className="font-medium">AI 사무실</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted">AI들이 하는 일을 3D 사무실로 보기</span>
+          </Link>
+        </>,
+        true,
+      );
+    // Settings: a list on the left and the chosen one on the right, like any app's settings.
+    return (
+      <div className="grid h-full min-h-0 md:grid-cols-[13rem_minmax(0,1fr)]">
+        <nav className="flex gap-1 overflow-x-auto border-b border-border p-2 md:flex-col md:overflow-visible md:border-b-0 md:border-r" aria-label="설정">
+          {SETTINGS.map((x) => (
+            <button key={x.id} className={`shrink-0 rounded-md px-3 py-2 text-left text-sm ${setting === x.id ? "bg-surface-2 text-foreground" : "text-muted hover:text-foreground"}`} onClick={() => setSetting(x.id)}>
+              {x.label}
+            </button>
+          ))}
+        </nav>
+        <div className="min-h-0 overflow-y-auto p-4">
+          <div className="mx-auto max-w-3xl">{byId.get(setting)?.body}</div>
+        </div>
+      </div>
+    );
+  };
+
+  const main =
+    view.kind === "page" ? (
+      pageBody(view.page)
+    ) : view.room === "관제" ? (
+      <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => page("record")} onCommand={() => setMenu(true)} top={needs} className="h-full" />
+    ) : view.room === "+" ? (
+      <NewRoom runner={runner} folders={crew.folders} onMade={(root) => (crew.refresh(), go({ kind: "chat", room: root }))} />
+    ) : board ? (
+      <ProjectRoom key={board.root} b={board} members={crew.members} runner={runner} onChanged={crew.refresh} onCommand={() => setMenu(true)} />
+    ) : (
+      <p className="p-6 text-center text-sm text-muted">{crew.open ? "이 방을 읽는 중…" : "러너에 연결되면 대화방이 보입니다."}</p>
+    );
+
+  const conn =
+    runner.status === "open"
+      ? { text: "연결됨", cls: "bg-ok" }
+      : runner.status === "connecting"
+        ? { text: "연결 중", cls: "bg-warn animate-pulse" }
+        : runner.status === "reconnecting"
+          ? { text: "다시 연결 중", cls: "bg-warn animate-pulse" }
+          : runner.status === "unauthorized"
+            ? { text: "토큰 오류", cls: "bg-danger" }
+            : { text: "끊김", cls: "bg-danger" };
+
+  const item = (key: string, label: React.ReactNode, active: boolean, onClick: () => void, extra?: { badge?: number; warn?: boolean; busy?: boolean; hash?: boolean }) => (
+    <button key={key} className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm ${active ? "bg-surface-2 text-foreground" : "text-muted hover:bg-surface-2/60 hover:text-foreground"}`} onClick={onClick} aria-current={active ? "page" : undefined}>
+      {extra?.hash && <span className="w-3 text-center text-muted">#</span>}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {extra?.busy && <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />}
+      {extra?.badge ? <span className={`min-w-4 rounded-full px-1 text-center text-[10px] leading-4 ${extra.warn ? "bg-warn text-black" : "bg-surface-2 text-muted"}`}>{extra.badge}</span> : null}
+    </button>
+  );
+  const isChat = (room: string) => view.kind === "chat" && view.room === room;
+  const isPage = (p: Page) => view.kind === "page" && view.page === p;
+  const pageExtra: Partial<Record<Page, { badge?: number; warn?: boolean }>> = { work: { badge: stuck || running || undefined, warn: stuck > 0 }, review: { badge: waiting || undefined, warn: waiting > 0 } };
+
+  const sidebar = (
+    <nav className="flex h-full min-h-0 flex-col gap-0.5 overflow-y-auto bg-surface p-2" aria-label="관제 메뉴">
+      <div className="flex items-center gap-2 px-2 pb-2 pt-1">
+        <span className="text-base font-semibold">DevHub</span>
+        <span className="ml-auto flex items-center gap-1.5 text-xs text-muted" title={conn.text}>
+          <span className={`inline-block h-2 w-2 rounded-full ${conn.cls}`} />
+          {runner.status !== "open" ? conn.text : null}
+        </span>
+      </div>
+      {runner.status !== "open" && runner.status !== "connecting" && (
+        <button className="btn mx-1 mb-1 min-h-9 text-xs" onClick={runner.connect}>
+          {runner.status === "reconnecting" ? "지금 연결" : "다시 연결"}
+        </button>
+      )}
+      <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted">대화</p>
+      {item("관제", "관제", isChat("관제"), () => go({ kind: "chat", room: "관제" }), { hash: true, badge: stuck || undefined, warn: stuck > 0 })}
+      {crew.boards.map((b) => item(b.root, b.name, isChat(b.root), () => go({ kind: "chat", room: b.root }), { hash: true, badge: roomWaiting(b) || undefined, warn: true, busy: roomBusy(b) }))}
+      {crew.open && item("+", <span className="text-xs">+ 프로젝트 방 열기</span>, isChat("+"), () => go({ kind: "chat", room: "+" }))}
+      <p className="px-2 pb-1 pt-4 text-[11px] font-medium text-muted">페이지</p>
+      {PAGES.map((p) => item(p.id, p.label, isPage(p.id), () => page(p.id), pageExtra[p.id]))}
+      <div className="mt-auto space-y-0.5 pt-4">
+        {item("menu", "+ 다른 방법 고르기", false, () => setMenu(true))}
+        {item("settings", "설정", isPage("settings"), () => page("settings"))}
+      </div>
+    </nav>
+  );
+
+  const peekPanel = peek && byId.get(peek) && (
+    <aside className={desktop ? "flex min-h-0 w-[30rem] shrink-0 flex-col border-l border-border" : "fixed inset-0 z-50 flex flex-col bg-background"} style={desktop ? undefined : { paddingTop: "env(safe-area-inset-top)" }} aria-label={LABEL[peek] ?? byId.get(peek)!.title}>
+      <header className="flex min-h-12 items-center gap-2 border-b border-border px-3">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{LABEL[peek] ?? byId.get(peek)!.title}</span>
+        <button className="btn min-h-9 px-3 text-xs" onClick={() => setPeek(null)}>
+          닫기
+        </button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">{byId.get(peek)!.body}</div>
+    </aside>
+  );
+
+  const head = (
+    <header className="flex min-h-12 items-center gap-2 border-b border-border px-3">
+      {!desktop && (
+        <button className="btn min-h-9 px-3 text-xs" onClick={() => setDrawer(true)} aria-label="대화와 페이지">
+          목록
+        </button>
+      )}
+      <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+        {view.kind === "chat" && view.room !== "+" && <span className="mr-1 text-muted">#</span>}
+        {title}
+      </span>
+      {!desktop && pageExtra.review?.badge && view.kind === "chat" ? (
+        <button className="rounded-full bg-warn px-2 text-[11px] leading-5 text-black" onClick={() => page("review")}>
+          확인 {waiting}
+        </button>
+      ) : null}
+      <button className="btn min-h-9 px-3 text-xs" onClick={() => setMenu(true)} title="다른 방법 고르기 (Ctrl+K)">
+        +
+      </button>
+    </header>
+  );
+
+  const center = (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {head}
+      <DemoBanner demo={runner.info?.demo} />
+      <TunnelBanner tunnel={runner.tunnel} runner={runner} />
+      <div className="min-h-0 flex-1">{main}</div>
+    </div>
   );
 
   return (
     <>
-      <Shell runner={runner} tab={tab} setTab={setTab} desktop={desktop}>
-        {content}
-      </Shell>
+      {desktop ? (
+        <div className="card flex h-[calc(100vh-6rem)] min-h-[560px] overflow-hidden">
+          <div className="w-60 shrink-0 border-r border-border">{sidebar}</div>
+          {center}
+          {peekPanel}
+        </div>
+      ) : (
+        <div className="fixed inset-0 z-40 flex flex-col bg-background" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+          {center}
+          {drawer && (
+            <div className="fixed inset-0 z-50 flex" onClick={() => setDrawer(false)}>
+              <div className="h-full w-72 max-w-[85vw] border-r border-border" style={{ paddingTop: "env(safe-area-inset-top)" }} onClick={(e) => e.stopPropagation()}>
+                {sidebar}
+              </div>
+              <div className="flex-1 bg-black/50" />
+            </div>
+          )}
+          {peekPanel}
+        </div>
+      )}
+      {menu && <ActionMenu onPick={openSection} onClose={() => setMenu(false)} />}
       {termSession ? <TerminalScreen session={termSession} runner={runner} onClose={() => setTermId(null)} /> : null}
-      <OverlapDialog runner={runner} onOpenSession={() => setTab("watch")} />
+      <OverlapDialog runner={runner} onOpenSession={toWork} />
     </>
   );
 }
 
-/** Changes the AIs left for a person, so step 4 shows when there is something to check. */
+/** "+": pick one way to act, by what you want to do. Type to narrow it down. */
+function ActionMenu({ onPick, onClose }: { onPick: (s: Section) => void; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const [at, setAt] = useState(0);
+  const flat = useMemo(() => {
+    const k = q.trim().toLowerCase();
+    return ACTIONS.flatMap((g) => g.items.map((x) => ({ ...x, group: g.group }))).filter((x) => !k || `${x.label} ${x.hint} ${x.group}`.toLowerCase().includes(k));
+  }, [q]);
+  const pick = (s: Section | undefined) => s && onPick(s);
+  return (
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 sm:items-start sm:pt-[12vh]" onClick={onClose}>
+      <div className="flex max-h-[80vh] w-full flex-col overflow-hidden rounded-t-xl border border-border bg-surface shadow-xl sm:max-w-lg sm:rounded-xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="다른 방법 고르기">
+        <input
+          autoFocus
+          className="w-full border-b border-border bg-transparent px-4 py-3 text-[15px] outline-none placeholder:text-muted"
+          placeholder="무엇을 할까요? (예: 투표, 토론, 이어받기)"
+          value={q}
+          onChange={(e) => (setQ(e.target.value), setAt(0))}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") return onClose();
+            if (e.key === "ArrowDown") setAt((n) => Math.min(n + 1, flat.length - 1));
+            else if (e.key === "ArrowUp") setAt((n) => Math.max(n - 1, 0));
+            else if (e.key === "Enter" && !e.nativeEvent.isComposing) pick(flat[at]?.id);
+            else return;
+            e.preventDefault();
+          }}
+        />
+        <div className="min-h-0 flex-1 overflow-y-auto py-1" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
+          {flat.length === 0 && <p className="px-4 py-6 text-center text-sm text-muted">맞는 것이 없습니다. 관제에 말로 시켜 보세요.</p>}
+          {flat.map((x, i) => (
+            <div key={x.id}>
+              {(i === 0 || flat[i - 1].group !== x.group) && <p className="px-4 pb-1 pt-3 text-[11px] font-medium text-muted">{x.group}</p>}
+              <button className={`flex w-full items-baseline gap-3 px-4 py-2 text-left ${i === at ? "bg-surface-2" : "hover:bg-surface-2/60"}`} onMouseEnter={() => setAt(i)} onClick={() => pick(x.id)}>
+                <span className="shrink-0 text-sm">{x.label}</span>
+                <span className="min-w-0 truncate text-xs text-muted">{x.hint}</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Changes the AIs left for a person, so "확인할 것" shows when there is something to check. */
 function useInboxCount(runner: RunnerApi): number {
   const { settings, status, worklog, info } = runner;
   const [n, setN] = useState(0);
@@ -402,94 +581,6 @@ function useInboxCount(runner: RunnerApi): number {
     };
   }, [settings, status, info?.demo, worklog.length]);
   return n;
-}
-
-function Shell({ runner, tab, setTab, desktop, children }: { runner: RunnerApi; tab: Tab; setTab: (t: Tab) => void; desktop: boolean; children: React.ReactNode }) {
-  const attention = runner.sessions.filter((s) => s.status === "running" && needsAttention(s)).length;
-  const running = runner.sessions.filter((s) => s.status === "running").length;
-  const conn =
-    runner.status === "open"
-      ? { text: "연결됨", cls: "bg-ok" }
-      : runner.status === "connecting"
-        ? { text: "연결 중", cls: "bg-warn animate-pulse" }
-        : runner.status === "reconnecting"
-          ? { text: "다시 연결 중", cls: "bg-warn animate-pulse" }
-          : runner.status === "unauthorized"
-            ? { text: "토큰 오류", cls: "bg-danger" }
-            : { text: "끊김", cls: "bg-danger" };
-  const waiting = useInboxCount(runner);
-  const badges: Partial<Record<Tab, { badge?: number; warn?: boolean }>> = { watch: { badge: attention || running || undefined, warn: attention > 0 }, review: { badge: waiting || undefined, warn: waiting > 0 } };
-  const tabs: Array<{ id: Tab; label: string; n?: number; badge?: number; warn?: boolean }> = STEPS.map((x) => ({ id: x.id, label: x.label, n: x.n, ...badges[x.id] }));
-  const gear = (
-    <button className={`btn min-h-9 px-2 text-xs ${tab === "settings" ? "border-accent" : ""}`} onClick={() => setTab("settings")} aria-current={tab === "settings" ? "page" : undefined}>
-      설정
-    </button>
-  );
-  const header = (
-    <header className="flex items-center gap-2 border-b border-border px-4 py-2.5">
-      <span className="text-base font-semibold">DevHub</span>
-      <span className="ml-auto flex items-center gap-1.5 text-xs text-muted">
-        <span className={`inline-block h-2 w-2 rounded-full ${conn.cls}`} />
-        {conn.text}
-        {runner.status === "open" && running > 0 && <span>· 실행 {running}</span>}
-      </span>
-      {runner.status !== "open" && runner.status !== "connecting" && (
-        <button className="btn min-h-9 px-2 text-xs" onClick={runner.connect}>
-          {runner.status === "reconnecting" ? "지금 연결" : "다시 연결"}
-        </button>
-      )}
-      {gear}
-    </header>
-  );
-  const tabButton = (t: (typeof tabs)[number], vertical: boolean) => (
-    <button
-      key={t.id}
-      className={`relative flex min-h-14 items-center justify-center gap-1.5 text-[14px] ${vertical ? "justify-start rounded-md px-3" : "flex-col"} ${tab === t.id ? "text-foreground" : "text-muted"} ${vertical && tab === t.id ? "bg-surface-2" : ""}`}
-      onClick={() => setTab(t.id)}
-      aria-current={tab === t.id ? "page" : undefined}
-    >
-      {!vertical && tab === t.id && <span className="absolute inset-x-8 top-0 h-0.5 rounded-full bg-accent" />}
-      <span className="font-medium">
-        {vertical && t.n ? <span className="mr-1.5 text-xs text-muted">{t.n}</span> : null}
-        {t.label}
-      </span>
-      {t.badge ? <span className={`min-w-4 rounded-full px-1 text-center text-[10px] leading-4 ${vertical ? "" : "absolute right-[30%] top-2"} ${t.warn ? "bg-warn text-black" : "bg-surface-2 text-muted"}`}>{t.badge}</span> : null}
-    </button>
-  );
-
-  if (desktop) {
-    return (
-      <div className="card grid h-[calc(100vh-6rem)] min-h-[560px] grid-cols-[11rem_minmax(0,1fr)] overflow-hidden">
-        <nav className="flex flex-col gap-1 border-r border-border p-2" aria-label="관제 메뉴">
-          <span className="px-3 py-2 text-base font-semibold">DevHub</span>
-          {tabs.map((t) => tabButton(t, true))}
-          <button className={`mt-auto flex min-h-11 items-center rounded-md px-3 text-sm ${tab === "settings" ? "bg-surface-2 text-foreground" : "text-muted"}`} onClick={() => setTab("settings")} aria-current={tab === "settings" ? "page" : undefined}>
-            설정
-          </button>
-          <span className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted">
-            <span className={`inline-block h-2 w-2 rounded-full ${conn.cls}`} />
-            {conn.text}
-          </span>
-        </nav>
-        <div className="flex min-h-0 flex-col">
-          <DemoBanner demo={runner.info?.demo} />
-          <TunnelBanner tunnel={runner.tunnel} runner={runner} />
-          <div className="min-h-0 flex-1">{children}</div>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-background" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-      {header}
-      <DemoBanner demo={runner.info?.demo} />
-      <TunnelBanner tunnel={runner.tunnel} runner={runner} />
-      <div className="min-h-0 flex-1">{children}</div>
-      <nav className="grid grid-cols-5 border-t border-border bg-surface" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} aria-label="관제 메뉴">
-        {tabs.map((t) => tabButton(t, false))}
-      </nav>
-    </div>
-  );
 }
 
 function SupervisorBar({ runner }: { runner: RunnerApi }) {

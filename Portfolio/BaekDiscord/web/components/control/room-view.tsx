@@ -5,23 +5,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CrewBoard, CrewMember, RoomMessage } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
-import { Feed } from "./feed";
 import { shortPath } from "./labels";
 
 const WRITE_ROLES = new Set(["code", "test", "docs"]);
 const clock = (ts: number) => new Date(ts).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
 
-/**
- * The conversation tab: the supervisor's chat ("관제") and one room per project with a crew board.
- * In a project room people, the planner and every AI that took a task share one thread; a person
- * approves waiting work from here and can let the room go on by itself.
- */
-export function RoomView({ runner, onOpenTerminal, onOpenLog }: { runner: RunnerApi; onOpenTerminal: (id: string) => void; onOpenLog: () => void }) {
+/** Project rooms (one per crew board) and the AIs that can sit in them, read every few seconds. */
+export function useCrew(runner: RunnerApi) {
   const { settings, status, info, sessions, worklog } = runner;
   const open = status === "open" && info?.demo !== true;
   const [boards, setBoards] = useState<CrewBoard[]>([]);
   const [members, setMembers] = useState<CrewMember[]>([]);
-  const [room, setRoom] = useState<string>("관제");
   const [reload, setReload] = useState(0);
   const tick = worklog.length + sessions.filter((s) => s.status === "running").length * 100;
 
@@ -46,43 +40,18 @@ export function RoomView({ runner, onOpenTerminal, onOpenLog }: { runner: Runner
 
   const refresh = useCallback(() => setReload((n) => n + 1), []);
   const folders = useMemo(() => [...new Set([...sessions.map((s) => s.cwd), ...worklog.map((e) => e.worktree?.original ?? e.cwd)])].slice(0, 12), [sessions, worklog]);
-  const current = boards.find((b) => b.root === room) ?? null;
-  const waiting = (b: CrewBoard) => b.ready.length + b.tasks.filter((t) => t.status === "failed").length;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex gap-1.5 overflow-x-auto border-b border-border px-3 py-2" role="tablist" aria-label="대화방">
-        <RoomChip active={room === "관제"} onClick={() => setRoom("관제")} label="관제" />
-        {boards.map((b) => (
-          <RoomChip key={b.root} active={room === b.root} onClick={() => setRoom(b.root)} label={b.name} badge={waiting(b)} busy={b.planning || b.tasks.some((t) => t.status === "running")} />
-        ))}
-        {open && <RoomChip active={room === "+"} onClick={() => setRoom("+")} label="+ 새 방" />}
-      </div>
-      <div className="min-h-0 flex-1">
-        {room === "관제" && <Feed runner={runner} onOpenTerminal={onOpenTerminal} onOpenLog={onOpenLog} className="h-full" />}
-        {room === "+" && <NewRoom runner={runner} folders={folders} onMade={(root) => (refresh(), setRoom(root))} />}
-        {current && <ProjectRoom key={current.root} b={current} members={members} runner={runner} onChanged={refresh} />}
-        {room !== "관제" && room !== "+" && !current && <p className="p-6 text-center text-sm text-muted">{open ? "이 방을 읽는 중…" : "러너에 연결되면 대화방이 보입니다."}</p>}
-      </div>
-    </div>
-  );
+  return { open, boards, members, refresh, folders };
 }
 
-function RoomChip({ active, onClick, label, badge, busy }: { active: boolean; onClick: () => void; label: string; badge?: number; busy?: boolean }) {
-  return (
-    <button role="tab" aria-selected={active} className={`flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm ${active ? "border-accent bg-surface-2 text-foreground" : "border-border text-muted"}`} onClick={onClick}>
-      {busy && <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />}
-      <span className="max-w-[10rem] truncate">{label}</span>
-      {badge ? <span className="min-w-4 rounded-full bg-warn px-1 text-center text-[10px] leading-4 text-black">{badge}</span> : null}
-    </button>
-  );
-}
+/** Work in a room that waits for a person: approvals and failures. */
+export const roomWaiting = (b: CrewBoard) => b.ready.length + b.tasks.filter((t) => t.status === "failed").length;
+export const roomBusy = (b: CrewBoard) => b.planning || b.tasks.some((t) => t.status === "running");
 
 async function post(runner: RunnerApi, route: string, body: Record<string, unknown>) {
   return runnerFetch<{ board?: CrewBoard; packet?: { taskId: string; text: string } | null }>(runner.settings, route, { method: "POST", body: JSON.stringify(body) });
 }
 
-function NewRoom({ runner, folders, onMade }: { runner: RunnerApi; folders: string[]; onMade: (root: string) => void }) {
+export function NewRoom({ runner, folders, onMade }: { runner: RunnerApi; folders: string[]; onMade: (root: string) => void }) {
   const [root, setRoot] = useState(folders[0] ?? "");
   const [text, setText] = useDraft("room:new");
   const [busy, setBusy] = useState(false);
@@ -123,7 +92,7 @@ function NewRoom({ runner, folders, onMade }: { runner: RunnerApi; folders: stri
   );
 }
 
-function ProjectRoom({ b, members, runner, onChanged }: { b: CrewBoard; members: CrewMember[]; runner: RunnerApi; onChanged: () => void }) {
+export function ProjectRoom({ b, members, runner, onChanged, onCommand }: { b: CrewBoard; members: CrewMember[]; runner: RunnerApi; onChanged: () => void; onCommand?: () => void }) {
   const [text, setText] = useDraft(`room:${b.root}`);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -225,11 +194,12 @@ function ProjectRoom({ b, members, runner, onChanged }: { b: CrewBoard; members:
       )}
       {err && <p className="px-3 pt-1 text-xs text-danger">{err}</p>}
       <div className="flex items-end gap-2 border-t border-border px-3 py-2" style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}>
+        {onCommand && <PlusButton onClick={onCommand} />}
         <textarea
           className="input min-h-11 flex-1 resize-none text-[15px]"
           rows={1}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => (onCommand && e.target.value === "/" ? (setText(""), onCommand()) : setText(e.target.value))}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -284,5 +254,14 @@ function Packet({ packet, onDone, runner, root, onChanged }: { packet: { taskId:
         답 넣기
       </button>
     </div>
+  );
+}
+
+/** The composer's "+": what else can be done here, beyond saying it. Typing "/" opens the same menu. */
+export function PlusButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-border text-xl leading-none text-muted hover:border-accent hover:text-foreground" onClick={onClick} aria-label="다른 방법 고르기 (/)" title="다른 방법 고르기 (/)">
+      +
+    </button>
   );
 }

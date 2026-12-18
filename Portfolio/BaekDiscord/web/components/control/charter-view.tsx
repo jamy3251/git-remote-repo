@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { RepoPicker, useGuest, useRepos, when } from "./repo-picker";
@@ -134,6 +134,21 @@ export function CharterView({ runner }: { runner: RunnerApi }) {
   const c = data?.charter ?? null;
   const open = records.filter((r) => !r.answer);
   const start = (x: Charter) => setEdit({ c: JSON.parse(JSON.stringify(x)) as Charter, t: toLines(x), why: "" });
+  async function draftNow() {
+    const r = await act<{ charter: Charter; from: string[] }>("/charter/suggest", {});
+    if (r) {
+      start(r.charter);
+      setNote(`README와 커밋을 읽고 만든 초안입니다(읽은 것: ${r.from.join(", ")}). 맞지 않는 줄은 고치거나 지운 뒤 저장하세요. 저장하기 전에는 누구에게도 보이지 않습니다`);
+    }
+  }
+  // No charter yet: start the draft without waiting for a click, once per project.
+  const tried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!data || data.charter || guest || !cwd || tried.current.has(cwd)) return;
+    tried.current.add(cwd);
+    void draftNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, guest, cwd]);
 
   async function save() {
     if (!edit) return;
@@ -168,24 +183,20 @@ export function CharterView({ runner }: { runner: RunnerApi }) {
 
       {data && !c && !edit && (
         <div className="space-y-2 rounded border border-border p-3">
-          <p>아직 정한 기준이 없습니다. 대주제 한 줄과 확정한 기획을 적으면, 이 PC에서 시작하는 모든 AI가 그 글을 먼저 읽고 벗어나는 일은 사람에게 묻습니다.</p>
+          <p>
+            아직 정한 기준이 없습니다. {busy && !guest ? "README와 커밋을 읽고 초안을 만드는 중입니다. 다 되면 바로 아래에 고칠 수 있게 펼쳐집니다." : "대주제 한 줄과 확정한 기획을 적으면, 이 PC에서 시작하는 모든 AI가 그 글을 먼저 읽고 벗어나는 일은 사람에게 묻습니다."}
+          </p>
           {!guest && (
             <div className="flex flex-wrap gap-2">
-              <button className="btn btn-primary min-h-10" onClick={() => start(EMPTY)}>
-                기준 만들기
+              <button className="btn min-h-10" disabled={busy} onClick={() => start(EMPTY)}>
+                빈 칸부터 직접 쓰기
               </button>
               <button
                 className="btn min-h-10"
                 disabled={busy}
-                onClick={async () => {
-                  const r = await act<{ charter: Charter; from: string[] }>("/charter/suggest", {});
-                  if (r) {
-                    start(r.charter);
-                    setNote(`AI가 만든 초안입니다(읽은 것: ${r.from.join(", ")}). 맞지 않는 줄은 고치거나 지운 뒤 저장하세요. 저장하기 전에는 누구에게도 보이지 않습니다`);
-                  }
-                }}
+                onClick={() => void draftNow()}
               >
-                {busy ? "초안 만드는 중" : "README와 커밋으로 초안 만들기"}
+                {busy ? "초안 만드는 중…" : "초안 다시 만들기"}
               </button>
             </div>
           )}
