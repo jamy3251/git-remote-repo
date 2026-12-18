@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { PlaybookInput, Policy } from "@/lib/runner/protocol";
 import { useRunner, type RunnerApi } from "@/lib/runner/use-runner";
+import { runnerFetch } from "@/lib/runner/settings";
 import { useAttention } from "@/lib/runner/use-attention";
 import { metricItems } from "@/lib/runner/metrics";
 import { NotifyBar } from "@/components/control/notify-bar";
@@ -382,6 +383,27 @@ export function ControlView() {
   );
 }
 
+/** Changes the AIs left for a person, so step 4 shows when there is something to check. */
+function useInboxCount(runner: RunnerApi): number {
+  const { settings, status, worklog, info } = runner;
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (status !== "open" || info?.demo) return;
+    let stale = false;
+    const load = () =>
+      runnerFetch<{ items: unknown[] }>(settings, "/inbox")
+        .then((r) => !stale && setN(r.items.length))
+        .catch(() => undefined);
+    void load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      stale = true;
+      clearInterval(t);
+    };
+  }, [settings, status, info?.demo, worklog.length]);
+  return n;
+}
+
 function Shell({ runner, tab, setTab, desktop, children }: { runner: RunnerApi; tab: Tab; setTab: (t: Tab) => void; desktop: boolean; children: React.ReactNode }) {
   const attention = runner.sessions.filter((s) => s.status === "running" && needsAttention(s)).length;
   const running = runner.sessions.filter((s) => s.status === "running").length;
@@ -395,7 +417,9 @@ function Shell({ runner, tab, setTab, desktop, children }: { runner: RunnerApi; 
           : runner.status === "unauthorized"
             ? { text: "토큰 오류", cls: "bg-danger" }
             : { text: "끊김", cls: "bg-danger" };
-  const tabs: Array<{ id: Tab; label: string; n?: number; badge?: number; warn?: boolean }> = STEPS.map((x) => ({ id: x.id, label: x.label, n: x.n, ...(x.id === "watch" ? { badge: attention || running || undefined, warn: attention > 0 } : {}) }));
+  const waiting = useInboxCount(runner);
+  const badges: Partial<Record<Tab, { badge?: number; warn?: boolean }>> = { watch: { badge: attention || running || undefined, warn: attention > 0 }, review: { badge: waiting || undefined, warn: waiting > 0 } };
+  const tabs: Array<{ id: Tab; label: string; n?: number; badge?: number; warn?: boolean }> = STEPS.map((x) => ({ id: x.id, label: x.label, n: x.n, ...badges[x.id] }));
   const gear = (
     <button className={`btn min-h-9 px-2 text-xs ${tab === "settings" ? "border-accent" : ""}`} onClick={() => setTab("settings")} aria-current={tab === "settings" ? "page" : undefined}>
       설정

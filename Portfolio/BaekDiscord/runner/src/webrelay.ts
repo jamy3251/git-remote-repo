@@ -95,14 +95,25 @@ export function packPacket(p: PacketInput): { packet: string; shown: string[]; t
   if (p.charter.trim()) parts.push("## 기획 기준", p.charter.trim(), "");
   if (p.handoffs.trim()) parts.push("## 지난 인계 기록 (앞선 사람과 AI가 한 일과 판단)", p.handoffs.trim(), "");
   if (p.brief?.trim()) parts.push("## 이어받는 대화", p.brief.trim(), "");
-  const list = p.fileList.slice(0, LIST_MAX);
-  parts.push(`## 저장소 파일 목록 (${p.fileList.length}개${p.fileList.length > LIST_MAX ? `, 앞 ${LIST_MAX}개` : ""})`, list.join("\n"), "");
+  // The list takes what is left after the other sections, so long paths cannot push the bundle past PACKET_MAX.
+  const room = PACKET_MAX - [...head, ...parts].join("\n").length - ANSWER_FORMAT.length - 2_000;
+  const list: string[] = [];
+  let used = 0;
+  for (const f of p.fileList.slice(0, LIST_MAX)) {
+    if (used + f.length + 1 > Math.max(0, room)) break;
+    list.push(f);
+    used += f.length + 1;
+  }
+  parts.push(`## 저장소 파일 목록 (${p.fileList.length}개${p.fileList.length > list.length ? `, 앞 ${list.length}개` : ""})`, list.join("\n"), "");
   const tail = ["", ANSWER_FORMAT];
   let body = [...head, "", ...parts].join("\n");
   const shown: string[] = [];
   for (const f of p.files) {
     const text = f.text.length > FILE_MAX ? `${f.text.slice(0, FILE_MAX)}\n... (${f.text.length - FILE_MAX}자 줄임: 고치려면 diff로)` : f.text;
-    const block = `\n<<<FILE ${f.path}\n\`\`\`\`\n${text}\n\`\`\`\`\n>>>FILE\n`;
+    // A file that itself holds a four-backtick fence gets a longer one, so its content cannot close the block.
+    const fence = "`".repeat(Math.max(4, ...[...text.matchAll(/`{3,}/g)].map((m) => m[0].length + 1)));
+    // The fence line supplies the last newline, so a file shown and copied back stays byte for byte the same.
+    const block = `\n<<<FILE ${f.path}\n${fence}\n${text.replace(/\n$/, "")}\n${fence}\n>>>FILE\n`;
     if (body.length + block.length + ANSWER_FORMAT.length > PACKET_MAX) {
       body += `\n(${f.path} 등은 길이 한도로 넣지 못했습니다. 필요하면 [파일 요청]으로 달라고 하세요)\n`;
       break;
@@ -139,8 +150,11 @@ function unfence(raw: string): string {
 export function parseReply(text: string): ParsedReply {
   const t = text.replace(/\r/g, "");
   const files: ReplyFile[] = [];
-  const re = /^<<<FILE[ \t]+(.+?)[ \t]*\n([\s\S]*?)\n>>>FILE[ \t]*$/gm;
-  for (const m of t.matchAll(re)) files.push({ path: m[1].trim().replace(/^`|`$/g, ""), content: `${unfence(m[2])}\n` });
+  const re = /^<<<FILE[ \t]+(.+?)[ \t]*\n(?:([\s\S]*?)\n)?>>>FILE[ \t]*$/gm;
+  for (const m of t.matchAll(re)) {
+    const body = unfence(m[2] ?? "");
+    files.push({ path: m[1].trim().replace(/^`|`$/g, ""), content: body ? `${body}\n` : "" });
+  }
   // Without the markers: a fence that names its file ("```ts path=src/a.ts", "```src/a.ts").
   if (!files.length) {
     const fence = /^```[^\n]*?(?:path=|file:)\s*([^\s`]+)[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm;

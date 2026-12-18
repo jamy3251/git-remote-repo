@@ -80,6 +80,24 @@ describe("a bundle that would be too long", () => {
   });
 });
 
+describe("bundle edges", () => {
+  it("keeps under the limit with very long paths, fences a file that holds a fence, and reads it back", () => {
+    const longList = Array.from({ length: 400 }, (_, i) => `${"deep/".repeat(80)}f${i}.ts`);
+    const r = packPacket({ task: "t", folder: "", charter: "가".repeat(12_000), handoffs: "", brief: "다".repeat(40_000), fileList: longList, files: [] });
+    expect(r.packet.length).toBeLessThanOrEqual(PACKET_MAX);
+    expect(r.packet).toMatch(/400개, 앞 \d+개/);
+    const md = "# 글\n````js\nx\n````\n";
+    const p = buildPacket({ task: "t", folder: "", charter: "", handoffs: "", fileList: ["a.md"], files: [{ path: "a.md", text: md }] });
+    expect(p).toContain("`````\n# 글");
+    const back = parseReply(p.slice(p.indexOf("<<<FILE a.md"), p.indexOf("## 답하는 형식")));
+    expect(back.files).toEqual([{ path: "a.md", content: md }]);
+  });
+  it("reads an empty file the AI wants to create", () => {
+    expect(parseReply("<<<FILE src/empty.ts\n>>>FILE\n").files).toEqual([{ path: "src/empty.ts", content: "" }]);
+    expect(parseReply("<<<FILE src/empty.ts\n````\n````\n>>>FILE\n").files).toEqual([{ path: "src/empty.ts", content: "" }]);
+  });
+});
+
 describe("working with a web AI by pasting", () => {
   it("builds one bundle with the task, the records, the file list, the files and the answer format", () => {
     const files = readForPacket(repo, ["calc.js", ".env", "../outside.txt", "nope.js"]);

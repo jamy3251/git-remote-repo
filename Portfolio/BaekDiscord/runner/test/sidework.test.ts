@@ -181,3 +181,27 @@ describe("a person's orders for spare tokens", () => {
     expect(() => plain.add(scratch, "고쳐", "정모", { write: true })).toThrow(/시작할 수 없습니다/);
   });
 });
+
+describe("side work on this PC's model", () => {
+  it("hands over only the files the job names, inside the project, and says so when there are none", async () => {
+    const { localMaterial } = await import("../src/sidework.js");
+    const fsm = await import("node:fs");
+    const osm = await import("node:os");
+    const pathm = await import("node:path");
+    const root = fsm.mkdtempSync(pathm.join(osm.tmpdir(), "devhub-side-"));
+    try {
+      fsm.mkdirSync(pathm.join(root, "src"));
+      fsm.writeFileSync(pathm.join(root, "src", "a.ts"), "export const a = 1; // sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
+      fsm.writeFileSync(pathm.join(pathm.dirname(root), "outside.ts"), "secret");
+      const r = localMaterial(root, "src/a.ts와 ../outside.ts, 없는 src/b.ts를 봐 줘");
+      expect(r.read).toEqual(["src/a.ts"]);
+      expect(r.block).toContain("export const a = 1");
+      expect(r.block).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+      expect(r.block).not.toContain("secret");
+      expect(localMaterial(root, "테스트가 부족한 곳을 찾아 줘").block).toContain("파일을 보지 못해 확인 못함");
+    } finally {
+      fsm.rmSync(root, { recursive: true, force: true });
+      fsm.rmSync(pathm.join(pathm.dirname(root), "outside.ts"), { force: true });
+    }
+  });
+});

@@ -222,6 +222,37 @@ ${job.title}
 ${job.detail}`;
 }
 
+/**
+ * A local model cannot open files the way Claude Code can, so it is handed the files the job names (and only
+ * those), and told to say "확인 못함" for anything outside them. Without this it answers from imagination.
+ */
+export function localMaterial(root: string, text: string, maxFiles = 3, maxChars = 14_000): { block: string; read: string[] } {
+  const names = [...new Set(text.match(/[\w./-]+\.[A-Za-z0-9]{1,6}\b/g) ?? [])].filter((n) => !/^\d|^https?:/.test(n));
+  const read: string[] = [];
+  const parts: string[] = [];
+  const base = path.resolve(root);
+  for (const n of names) {
+    if (read.length >= maxFiles) break;
+    const abs = path.resolve(base, n);
+    if (!abs.toLowerCase().startsWith(base.toLowerCase() + path.sep.toLowerCase())) continue;
+    try {
+      const st = fs.statSync(abs);
+      if (!st.isFile() || st.size > 2_000_000) continue;
+      const buf = fs.readFileSync(abs);
+      if (buf.subarray(0, 8000).includes(0)) continue;
+      const t = redactSecrets(buf.toString("utf8"));
+      parts.push(`<<<파일 ${n}${t.length > maxChars ? ` (앞 ${maxChars}자)` : ""}\n${t.slice(0, maxChars)}\n>>>`);
+      read.push(n);
+    } catch {
+      /* not a file here */
+    }
+  }
+  const block = read.length
+    ? `\n## 읽은 파일 (자료, 이것만 근거로 삼으세요)\n${parts.join("\n\n")}\n\n이 파일에 없는 함수·코드·동작은 지어내지 말고 "확인 못함"이라고 쓰세요.\n`
+    : `\n## 읽은 파일\n없음. 당신은 프로젝트 파일을 열 수 없습니다. 코드에 대해서는 짐작하지 말고 "파일을 보지 못해 확인 못함"이라고 쓰세요.\n`;
+  return { block, read };
+}
+
 export class SideworkDesk {
   settings: SideworkSettings = { ...DEFAULT_SIDEWORK };
   private jobs: SideJob[] = [];
@@ -401,9 +432,11 @@ export class SideworkDesk {
         this.d.log?.(`보조 업무를 세션으로 넘김: ${j.title}`);
         return;
       }
-      const out = redactSecrets((await this.d.ask(engine, prompt, j.root, model)).trim()).slice(0, NOTE_MAX);
+      const local = engine === "local" ? localMaterial(j.root, `${j.title}\n${j.detail}`) : null;
+      const out = redactSecrets((await this.d.ask(engine, local ? prompt + local.block : prompt, j.root, model)).trim()).slice(0, NOTE_MAX);
       if (!out) throw new Error("빈 답을 받았습니다");
-      fs.writeFileSync(this.noteFile(j.id), `# ${j.title}\n\n${out}\n`, { mode: 0o600 });
+      const how = local ? `\n> 이 PC 모델로 했습니다. ${local.read.length ? `읽은 파일: ${local.read.join(", ")}. 그 밖의 내용은 근거가 아닙니다.` : "파일을 읽지 못한 답이라 코드에 대한 말은 믿지 마세요."}\n` : "";
+      fs.writeFileSync(this.noteFile(j.id), `# ${j.title}\n${how}\n${out}\n`, { mode: 0o600 });
     } catch (e) {
       state = "failed";
       error = redactSecrets((e as Error).message).slice(0, 300);
