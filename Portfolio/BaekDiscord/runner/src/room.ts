@@ -172,3 +172,62 @@ export function roomText(messages: RoomMessage[], present: Presence[]): string {
     ...(messages.length ? [] : ["(새 말이 없습니다)"]),
   ].join("\n");
 }
+
+export type RoomTool = { doc: string; run: (args: Record<string, unknown>) => Promise<string> | string };
+
+/**
+ * The room's AI, with a few tools: it may check a plan against the charter or put a choice to a vote before it
+ * answers. One JSON object a step ({"tool":..,"args":..} or {"say":..}); after `maxSteps` tool calls it must say
+ * something. Anything that is not such an object is taken as the answer, so a model that ignores the format
+ * still answers.
+ */
+export async function answerWithTools(
+  brain: { complete: (system: string, messages: Array<{ role: "user" | "assistant"; content: string }>) => Promise<string | null> },
+  system: string,
+  material: string,
+  tools: Record<string, RoomTool>,
+  maxSteps = 3,
+): Promise<{ text: string; used: string[] }> {
+  const docs = Object.values(tools)
+    .map((t) => `- ${t.doc}`)
+    .join("\n");
+  const sys = `${system}\n\n쓸 수 있는 도구:\n${docs}\n\n답하는 방법: 매번 JSON 하나만 쓴다. 도구를 쓰려면 {"tool":"이름","args":{...}}, 방에 답을 남기려면 {"say":"답"}. 도구 결과를 받은 뒤에 답한다. 도구는 필요할 때만, 많아야 ${maxSteps}번.`;
+  const messages: Array<{ role: "user" | "assistant"; content: string }> = [{ role: "user", content: material }];
+  const used: string[] = [];
+  // One more turn than tools: after the last allowed tool the model is told to stop and gets a chance to answer.
+  for (let step = 0; step <= maxSteps + 1; step++) {
+    const raw = (await brain.complete(sys, messages))?.trim() ?? "";
+    const obj = firstJson(raw);
+    if (!obj || typeof obj.say === "string" || typeof obj.tool !== "string") return { text: typeof obj?.say === "string" ? obj.say.trim() : raw, used };
+    if (step > maxSteps) break;
+    const tool = tools[obj.tool];
+    let result: string;
+    if (!tool) result = `그런 도구는 없습니다: ${obj.tool}`;
+    else if (step === maxSteps) result = "도구는 더 쓸 수 없습니다. 지금까지로 답하세요";
+    else {
+      used.push(obj.tool);
+      try {
+        result = await tool.run(obj.args && typeof obj.args === "object" ? (obj.args as Record<string, unknown>) : {});
+      } catch (e) {
+        result = `실패: ${(e as Error).message.slice(0, 300)}`;
+      }
+    }
+    messages.push({ role: "assistant", content: raw }, { role: "user", content: `도구 결과(${obj.tool}):\n${String(result).slice(0, 4000)}\n\n이어서 JSON 하나로.` });
+  }
+  return { text: "답을 정리하지 못했습니다", used };
+}
+
+function firstJson(raw: string): Record<string, unknown> | null {
+  const start = raw.indexOf("{");
+  if (start < 0) return null;
+  // The widest {...} that parses: a model often wraps its JSON in words or a code fence.
+  for (let end = raw.lastIndexOf("}"); end > start; end = raw.lastIndexOf("}", end - 1)) {
+    try {
+      const v = JSON.parse(raw.slice(start, end + 1)) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch {
+      /* try a shorter span */
+    }
+  }
+  return null;
+}
