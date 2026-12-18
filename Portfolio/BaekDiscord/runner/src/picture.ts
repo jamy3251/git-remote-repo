@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { AgendaBook, agendaText, draftAgenda, type AgendaDraft, type CharterSection, type VoteSigner } from "./agenda.js";
-import { ALIGN_LABEL, align, alignText, charterBlock, charterHistory, checkStack, cleanCharter, emptyCharter, josa, parseCharter, readCharter, splitOf, writeCharter, type AlignResult, type Charter } from "./charter.js";
+import { ALIGN_LABEL, align, alignText, charterBlock, charterHistory, checkStack, cleanCharter, emptyCharter, josa, parseCharter, readCharter, splitOf, suggestCharter, writeCharter, type AlignResult, type Charter } from "./charter.js";
 import { RunnerError } from "./errors.js";
 import { redactSecrets } from "./security.js";
 import type { Brain } from "./supervisor/brain.js";
@@ -266,6 +266,15 @@ export class Picture {
     }
     if (method !== "POST") return null;
     if (route === "/charter/preview") return ok({ charter: cleanCharter(body.charter, readCharter(root)) });
+    if (route === "/charter/suggest") {
+      person("기획 기준 초안 만들기");
+      if (!who.admin) throw new RunnerError("level_forbidden", "기준 초안은 관리 단계만 만듭니다");
+      if (!this.d.brain) throw new RunnerError("bad_request", "관제 AI(판단 엔진)가 꺼져 있어 초안을 만들 수 없습니다");
+      const r = await suggestCharter(root, this.d.brain);
+      if (!r) throw new RunnerError("bad_request", "README나 커밋이 없거나 AI가 초안을 만들지 못했습니다. 대주제 한 줄을 직접 적어 주세요");
+      this.d.log(`기획 기준 초안 만듦(${path.basename(root)}): ${r.from.join(", ")}`);
+      return ok({ ...r, saved: false });
+    }
 
     if (route === "/align") {
       const text = clip(body.text, 12_000);

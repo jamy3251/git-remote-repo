@@ -491,3 +491,65 @@ export function splitOf(root: string, c: Charter, people: string[] = [], alias: 
     return { id: f.id, text: f.text, owner: f.owner, where: f.where, moves, state, suggest };
   });
 }
+
+const SUGGEST_SYSTEM = `너는 프로젝트의 기획 기준 초안을 쓴다. 사람이 읽고 고친 뒤 저장한다.
+주어진 README, 패키지 정보, 최근 커밋, 맨 위 폴더만 근거로 쓴다. 자료에 없는 것은 지어내지 말고 비운다.
+JSON 하나만 출력한다:
+{"theme":"이 프로젝트가 무엇을 누구에게 하는지 한두 문장","fixed":[{"text":"이미 정해져 동작하는 기획 한 줄"}],"stack":[{"name":"도구 이름","want":"버전이나 쓰는 방식","instead":[]}],"folders":[{"role":"역할","path":"상대 경로"}],"not":["README에 하지 않는다고 적힌 것"]}
+instead(쓰지 않을 것)는 자료에 쓰지 말라고 분명히 적힌 것만 넣는다. 함께 쓰거나 대신 쓸 수 있는 도구는 instead가 아니다.
+fixed는 많아야 8개, stack은 6개, folders는 6개. 한국어로, 짧은 문장으로.`;
+
+/** What a charter draft is written from: the README, package info, recent commit subjects and top folders. No other files. */
+export function suggestMaterial(root: string): string {
+  return gatherMaterial(root).map(([k, v]) => `# ${k}\n${v}`).join("\n\n");
+}
+
+function gatherMaterial(root: string): Array<[string, string]> {
+  const read = (f: string, n: number) => {
+    try {
+      return fs.readFileSync(path.join(root, f), "utf8").slice(0, n);
+    } catch {
+      return "";
+    }
+  };
+  const readme = ["README.md", "readme.md", "README.MD", "README"].map((f) => read(f, 8000)).find(Boolean) ?? "";
+  let pkg = "";
+  try {
+    const j = JSON.parse(read("package.json", 20_000)) as { name?: string; description?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; engines?: Record<string, string> };
+    pkg = JSON.stringify({ name: j.name, description: j.description, engines: j.engines, dependencies: Object.keys(j.dependencies ?? {}).slice(0, 30), devDependencies: Object.keys(j.devDependencies ?? {}).slice(0, 30) });
+  } catch {
+    /* no package.json */
+  }
+  const log = git(root, ["log", "-20", "--format=%s", "--", "."]);
+  let dirs: string[] = [];
+  try {
+    dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules").map((d) => d.name).slice(0, 30);
+  } catch {
+    /* unreadable */
+  }
+  return materialParts(readme, pkg, log.ok ? log.out.trim() : "", dirs).map(([k, v]) => [k, redactSecrets(v)] as [string, string]);
+}
+
+function materialParts(readme: string, pkg: string, log: string, dirs: string[]): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  if (readme) out.push(["README", readme]);
+  if (pkg) out.push(["package.json", pkg]);
+  if (log) out.push(["최근 커밋", log]);
+  if (dirs.length) out.push(["맨 위 폴더", dirs.join(", ")]);
+  return out;
+}
+
+
+/** A first charter for a project that has none, for a person to read and edit before saving. Null without material or AI. */
+export async function suggestCharter(root: string, brain: Pick<Brain, "complete"> | null): Promise<{ charter: Charter; from: string[] } | null> {
+  const parts = gatherMaterial(root);
+  const material = parts.map(([k, v]) => `# ${k}\n${v}`).join("\n\n");
+  if (!brain || !material.trim()) return null;
+  const text = await brain.complete(SUGGEST_SYSTEM, [{ role: "user", content: material }]).catch(() => null);
+  const raw = firstJson(text);
+  if (!raw || typeof raw !== "object") return null;
+  const c = cleanCharter(raw, null);
+  if (!c.theme) return null;
+  const from = parts.map(([k]) => k);
+  return { charter: c, from };
+}

@@ -85,7 +85,7 @@ describe("a friend invited to one project", () => {
     const no: Array<[string, string]> = [
       ["GET", "/sessions"], ["GET", "/events"], ["GET", "/worklog"], ["GET", "/fs"], ["GET", "/accounts"], ["GET", "/usage"], ["GET", "/handoffs"], ["GET", "/library"], ["GET", "/knowledge/map"], ["GET", "/mcp/key"], ["GET", "/tunnel"], ["GET", "/notify"],
       ["GET", "/conversations"], ["GET", "/products"], ["GET", "/identity"], ["GET", "/snapshots"], ["GET", "/shelves"], ["GET", "/charter/stack"],
-      ["POST", "/sessions"], ["POST", "/chat"], ["POST", "/debates"], ["POST", "/accounts"], ["POST", "/compile"], ["POST", "/queue"], ["POST", "/nodes/jobs"], ["POST", "/shares"], ["POST", "/structure/guide"], ["PUT", "/charter"], ["POST", "/agent/ask"], ["POST", "/knowledge/ask"],
+      ["POST", "/sessions"], ["POST", "/chat"], ["POST", "/debates"], ["POST", "/accounts"], ["POST", "/compile"], ["POST", "/queue"], ["POST", "/nodes/jobs"], ["POST", "/shares"], ["POST", "/structure/guide"], ["PUT", "/charter"], ["POST", "/charter/suggest"], ["POST", "/agent/ask"], ["POST", "/knowledge/ask"],
     ];
     for (const [m, r] of no) {
       const x = await raw(friend, m, r, m === "GET" ? undefined : { cwd: proj });

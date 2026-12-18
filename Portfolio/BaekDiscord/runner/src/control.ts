@@ -80,6 +80,35 @@ export class Control {
     return root;
   }
 
+  /**
+   * Project folders inside a repository that holds several projects (one git repo for a whole workspace): the
+   * nearest folder at or above each recent working folder that looks like a project of its own, below its repo root.
+   * Empty when every project is its own repository.
+   */
+  knownProjects(): string[] {
+    const MARK = ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pubspec.yaml", "README.md", ".devhub"];
+    const out = new Set<string>();
+    const cwds = [...this.d.sessions().map((s) => s.cwd), ...this.d.worklog(200).map((e) => e.worktree?.original ?? e.cwd)];
+    for (const c of new Set(cwds)) {
+      const root = this.rootOf(c);
+      if (!root || c.includes(`${path.sep}.devhub-worktrees${path.sep}`)) continue;
+      const top = path.resolve(root).toLowerCase();
+      let dir = path.resolve(c);
+      let found: string | null = null;
+      for (let i = 0; i < 30 && dir.toLowerCase() !== top && dir.toLowerCase().startsWith(top); i++) {
+        if (MARK.some((m) => fs.existsSync(path.join(dir, m)))) found = dir;
+        else if (found) break;
+        const up = path.dirname(dir);
+        if (up === dir) break;
+        dir = up;
+      }
+      // Climb while folders keep looking like projects: web/ and runner/ of one project count as that project, and an unmarked folder in between ends the climb.
+      if (found) out.add(found);
+      if (out.size >= 30) break;
+    }
+    return [...out];
+  }
+
   /** Repositories the runner has worked in lately (sessions, work log). */
   knownRoots(): string[] {
     const cwds = [...this.d.sessions().map((s) => s.cwd), ...this.d.worklog(200).map((e) => e.worktree?.original ?? e.cwd)];
@@ -347,7 +376,7 @@ export class Control {
       const root = this.root(q("cwd"));
       return { status: 200, body: { root, changes: changedFiles(root) } };
     }
-    if (route === "/repos" && method === "GET") return { status: 200, body: { roots: this.knownRoots() } };
+    if (route === "/repos" && method === "GET") return { status: 200, body: { roots: this.knownRoots(), projects: this.knownProjects() } };
 
     if (route === "/snapshots" && method === "GET") {
       const root = this.root(q("cwd"));

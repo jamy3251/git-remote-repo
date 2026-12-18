@@ -37,7 +37,9 @@ export function inviteText(p: { name: string; url: string; token: string; aiToke
 /** 친구 초대: pick one project, open the outside address, make a link. The guest reaches that project's room and nothing else. */
 export function InviteView({ runner }: { runner: RunnerApi }) {
   const { settings, status, info, tunnel } = runner;
-  const { folders } = useRepos(runner);
+  const { folders: all } = useRepos(runner);
+  // The top folder holds every project, and a guest can never be scoped to it: leave it out so the default is one that works.
+  const folders = all.filter((f) => !info?.cwdRoot || !same(f, info.cwdRoot));
   const [repo, setRepo] = useState("");
   const cwd = repo || folders[0] || "";
   const [root, setRoot] = useState<{ path: string; charter: boolean } | null>(null);
@@ -92,6 +94,7 @@ export function InviteView({ runner }: { runner: RunnerApi }) {
   const provider = tunnel?.available.ngrok || tunnel?.available.cloudflared;
   const text = fresh && url ? inviteText({ ...fresh, url: url.replace(/\/$/, "") }) : null;
   const here = root ? guests.filter((g) => same(g.scope!, root.path)) : [];
+  const isTop = Boolean(info?.cwdRoot && cwd && same(cwd, info.cwdRoot));
   const roomHref = `/together?p=${encodeURIComponent(root?.path ?? cwd)}`;
 
   return (
@@ -118,6 +121,8 @@ export function InviteView({ runner }: { runner: RunnerApi }) {
           </button>
         </div>
         <p className="text-xs text-muted">이름은 투표를 시작하기 전에 정하세요. 표는 이름으로 한 장씩 셉니다.</p>
+        {isTop && <p className="text-xs text-warn">모든 프로젝트가 든 맨 위 폴더입니다. 친구가 들어올 프로젝트 폴더 하나를 고르세요.</p>}
+        {!folders.length && !cwd && <p className="text-xs text-muted">아직 고를 프로젝트가 없습니다. 프로젝트 폴더 경로를 직접 적으세요.</p>}
         {root && !same(root.path, cwd) && <p className="text-xs text-warn">이 폴더의 기준은 {root.path}에 있어 그 폴더 전체의 방으로 초대됩니다.</p>}
         {root && !root.charter && <p className="text-xs text-warn">아직 기획 기준이 없습니다. 기획 기준에 대주제 한 줄이라도 적어 두면 친구와 친구의 AI가 같은 글을 보고 시작합니다.</p>}
       </section>
@@ -158,7 +163,7 @@ export function InviteView({ runner }: { runner: RunnerApi }) {
           </select>
           <button
             className="btn btn-primary min-h-10"
-            disabled={busy || !name.trim() || !root}
+            disabled={busy || !name.trim() || !root || isTop}
             onClick={async () => {
               const r = await post<{ account: Guest; token: string; aiToken: string }>("/accounts", { name: name.trim(), days, scope: root!.path, note: "초대" });
               if (r) {

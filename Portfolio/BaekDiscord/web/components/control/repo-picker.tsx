@@ -12,20 +12,32 @@ export const useGuest = (): boolean => useContext(FixedRepo)?.guest ?? false;
 
 /** Git repositories the runner knows (recent sessions, work log, places reports were made), plus a typed folder. */
 export function useRepos(runner: RunnerApi): { roots: string[]; folders: string[] } {
-  const { settings, status, sessions, worklog } = runner;
+  const { settings, status, sessions, worklog, info } = runner;
+  const cwdRoot = info?.cwdRoot ?? "";
   const fixed = useContext(FixedRepo)?.root;
   const [roots, setRoots] = useState<string[]>([]);
+  const [projects, setProjects] = useState<string[]>([]);
   useEffect(() => {
     if (status !== "open" || fixed) return;
     let stale = false;
-    runnerFetch<{ roots: string[] }>(settings, "/repos")
-      .then((r) => !stale && setRoots(r.roots))
+    runnerFetch<{ roots: string[]; projects?: string[] }>(settings, "/repos")
+      .then((r) => {
+        if (stale) return;
+        setRoots(r.roots);
+        setProjects(r.projects ?? []);
+      })
       .catch(() => undefined);
     return () => {
       stale = true;
     };
   }, [settings, status, worklog.length, fixed]);
-  const folders = useMemo(() => fixed ? [fixed] : [...new Set([...roots, ...sessions.map((s) => s.cwd), ...worklog.map((e) => e.worktree?.original ?? e.cwd)])].slice(0, 20), [fixed, roots, sessions, worklog]);
+  const folders = useMemo(() => {
+    if (fixed) return [fixed];
+    const all = [...new Set([...projects, ...roots, ...sessions.map((s) => s.cwd), ...worklog.map((e) => e.worktree?.original ?? e.cwd)])].slice(0, 20);
+    // The folder that holds every project is rarely the one meant: the panels default to the first entry, so it goes last.
+    const top = (f: string) => !!cwdRoot && f.replace(/[\\/]+$/, "").toLowerCase() === cwdRoot.replace(/[\\/]+$/, "").toLowerCase();
+    return [...all.filter((f) => !top(f)), ...all.filter(top)];
+  }, [fixed, projects, roots, sessions, worklog, cwdRoot]);
   return { roots, folders };
 }
 

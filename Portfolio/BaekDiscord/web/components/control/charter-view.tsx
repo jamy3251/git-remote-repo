@@ -170,9 +170,24 @@ export function CharterView({ runner }: { runner: RunnerApi }) {
         <div className="space-y-2 rounded border border-border p-3">
           <p>아직 정한 기준이 없습니다. 대주제 한 줄과 확정한 기획을 적으면, 이 PC에서 시작하는 모든 AI가 그 글을 먼저 읽고 벗어나는 일은 사람에게 묻습니다.</p>
           {!guest && (
-            <button className="btn btn-primary min-h-10" onClick={() => start(EMPTY)}>
-              기준 만들기
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button className="btn btn-primary min-h-10" onClick={() => start(EMPTY)}>
+                기준 만들기
+              </button>
+              <button
+                className="btn min-h-10"
+                disabled={busy}
+                onClick={async () => {
+                  const r = await act<{ charter: Charter; from: string[] }>("/charter/suggest", {});
+                  if (r) {
+                    start(r.charter);
+                    setNote(`AI가 만든 초안입니다(읽은 것: ${r.from.join(", ")}). 맞지 않는 줄은 고치거나 지운 뒤 저장하세요. 저장하기 전에는 누구에게도 보이지 않습니다`);
+                  }
+                }}
+              >
+                {busy ? "초안 만드는 중" : "README와 커밋으로 초안 만들기"}
+              </button>
+            </div>
           )}
         </div>
       )}

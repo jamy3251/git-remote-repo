@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AgendaBook, parseDraft } from "../src/agenda.js";
-import { align, charterBlock, cleanCharter, charterHistory, checkStack, parseCharter, readCharter, renderCharter, splitOf, versionFits, writeCharter, type Charter } from "../src/charter.js";
+import { align, charterBlock, cleanCharter, charterHistory, checkStack, parseCharter, readCharter, renderCharter, splitOf, suggestCharter, suggestMaterial, versionFits, writeCharter, type Charter } from "../src/charter.js";
 import { DebateRoom } from "../src/debate.js";
 import { SyncBook, compareViews, insightsFrom } from "../src/sync.js";
 
@@ -83,6 +83,36 @@ describe("charter", () => {
     const s = splitOf(root, C, ["민수", "정모"]);
     expect(s[0]).toMatchObject({ state: "moving", owner: "민수" });
     expect(s[1]).toMatchObject({ state: "empty", suggest: { who: "정모" } });
+  });
+});
+
+describe("charter draft", () => {
+  it("reads only the README, package info and top folders, hides secrets, and keeps what the AI made", async () => {
+    const d = tmp();
+    fs.writeFileSync(path.join(d, "README.md"), "# 주문 앱\n동네 가게용. 키 sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n");
+    fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: "order", description: "주문", dependencies: { react: "19" } }));
+    fs.writeFileSync(path.join(d, "secret.txt"), "비밀 내용");
+    fs.mkdirSync(path.join(d, "web"));
+    const m = suggestMaterial(d);
+    expect(m).toContain("# README");
+    expect(m).toContain("react");
+    expect(m).toContain("web");
+    expect(m).not.toContain("비밀 내용");
+    expect(m).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+    const r = await suggestCharter(d, says('초안입니다 {"theme":"동네 가게 주문 앱","fixed":[{"text":"로그인 없이 주문"},{"text":""}],"stack":[{"name":"react","want":"19","instead":[]}],"folders":[{"role":"화면","path":"web"},{"role":"밖","path":"C:/x"}],"not":[]}'));
+    expect(r?.charter.theme).toBe("동네 가게 주문 앱");
+    expect(r?.charter.fixed.map((f) => f.id)).toEqual(["F1"]);
+    expect(r?.charter.folders).toEqual([{ role: "화면", path: "web" }]);
+    expect(r?.from).toEqual(["README", "package.json", "맨 위 폴더"]);
+    expect(readCharter(d)).toBeNull();
+  });
+  it("gives nothing without material, without AI, or without a theme", async () => {
+    const d = tmp();
+    expect(await suggestCharter(d, says('{"theme":"x"}'))).toBeNull();
+    fs.writeFileSync(path.join(d, "README.md"), "앱");
+    expect(await suggestCharter(d, null)).toBeNull();
+    expect(await suggestCharter(d, says('{"theme":""}'))).toBeNull();
+    expect(await suggestCharter(d, says("모르겠습니다"))).toBeNull();
   });
 });
 

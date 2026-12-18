@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { applyReply, buildPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "../src/webrelay.js";
+import { PACKET_MAX, applyReply, buildPacket, checkReply, packPacket, parseReply, readForPacket, repoFiles, retryText } from "../src/webrelay.js";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-webrelay-"));
 const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, encoding: "utf8" });
@@ -64,6 +64,21 @@ HANDOFF_BEGIN
 주의:
 - 없음
 HANDOFF_END`;
+
+describe("a bundle that would be too long", () => {
+  it("cuts long sections, keeps a conversation's latest turns, and says which files wait for the next bundle", () => {
+    const files = Array.from({ length: 6 }, (_, i) => ({ path: `src/f${i}.ts`, text: `// ${i}\n${"x".repeat(39_000)}` }));
+    const r = packPacket({ task: "고쳐 줘", folder: "", charter: "가".repeat(30_000), handoffs: "나".repeat(20_000), brief: `처음 말${"다".repeat(200_000)}마지막 말`, fileList: files.map((f) => f.path), files });
+    expect(r.packet.length).toBeLessThanOrEqual(PACKET_MAX);
+    expect(r.packet).toContain("마지막 말");
+    expect(r.packet).not.toContain("처음 말");
+    expect(r.trimmed).toEqual(["기획 기준", "인계 기록", "이어받는 대화"]);
+    expect(r.shown.length).toBeGreaterThan(0);
+    expect(r.shown.length).toBeLessThan(files.length);
+    expect(r.packet).toContain("답하는 형식");
+    expect(r.packet).toContain("[파일 요청]");
+  });
+});
 
 describe("working with a web AI by pasting", () => {
   it("builds one bundle with the task, the records, the file list, the files and the answer format", () => {

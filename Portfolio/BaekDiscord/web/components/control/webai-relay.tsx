@@ -57,7 +57,7 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
   const [convs, setConvs] = useState<Conv[]>([]);
   const [conv, setConv] = useState("");
   const [round, setRound] = useState(1);
-  const [packet, setPacket] = useState<{ packet: string; chars: number; files: string[]; missing: string[] } | null>(null);
+  const [packet, setPacket] = useState<{ packet: string; chars: number; files: string[]; missing: string[]; left?: string[]; trimmed?: string[] } | null>(null);
   const [answer, setAnswer] = useState("");
   const [read, setRead] = useState<Read | null>(null);
   const [applied, setApplied] = useState<Applied | null>(null);
@@ -171,6 +171,8 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
                 {packet.chars.toLocaleString()}자 · 파일 {packet.files.length}개
               </span>
               {packet.missing.length > 0 && <span className="text-warn">못 넣은 파일: {packet.missing.join(", ")}</span>}
+              {!!packet.left?.length && <span className="text-warn">길이 한도로 다음 묶음에: {packet.left.join(", ")} (웹 AI가 [파일 요청]으로 달라고 합니다)</span>}
+              {!!packet.trimmed?.length && <span className="text-muted">줄여서 넣음: {packet.trimmed.join(", ")}</span>}
             </div>
             <textarea readOnly className="input min-h-24 font-mono text-[11px]" value={packet.packet} onFocus={(e) => e.currentTarget.select()} />
           </div>
