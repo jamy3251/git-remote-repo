@@ -84,7 +84,7 @@ describe("a friend invited to one project", () => {
   it("is refused everything else on this PC", async () => {
     const no: Array<[string, string]> = [
       ["GET", "/sessions"], ["GET", "/events"], ["GET", "/worklog"], ["GET", "/fs"], ["GET", "/accounts"], ["GET", "/usage"], ["GET", "/handoffs"], ["GET", "/library"], ["GET", "/knowledge/map"], ["GET", "/mcp/key"], ["GET", "/tunnel"], ["GET", "/notify"],
-      ["GET", "/conversations"], ["GET", "/products"], ["GET", "/identity"], ["GET", "/snapshots"], ["GET", "/shelves"], ["GET", "/charter/stack"],
+      ["GET", "/conversations"], ["GET", "/rooms"], ["GET", "/products"], ["GET", "/identity"], ["GET", "/snapshots"], ["GET", "/shelves"], ["GET", "/charter/stack"],
       ["POST", "/sessions"], ["POST", "/chat"], ["POST", "/debates"], ["POST", "/accounts"], ["POST", "/compile"], ["POST", "/queue"], ["POST", "/nodes/jobs"], ["POST", "/shares"], ["POST", "/structure/guide"], ["PUT", "/charter"], ["POST", "/charter/suggest"], ["POST", "/agent/ask"], ["POST", "/knowledge/ask"],
     ];
     for (const [m, r] of no) {
@@ -176,10 +176,19 @@ describe("a friend invited to one project", () => {
     await own("POST", `/debates/${id}/stop`, {});
   });
 
+  it("shows the host every room a friend can come into, with its last word", async () => {
+    const r = await own("GET", "/rooms");
+    expect(r.status).toBe(200);
+    expect(r.body.rooms).toHaveLength(1);
+    expect(r.body.rooms[0]).toMatchObject({ project: "shop", guests: ["민수"] });
+    expect(r.body.rooms[0].last.seq).toBeGreaterThan(0);
+  });
+
   it("is out as soon as the invitation is taken back", async () => {
     const id = (await own("GET", "/accounts")).body.accounts.find((a: any) => a.name === "민수").id;
     await own("POST", `/accounts/${id}/revoke`, {});
     expect((await raw(friend, "GET", "/room")).status).toBe(401);
     expect((await raw(friendAi, "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(401);
+    expect((await own("GET", "/rooms")).body.rooms).toEqual([]);
   });
 });

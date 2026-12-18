@@ -71,8 +71,9 @@ function loadSettings(): { settings: RunnerSettings; project: string } {
   return { settings: loadRunnerSettings(), project };
 }
 
-export function TogetherView() {
-  const [{ settings, project }] = useState(loadSettings);
+/** embed: the owner's control page shows one project's room as a channel, with the owner's own connection. */
+export function TogetherView({ embed }: { embed?: { settings: RunnerSettings; project: string } } = {}) {
+  const [{ settings, project }] = useState(() => embed ?? loadSettings());
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [err, setErr] = useState<{ text: string; fatal: boolean } | null>(null);
@@ -123,6 +124,7 @@ export function TogetherView() {
   // With the tab in the background, its title says someone spoke.
   useEffect(() => {
     const name = `${state?.project ?? "우리 방"} · DevHub`;
+    if (embed) return;
     const show = () => {
       if (document.visibilityState === "visible") heard.current = spoken;
       document.title = spoken > heard.current ? `(새 말) ${name}` : name;
@@ -130,7 +132,7 @@ export function TogetherView() {
     show();
     document.addEventListener("visibilitychange", show);
     return () => document.removeEventListener("visibilitychange", show);
-  }, [spoken, state?.project]);
+  }, [spoken, state?.project, embed]);
   const lastNews = messages.filter((m) => m.kind === "system").at(-1)?.seq ?? 0;
   const open = useCallback(
     (t: Tab) => {
@@ -148,9 +150,9 @@ export function TogetherView() {
 
   return (
     <FixedRepo.Provider value={fixed}>
-      <div className="mx-auto flex max-w-4xl flex-col gap-3">
+      <div className={`mx-auto flex max-w-4xl flex-col gap-3 ${embed ? "h-full overflow-y-auto px-4 py-3" : ""}`}>
         <header className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h1 className="text-lg font-semibold">{state.project}</h1>
+          {!embed && <h1 className="text-lg font-semibold">{state.project}</h1>}
           <div className="flex flex-wrap gap-x-3 text-xs">
             {state.present.map((p) => (
               <span key={`${p.kind}${p.who}`} className={p.online ? "text-ok" : "text-muted"}>

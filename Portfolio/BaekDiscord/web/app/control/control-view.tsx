@@ -29,6 +29,7 @@ import { SessionCard } from "@/components/control/session-card";
 import { OverlapDialog } from "@/components/control/overlap-dialog";
 import { NewRoom, ProjectRoom, roomBusy, roomWaiting, useCrew } from "@/components/control/room-view";
 import { Feed } from "@/components/control/feed";
+import { TogetherView } from "../together/together-view";
 import { WorkLogView, type DraftRequest } from "@/components/control/worklog-view";
 import { TerminalScreen } from "@/components/control/terminal-screen";
 import { EventLog } from "@/components/control/event-log";
@@ -177,6 +178,7 @@ export function ControlView() {
   const attention = useAttention(runner);
   const desktop = useIsDesktop();
   const crew = useCrew(runner);
+  const friends = useFriendRooms(runner);
   const waiting = useInboxCount(runner);
   const fromUrl = typeof window !== "undefined" && !!new URLSearchParams(window.location.search).get("cwd");
   const [view, setView] = useState<View>({ kind: "chat", room: "관제" });
@@ -327,8 +329,16 @@ export function ControlView() {
   );
 
   const board = view.kind === "chat" ? (crew.boards.find((b) => b.root === view.room) ?? null) : null;
+  const friendRoom = view.kind === "chat" && view.room.startsWith(FRIENDS) ? (friends.rooms.find((r) => FRIENDS + r.root === view.room) ?? null) : null;
+  // While the room is open, what is said there is read: leaving it does not mark one's own words as new.
+  const openSeq = friendRoom?.last?.seq ?? 0;
+  const { see } = friends;
+  useEffect(() => {
+    if (friendRoom && openSeq) see(friendRoom);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openSeq, friendRoom?.root]);
   const title =
-    view.kind === "chat" ? (view.room === "관제" ? "관제" : view.room === "+" ? "새 방" : (board?.name ?? "방")) : view.page === "settings" ? "설정" : PAGES.find((p) => p.id === view.page)!.label;
+    view.kind === "chat" ? (view.room === "관제" ? "관제" : view.room === "+" ? "새 방" : friendRoom ? `우리 방 · ${friendRoom.project}` : (board?.name ?? "방")) : view.page === "settings" ? "설정" : PAGES.find((p) => p.id === view.page)!.label;
 
   const pageBody = (p: Page) => {
     const lead = PAGES.find((x) => x.id === p)?.lead;
@@ -388,6 +398,8 @@ export function ControlView() {
       pageBody(view.page)
     ) : view.room === "관제" ? (
       <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => page("record")} onCommand={() => setMenu(true)} top={needs} className="h-full" />
+    ) : friendRoom ? (
+      <TogetherView key={friendRoom.root} embed={{ settings: runner.settings, project: friendRoom.root }} />
     ) : view.room === "+" ? (
       <NewRoom runner={runner} folders={crew.folders} onMade={(root) => (crew.refresh(), go({ kind: "chat", room: root }))} />
     ) : board ? (
@@ -435,6 +447,7 @@ export function ControlView() {
       )}
       <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted">대화</p>
       {item("관제", "관제", isChat("관제"), () => go({ kind: "chat", room: "관제" }), { hash: true, badge: stuck || undefined, warn: stuck > 0 })}
+      {friends.rooms.map((r) => item(FRIENDS + r.root, `우리 방 · ${r.project}`, isChat(FRIENDS + r.root), () => (friends.see(r), go({ kind: "chat", room: FRIENDS + r.root })), { hash: true, badge: friends.unread(r) && !isChat(FRIENDS + r.root) ? 1 : undefined }))}
       {crew.boards.map((b) => item(b.root, b.name, isChat(b.root), () => go({ kind: "chat", room: b.root }), { hash: true, badge: roomWaiting(b) || undefined, warn: true, busy: roomBusy(b) }))}
       {crew.open && item("+", <span className="text-xs">+ 프로젝트 방 열기</span>, isChat("+"), () => go({ kind: "chat", room: "+" }))}
       <p className="px-2 pb-1 pt-4 text-[11px] font-medium text-muted">페이지</p>
@@ -560,6 +573,50 @@ function ActionMenu({ onPick, onClose }: { onPick: (s: Section) => void; onClose
       </div>
     </div>
   );
+}
+
+const FRIENDS = "friends:";
+type FriendRoom = { root: string; project: string; guests: string[]; last: { seq: number; at: number; who: string; kind: string; text: string } | null };
+const SEEN_KEY = "devhub.roomSeen";
+
+/** Rooms a friend can still come into: they show as channels by themselves once someone is invited. */
+function useFriendRooms(runner: RunnerApi) {
+  const { settings, status, info } = runner;
+  const [rooms, setRooms] = useState<FriendRoom[]>([]);
+  const [seen, setSeen] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "{}") as Record<string, number>;
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    if (status !== "open" || info?.demo) return;
+    let stale = false;
+    const read = () =>
+      runnerFetch<{ rooms: FriendRoom[] }>(settings, "/rooms")
+        .then((r) => !stale && setRooms(r.rooms))
+        .catch(() => undefined);
+    void read();
+    const t = setInterval(read, 20_000);
+    return () => {
+      stale = true;
+      clearInterval(t);
+    };
+  }, [settings, status, info?.demo]);
+  const see = (r: FriendRoom) => {
+    if (!r.last) return;
+    const next = { ...seen, [r.root]: r.last.seq };
+    setSeen(next);
+    try {
+      window.localStorage.setItem(SEEN_KEY, JSON.stringify(next));
+    } catch {
+      /* private window */
+    }
+  };
+  /** A friend (or their AI) said something since this room was last opened here. */
+  const unread = (r: FriendRoom) => Boolean(r.last && r.last.kind !== "system" && r.last.seq > (seen[r.root] ?? 0));
+  return { rooms, see, unread };
 }
 
 /** Changes the AIs left for a person, so "확인할 것" shows when there is something to check. */

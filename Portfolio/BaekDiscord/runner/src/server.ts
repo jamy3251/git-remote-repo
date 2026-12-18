@@ -627,6 +627,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   };
   void probeLocalModel();
   // The debate room: CLI agents, local models and web AIs argue a question out (debate.ts).
+  const minutesMade = new Set<string>();
   const debates = new DebateRoom(
     {
       claude: (prompt, cwd, model) => claudeOnce(prompt, cwd, model),
@@ -635,7 +636,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
       webWaitMs: Number(process.env.DEBATE_WEB_WAIT_MS) > 0 ? Number(process.env.DEBATE_WEB_WAIT_MS) : undefined,
       onChange: (d) => {
         if (d.state === "waiting-web") supervisor.log("info", null, "system", `토론 ${d.id}: ${d.round}라운드 웹 AI 답을 기다립니다 (devhub_debate_read / 화면에서 붙여넣기)`);
-        if (d.state === "done") supervisor.log("action", null, "system", `토론 ${d.id} 끝: ${d.topic.split("\n")[0].slice(0, 60)}`);
+        if (d.state === "done" && !minutesMade.has(d.id)) {
+          minutesMade.add(d.id);
+          supervisor.log("action", null, "system", `토론 ${d.id} 끝: ${d.topic.split("\n")[0].slice(0, 60)}`);
+          // A finished debate leaves its minutes by itself: decisions, to-dos and open questions, then says so where people look.
+          void insight
+            ?.writeMinutes({ from: "debate", ref: d.id })
+            .then(async (p) => { const m = await p; return alerts.raise(`minutes:${d.id}`, "mid", `토론이 끝나 회의록을 남겼습니다(${path.basename(d.cwd)}): "${d.topic.split("\n")[0].slice(0, 50)}" — 결정 ${m.decisions.length} · 할 일 ${m.actions.length} · 남은 질문 ${m.questions.length}${m.decisions[0] ? `\n결정: ${m.decisions[0].slice(0, 120)}` : ""}`); })
+            .catch((e: Error) => supervisor.log("warn", null, "system", `토론 ${d.id} 회의록 자동 작성 실패: ${e.message.slice(0, 120)}`));
+        }
       },
     },
     dataDir,
@@ -2284,6 +2293,17 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (route === "/mcp") return handleMcp(req, res, `${who.name}의 AI`, GUEST_TOOLS, bearer(req, url) ?? "");
         if (route === "/repos") return json(200, { roots: [who.scope] });
         if (route === "/debates") return json(200, { debates: debates.list().filter((d) => inScope(d.cwd, who.scope!)), local: null });
+      }
+      // The owner's side: every project a friend can still come into, so the control page shows its room by itself.
+      if (route === "/rooms" && req.method === "GET") {
+        const roots = new Map<string, string>();
+        const now = Date.now();
+        for (const a of accounts.list()) if (a.scope && !a.revokedAt && (a.expiresAt === null || a.expiresAt > now)) roots.set(path.resolve(a.scope).toLowerCase(), a.scope);
+        const rooms = [...roots.values()].map((root) => {
+          const last = room.recent(root, 1)[0] ?? null;
+          return { root, project: path.basename(root), guests: accounts.guests(root).map((g) => g.name), last: last ? { seq: last.seq, at: last.at, who: last.who, kind: last.kind, text: last.text.slice(0, 120) } : null };
+        });
+        return json(200, { rooms });
       }
       if (route === "/room" || route.startsWith("/room/")) {
         const post = req.method === "POST";

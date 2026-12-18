@@ -179,7 +179,8 @@ export class Insight {
     const label = new Map(db.participants.map((p) => [p.id, p.label]));
     const talk: Utterance[] = db.turns.filter((t) => !t.error).map((t) => ({ who: label.get(t.who) ?? t.who, kind: "ai", text: t.text, at: t.at }));
     if (db.verdict) talk.push({ who: `${label.get(db.moderator) ?? db.moderator}(정리)`, kind: "ai", text: db.verdict, at: db.updatedAt });
-    return { title: db.topic, root: this.rootOf(db.cwd) ?? db.cwd, talk };
+    // The folder the debate was opened on, not its git root: one repository may hold many projects.
+    return { title: db.topic, root: db.cwd, talk };
   }
 
   async writeMinutes(input: { cwd?: unknown; from?: unknown; ref?: unknown; text?: unknown; title?: unknown }): Promise<ReturnType<MinutesStore["write"]>> {
@@ -311,8 +312,10 @@ export class Insight {
       }
     }
     // Debates that ended without minutes.
-    const withMinutes = new Set(this.d.control.knownRoots().flatMap((r) => this.minutes.list(r).map((m) => m.source.ref)));
-    for (const db of this.d.debates()) if (db.state === "done" && now - db.updatedAt < 7 * 86_400_000 && !withMinutes.has(db.id)) add("low", `토론 "${db.topic.slice(0, 40)}"의 회의록이 없습니다`, { kind: "make-minutes", ref: db.id });
+    const debatesNow = this.d.debates();
+    const minuteRoots = new Set([...this.d.control.knownRoots(), ...debatesNow.map((db) => db.cwd)]);
+    const withMinutes = new Set([...minuteRoots].flatMap((r) => this.minutes.list(r).map((m) => m.source.ref)));
+    for (const db of debatesNow) if (db.state === "done" && now - db.updatedAt < 7 * 86_400_000 && !withMinutes.has(db.id)) add("low", `토론 "${db.topic.slice(0, 40)}"의 회의록이 없습니다`, { kind: "make-minutes", ref: db.id });
     const running = this.previews.list().filter((p) => p.state === "ready" || p.state === "shot");
     if (running.length) add("low", `미리보기 서버 ${running.length}개가 켜져 있습니다(30분 쓰지 않으면 저절로 꺼짐)`);
     const rank = { high: 0, mid: 1, low: 2 } as const;
