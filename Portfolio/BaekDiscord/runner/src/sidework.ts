@@ -73,7 +73,11 @@ export function gate(s: SideworkSettings, i: GateInput): Gate {
   if (s.localOnly) return local("이 PC 모델만 쓰기로 했습니다.");
   const week = i.usage?.week.percent ?? null;
   const win = i.usage?.window.percent ?? null;
-  if (week === null || win === null) return local("토큰 한도를 적어 두지 않아 남은 양을 모릅니다.");
+  if (week === null || win === null) {
+    // A person pressed run: the spare-token check cannot be made, but the choice to spend is theirs.
+    if (i.manual && !i.hasLocal) return { ok: true, engine: "cloud", why: "토큰 한도를 적어 두지 않아 남은 양을 모릅니다. 직접 시작한 일이라 평소 사용량에서 씁니다" };
+    return local("토큰 한도를 적어 두지 않아 남은 양을 모릅니다.");
+  }
   if (week >= s.weekMaxPct) return local(`주간 사용 ${Math.round(week)}%로 기준 ${s.weekMaxPct}%에 닿았습니다.`);
   const projected = i.usage?.week.projectedPercent ?? null;
   if (projected !== null && projected >= 100) return local(`이 속도면 이번 주 한도를 넘깁니다(예상 ${Math.round(projected)}%).`);

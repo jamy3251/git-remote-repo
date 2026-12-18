@@ -294,7 +294,7 @@ export function agentCard(baseUrl: string) {
     capabilities: { streaming: false, pushNotifications: true, stateTransitionHistory: false },
     defaultInputModes: ["text/plain"],
     defaultOutputModes: ["text/plain"],
-    securitySchemes: { devhubKey: { type: "http", scheme: "bearer", description: "DevHub 관제 화면(더보기 → 에이전트 연결)에서 만든 dha_ 키" } },
+    securitySchemes: { devhubKey: { type: "http", scheme: "bearer", description: "DevHub 관제 화면(설정 → 밖의 AI가 DevHub를 쓰게 하기)에서 만든 dha_ 키" } },
     security: [{ devhubKey: [] }],
     skills: [
       { id: "code-task", name: "코드 작업 맡기기", description: "프로젝트 폴더에서 Claude Code·Codex 세션을 시작해 일을 시키고, 끝나면 결과를 돌려줌", tags: ["coding", "agent"], examples: ["shop 프로젝트에서 결제 테스트 실패 고쳐줘", "MyApp에 다크 모드 넣어줘"] },

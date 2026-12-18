@@ -25,7 +25,14 @@ describe("gate", () => {
   it("lets a person start one, but not past a freeze or the limits", () => {
     expect(gate(DEFAULT_SIDEWORK, { ...free, busy: true, manual: true }).ok).toBe(true);
     expect(gate(on, { ...free, frozen: true, manual: true }).ok).toBe(false);
-    expect(gate(on, { ...free, usage: null, manual: true }).ok).toBe(false);
+    expect(gate(on, { ...free, usage: usage(60, 10), manual: true }).ok).toBe(false);
+    expect(gate(on, { ...free, usage: usage(20, 50), manual: true }).ok).toBe(false);
+  });
+  it("runs a person's start on the usual tokens when the limits were never written down", () => {
+    expect(gate(on, { ...free, usage: null, manual: true })).toMatchObject({ ok: true, engine: "cloud" });
+    expect(gate(on, { ...free, usage: null, manual: true }).why).toContain("평소 사용량");
+    expect(gate(on, { ...free, usage: null, manual: true, hasLocal: true })).toMatchObject({ ok: true, engine: "local" });
+    expect(gate(on, { ...free, usage: null }).ok).toBe(false);
   });
 });
 

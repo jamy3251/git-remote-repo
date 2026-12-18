@@ -1048,7 +1048,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
           kind: "decision",
           title: "기획 기준 정하기",
           why: "방에서 AI에게 물었지만 기획 기준이 비어 있어 관제 AI가 프로젝트를 설명하지 못했습니다",
-          how: "더보기 → 기획 기준 → 'README와 커밋으로 초안 만들기'를 누르고, 틀린 줄을 고친 뒤 저장하세요. 저장해야 친구와 친구의 AI가 봅니다. 끝나면 '해 둠'",
+          how: "관제 화면 1. 정하기 → 'README와 커밋으로 초안 만들기'를 누르고, 틀린 줄을 고친 뒤 저장하세요. 저장해야 친구와 친구의 AI가 봅니다. 끝나면 '해 둠'",
           from: "DevHub",
           fromKind: "system",
         });
@@ -1123,7 +1123,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         kind: "account",
         title: "웹 AI 커넥터 주소를 다시 등록",
         why: `터널이 다른 주소로 열려(${t.provider ?? "터널"}) 전에 등록한 커넥터가 더 이상 닿지 않습니다`,
-        how: "더보기 → 원격 접속 → 웹 AI 연결에서 '주소 복사'를 누르고, claude.ai나 ChatGPT의 커넥터 설정에서 DevHub 커넥터의 주소를 바꾼 뒤 '등록했어요'를 누르세요. 매번 바뀌지 않게 하려면 ngrok 고정 도메인(RUNNER_NGROK_DOMAIN)을 쓰세요",
+        how: "설정 → 폰이나 밖에서 들어오기 → 웹 AI 연결에서 '주소 복사'를 누르고, claude.ai나 ChatGPT의 커넥터 설정에서 DevHub 커넥터의 주소를 바꾼 뒤 '등록했어요'를 누르세요. 매번 바뀌지 않게 하려면 ngrok 고정 도메인(RUNNER_NGROK_DOMAIN)을 쓰세요",
         blocking: false,
         from: "DevHub",
         fromKind: "system",

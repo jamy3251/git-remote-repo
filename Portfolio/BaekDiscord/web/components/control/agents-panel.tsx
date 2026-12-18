@@ -103,7 +103,7 @@ export function AgentsPanel({ runner }: { runner: RunnerApi }) {
             {row("OpenAPI", `${base}/runner/agent/openapi.json`)}
           </>
         ) : (
-          <p className="text-warn">밖의 에이전트는 원격 접속(터널)으로 들어옵니다. 더보기 → 원격 접속에서 터널을 여세요.</p>
+          <p className="text-warn">밖의 에이전트는 원격 접속(터널)으로 들어옵니다. 설정 → 폰이나 밖에서 들어오기에서 터널을 여세요.</p>
         )}
         <p className="text-muted">인증: Authorization: Bearer &lt;키&gt;. MCP를 쓰는 에이전트는 원격 접속의 MCP 주소를 쓰세요. 결과 콜백 서명: X-DevHub-Signature = HMAC-SHA256(sha256(키), &quot;t.본문&quot;).</p>
       </div>

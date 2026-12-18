@@ -281,7 +281,7 @@ export class Picture {
       if (!text) throw new RunnerError("bad_request", "점검할 계획이나 작업 내용을 적어 주세요");
       const files = (Array.isArray(body.files) ? body.files : []).map((f) => clip(f, 300)).filter(Boolean).slice(0, 300);
       const r = await this.check(root, { what: text.split("\n")[0].slice(0, 160), text, files, who: who.name });
-      if (!r) throw new RunnerError("bad_request", "이 프로젝트에는 아직 기획 기준이 없습니다. 더보기의 같은 그림에서 먼저 정해 주세요");
+      if (!r) throw new RunnerError("bad_request", "이 프로젝트에는 아직 기획 기준이 없습니다. 관제 화면의 정하기에서 먼저 정해 주세요");
       return ok(r);
     }
     const al = /^\/align\/(al-[a-z0-9]{8})\/answer$/.exec(route);

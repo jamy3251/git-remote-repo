@@ -309,7 +309,7 @@ export function DebateView({ runner, onStarted }: { runner: RunnerApi; onStarted
                   draft={agenda.draft}
                   onDone={(ok) => {
                     setAgenda(null);
-                    if (ok) setNote("안건을 올렸습니다. 더보기의 안건과 투표에서 투표하세요");
+                    if (ok) setNote("안건을 올렸습니다. 정하기 → 방향이 갈려서 같이 고를 때에서 투표하세요");
                   }}
                 />
               )}

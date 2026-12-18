@@ -340,7 +340,7 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
     }
     case "devhub_charter": {
       const r = await api("GET", `/charter?cwd=${enc(a.cwd)}`);
-      if (!r.charter) return "아직 기획 기준이 없습니다. 사람이 더보기의 같은 그림에서 정합니다.";
+      if (!r.charter) return "아직 기획 기준이 없습니다. 사람이 관제 화면의 정하기에서 정합니다.";
       const S: Record<string, string> = { empty: "맡은 사람 없음", quiet: "14일째 조용함", moving: "진행 중", crowded: "여러 사람이 고치는 중", nowhere: "위치를 안 적음" };
       return [r.block, "", "항목별 움직임:", ...r.split.map((x: any) => `- ${x.id} ${S[x.state] ?? x.state}${x.owner ? ` · ${x.owner}` : ""}${x.moves.length ? ` · 최근 14일 ${x.moves.map((m: any) => `${m.who} ${m.commits}번`).join(", ")}` : ""}`)].join("\n");
     }

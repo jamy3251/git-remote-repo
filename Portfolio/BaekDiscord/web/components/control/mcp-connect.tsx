@@ -211,7 +211,7 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
       )}
 
       <p className="text-xs text-muted">
-        연결되면 웹 AI가 이 프로젝트의 인계 기록과 다른 AI의 대화를 읽고(devhub_resume), 멈출 때 기록을 남기고(devhub_handoff), 필요한 것을 부탁합니다(devhub_ask). 이 주소로는 작업반 도구만 열리고 세션 시작이나 설정은 할 수 없습니다. 커넥터를 쓰기 어려우면 더보기 → 웹 AI와 붙여 넣기로 하세요.
+        연결되면 웹 AI가 이 프로젝트의 인계 기록과 다른 AI의 대화를 읽고(devhub_resume), 멈출 때 기록을 남기고(devhub_handoff), 필요한 것을 부탁합니다(devhub_ask). 이 주소로는 작업반 도구만 열리고 세션 시작이나 설정은 할 수 없습니다. 커넥터를 쓰기 어려우면 맡기기 → claude.ai·ChatGPT 웹 채팅에 시킬 때로 하세요.
       </p>
       {path && <p className="text-xs text-warn">주소에 키가 들어 있습니다. 공유하지 말고, 새어 나갔으면 바꾸거나 폐기하세요. 터널을 닫으면 주소도 열리지 않습니다.</p>}
     </div>

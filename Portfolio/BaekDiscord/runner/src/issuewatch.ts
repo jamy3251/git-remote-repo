@@ -118,7 +118,7 @@ export class IssueWatcher {
             if (this.items.some((x) => x.key === key)) continue;
             this.items.push({ key, watch: w.id, number: i.number, title: i.title, url: i.url, prompt: this.deps.prompt(i), status: "waiting", sessionId: null, at: this.now() });
             found += 1;
-            this.deps.notify?.(`이슈 #${i.number} 승인 기다림: ${i.title} (${path.basename(w.cwd)}) — 관제 화면 더보기 → 이슈 맡기기에서 시작하거나 넘기세요`);
+            this.deps.notify?.(`이슈 #${i.number} 승인 기다림: ${i.title} (${path.basename(w.cwd)}) — 관제 화면 맡기기 → GitHub 이슈를 그대로 맡길 때에서 시작하거나 넘기세요`);
           }
         } catch (e) {
           w.error = (e as Error).message.slice(0, 200);
