@@ -1,6 +1,6 @@
 // DevHub PC app: one window for the dashboard, the runner and web started (and stopped) with it,
 // living in the tray. If a runner is already running on this PC, the app only connects to it.
-const { app, BrowserWindow, Tray, Menu, shell, nativeImage, Notification } = require("electron");
+const { app, BrowserWindow, Tray, Menu, shell, nativeImage, Notification, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -15,6 +15,7 @@ let win = null;
 let tray = null;
 let child = null; // the runner + web we started (null when we joined a running one)
 let quitting = false;
+let waiting = 0; // how many things the badge said last
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -46,8 +47,40 @@ function token() {
 
 const dashboard = () => `${BASE}/control#rt=${token()}`;
 
+const trayIcon = () => nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 });
+
+/** Small PNG from the dashboard, or null for anything else. */
+function picture(url) {
+  if (typeof url !== "string" || url.length > 100_000 || !url.startsWith("data:image/png;base64,")) return null;
+  const img = nativeImage.createFromDataURL(url);
+  return img.isEmpty() ? null : img;
+}
+
+/** Taskbar and tray icon say how much waits; the taskbar button blinks when there is more than before. */
+function showBadge(b) {
+  if (!win || win.isDestroyed()) return;
+  const count = Math.max(0, Math.min(9999, Math.floor(Number(b && b.count)) || 0));
+  const fresh = Boolean(b && b.fresh);
+  const overlay = count || fresh ? picture(b.overlay) : null;
+  const says = count ? `기다리는 것 ${count}개` : fresh ? "새 소식" : "";
+  win.setOverlayIcon(overlay, overlay ? says : "");
+  if (tray) {
+    const img = count || fresh ? picture(b.tray) : null;
+    tray.setImage(img ? img.resize({ width: 16, height: 16, quality: "best" }) : trayIcon());
+    tray.setToolTip(says ? `DevHub · ${says}` : "DevHub");
+  }
+  if (count > waiting && !(win.isFocused() && win.isVisible())) win.flashFrame(true);
+  waiting = count;
+}
+
+ipcMain.on("badge", (e, b) => {
+  if (!win || e.sender !== win.webContents || !e.senderFrame || !e.senderFrame.url.startsWith(`${BASE}/`)) return;
+  showBadge(b);
+});
+
 function status(text) {
   if (!win) return;
+  showBadge(null); // the dashboard that counted is gone
   const html = `<html><body style="margin:0;background:#0b0d10;color:#c9d1d9;font:15px system-ui,'Malgun Gothic';display:flex;align-items:center;justify-content:center;height:100vh"><div style="text-align:center"><div style="font-size:20px;margin-bottom:8px">DevHub</div><div style="opacity:.7">${text}</div></div></body></html>`;
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 }
@@ -116,7 +149,7 @@ function createWindow() {
     icon: ICON,
     backgroundColor: "#0b0d10",
     autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true },
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
   win.removeMenu();
   // links outside the dashboard open in the normal browser
@@ -132,6 +165,7 @@ function createWindow() {
   });
   // the dashboard asks for notifications; the app grants them
   win.webContents.session.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === "notifications" || perm === "clipboard-sanitized-write" || perm === "clipboard-read"));
+  win.on("focus", () => win.flashFrame(false));
   win.on("close", (e) => {
     if (quitting) return;
     e.preventDefault();
@@ -144,7 +178,7 @@ function createWindow() {
 }
 
 function createTray() {
-  tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
+  tray = new Tray(trayIcon());
   tray.setToolTip("DevHub");
   const menu = Menu.buildFromTemplate([
     { label: "열기", click: show },

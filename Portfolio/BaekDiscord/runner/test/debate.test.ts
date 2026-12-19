@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { cleanParticipants, DebateRoom, roundPrompt, type Debate } from "../src/debate.js";
 
@@ -92,6 +95,46 @@ describe("debate room", () => {
     expect(slow.stop(s.id).state).toBe("stopped");
     await new Promise((r) => setTimeout(r, 30));
     expect((slow.get(s.id) as Debate).state).toBe("stopped");
+  });
+
+  it("stays stopped when stopped while the conclusion is being written", async () => {
+    let finish: (s: string) => void = () => {};
+    const seen: string[] = [];
+    const room = new DebateRoom({
+      claude: (p) => (p.includes("정리 담당") ? new Promise<string>((r) => (finish = r)) : Promise.resolve("답")),
+      codex: async () => "답",
+      local: async () => "답",
+      onChange: (d) => seen.push(d.state),
+    });
+    const d = room.start({ topic: "t", cwd: ".", participants: [{ kind: "claude" }, { kind: "codex" }], rounds: 1 });
+    const unset = finish;
+    await until(() => finish !== unset);
+    room.stop(d.id);
+    finish("늦은 정리");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(room.get(d.id)).toMatchObject({ state: "stopped", verdict: null });
+    expect(seen).not.toContain("done");
+  });
+
+  it("removes an ended debate for good, never a running one", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-debate-"));
+    try {
+      const deps = { claude: async () => "답", codex: async () => "답", local: async () => "답", webWaitMs: 60_000 };
+      const room = new DebateRoom(deps, dir);
+      const keep = room.start({ topic: "남길 것", cwd: ".", participants: [{ kind: "claude" }, { kind: "codex" }], rounds: 1 });
+      await until(() => room.get(keep.id)!.state === "done");
+      const d = room.start({ topic: "지울 것", cwd: ".", participants: [{ kind: "claude" }, { kind: "web" }], rounds: 1 });
+      await until(() => room.get(d.id)!.state === "waiting-web");
+      expect(() => room.remove(d.id)).toThrow(/먼저 멈추세요/);
+      room.stop(d.id);
+      room.remove(d.id);
+      expect(() => room.remove(d.id)).toThrow(/없습니다/);
+      await new Promise((r) => setTimeout(r, 30));
+      // a restarted runner does not bring it back
+      expect(new DebateRoom(deps, dir).list().map((x) => x.id)).toEqual([keep.id]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("asks for answers first, critique after", () => {

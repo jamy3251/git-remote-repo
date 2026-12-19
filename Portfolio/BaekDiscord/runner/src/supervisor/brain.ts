@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { AgentState } from "../protocol.js";
+import { feed } from "../feed.js";
 import { binaryAvailable } from "../presets.js";
 import { isWindows } from "../config.js";
 import type { Judgment } from "./heuristics.js";
@@ -203,7 +204,7 @@ class ClaudeCliBrain implements Brain {
           resolve(out);
         }
       });
-      child.stdin.end(prompt);
+      feed(child.stdin, prompt);
     });
   }
 

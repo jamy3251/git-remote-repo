@@ -176,8 +176,8 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
 }
 
 /** Alerts the runner raised on its own, read every half minute; a person marks them seen right in the timeline. */
-function useAlerts(runner: RunnerApi) {
-  const { settings, status, info } = runner;
+export function useAlerts(runner: RunnerApi) {
+  const { settings, status, info, rev } = runner;
   const [list, setList] = useState<AlertRecord[]>([]);
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -193,7 +193,7 @@ function useAlerts(runner: RunnerApi) {
       stale = true;
       clearInterval(t);
     };
-  }, [settings, status, info?.demo, tick]);
+  }, [settings, status, info?.demo, tick, rev.alerts]);
   const ack = (id: string) =>
     void runnerFetch(settings, "/alerts/ack", { method: "POST", body: JSON.stringify({ id }) })
       .then(() => setTick((n) => n + 1))

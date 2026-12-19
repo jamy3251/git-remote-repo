@@ -6,6 +6,9 @@ import type { PlaybookInput, Policy } from "@/lib/runner/protocol";
 import { useRunner, type RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { useAttention } from "@/lib/runner/use-attention";
+import { attentionCount } from "@/lib/runner/connection";
+import { latest } from "@/lib/runner/icon-badge";
+import { useIconBadge, useLooking } from "@/lib/runner/use-icon-badge";
 import { metricItems } from "@/lib/runner/metrics";
 import { NotifyBar } from "@/components/control/notify-bar";
 import { MessengerBar } from "@/components/control/messenger-bar";
@@ -28,7 +31,7 @@ import { NewTaskForm, type TaskDraft } from "@/components/control/new-task-form"
 import { SessionCard } from "@/components/control/session-card";
 import { OverlapDialog } from "@/components/control/overlap-dialog";
 import { NewRoom, ProjectRoom, roomBusy, roomWaiting, useCrew } from "@/components/control/room-view";
-import { Feed } from "@/components/control/feed";
+import { Feed, useAlerts } from "@/components/control/feed";
 import { TogetherView } from "../together/together-view";
 import { WorkLogView, type DraftRequest } from "@/components/control/worklog-view";
 import { TerminalScreen } from "@/components/control/terminal-screen";
@@ -179,9 +182,19 @@ export function ControlView() {
   const desktop = useIsDesktop();
   const crew = useCrew(runner);
   const friends = useFriendRooms(runner);
+  const alerts = useAlerts(runner).list;
   const waiting = useInboxCount(runner);
   const fromUrl = typeof window !== "undefined" && !!new URLSearchParams(window.location.search).get("cwd");
   const [view, setView] = useState<View>({ kind: "chat", room: "관제" });
+  const looking = useLooking();
+  const inRoom = (r: FriendRoom) => looking && view.kind === "chat" && view.room === FRIENDS + r.root;
+  // A room open in front of the person is being read.
+  for (const r of friends.rooms) if (inRoom(r) && friends.unread(r)) friends.see(r);
+  useIconBadge({
+    title: "관제 · DevHub",
+    count: attentionCount(runner.sessions) + alerts.filter((a) => !a.ackedAt).length + friends.rooms.reduce((n, r) => n + (inRoom(r) ? 0 : friends.unread(r)), 0),
+    newsAt: latest(...runner.worklog.map((w) => w.endedAt), ...runner.chat.map((c) => (c.role === "assistant" ? c.ts : 0)), ...alerts.map((a) => a.at), ...friends.rooms.map((r) => (r.last?.kind === "system" ? r.last.at : 0))),
+  });
   const [peek, setPeek] = useState<Section | null>(fromUrl ? "new" : null);
   const [menu, setMenu] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -447,7 +460,7 @@ export function ControlView() {
       )}
       <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted">대화</p>
       {item("관제", "관제", isChat("관제"), () => go({ kind: "chat", room: "관제" }), { hash: true, badge: stuck || undefined, warn: stuck > 0 })}
-      {friends.rooms.map((r) => item(FRIENDS + r.root, `우리 방 · ${r.project}`, isChat(FRIENDS + r.root), () => (friends.see(r), go({ kind: "chat", room: FRIENDS + r.root })), { hash: true, badge: friends.unread(r) && !isChat(FRIENDS + r.root) ? 1 : undefined }))}
+      {friends.rooms.map((r) => item(FRIENDS + r.root, `우리 방 · ${r.project}`, isChat(FRIENDS + r.root), () => (friends.see(r), go({ kind: "chat", room: FRIENDS + r.root })), { hash: true, badge: isChat(FRIENDS + r.root) ? undefined : friends.unread(r) || undefined, warn: true }))}
       {crew.boards.map((b) => item(b.root, b.name, isChat(b.root), () => go({ kind: "chat", room: b.root }), { hash: true, badge: roomWaiting(b) || undefined, warn: true, busy: roomBusy(b) }))}
       {crew.open && item("+", <span className="text-xs">+ 프로젝트 방 열기</span>, isChat("+"), () => go({ kind: "chat", room: "+" }))}
       <p className="px-2 pb-1 pt-4 text-[11px] font-medium text-muted">페이지</p>
@@ -576,12 +589,12 @@ function ActionMenu({ onPick, onClose }: { onPick: (s: Section) => void; onClose
 }
 
 const FRIENDS = "friends:";
-type FriendRoom = { root: string; project: string; guests: string[]; last: { seq: number; at: number; who: string; kind: string; text: string } | null };
+type FriendRoom = { root: string; project: string; guests: string[]; said: number[]; last: { seq: number; at: number; who: string; kind: string; text: string } | null };
 const SEEN_KEY = "devhub.roomSeen";
 
 /** Rooms a friend can still come into: they show as channels by themselves once someone is invited. */
 function useFriendRooms(runner: RunnerApi) {
-  const { settings, status, info } = runner;
+  const { settings, status, info, rev } = runner;
   const [rooms, setRooms] = useState<FriendRoom[]>([]);
   const [seen, setSeen] = useState<Record<string, number>>(() => {
     try {
@@ -603,7 +616,7 @@ function useFriendRooms(runner: RunnerApi) {
       stale = true;
       clearInterval(t);
     };
-  }, [settings, status, info?.demo]);
+  }, [settings, status, info?.demo, rev.rooms]);
   const see = (r: FriendRoom) => {
     if (!r.last) return;
     const next = { ...seen, [r.root]: r.last.seq };
@@ -614,8 +627,8 @@ function useFriendRooms(runner: RunnerApi) {
       /* private window */
     }
   };
-  /** A friend (or their AI) said something since this room was last opened here. */
-  const unread = (r: FriendRoom) => Boolean(r.last && r.last.kind !== "system" && r.last.seq > (seen[r.root] ?? 0));
+  /** How many times a friend (or an AI there) spoke since this room was last open here. */
+  const unread = (r: FriendRoom) => r.said.filter((seq) => seq > (seen[r.root] ?? 0)).length;
   return { rooms, see, unread };
 }
 

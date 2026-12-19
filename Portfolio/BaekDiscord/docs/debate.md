@@ -13,4 +13,4 @@
 
 웹 AI가 답하지 않으면 라운드마다 최대 10분(`DEBATE_WEB_WAIT_MS`) 기다린 뒤 그 자리 없이 넘어갑니다. 늦게 온 답은 라운드 번호가 맞지 않으면 받지 않습니다(첫 실제 토론에서 Claude와 Codex가 찾아낸 문제).
 
-HTTP: `GET/POST /runner/debates`, `GET /runner/debates/:id`, `GET /runner/debates/:id/prompt`, `POST /runner/debates/:id/{post,stop,apply}`.
+HTTP: `GET/POST /runner/debates`, `GET /runner/debates/:id`, `GET /runner/debates/:id/prompt`, `POST /runner/debates/:id/{post,stop,apply,remove}`. `remove`는 끝났거나 멈춘 토론만 지우고(사람만, MCP는 안 됨), 이미 만든 회의록 파일은 남습니다.

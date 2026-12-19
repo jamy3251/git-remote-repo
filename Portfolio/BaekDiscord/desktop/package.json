@@ -1,7 +1,7 @@
 {
   "name": "devhub-desktop",
   "productName": "DevHub",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "DevHub PC 앱: 러너와 대시보드를 한 창에",
   "main": "main.cjs",

@@ -10,6 +10,7 @@ import { findPreset } from "./presets.js";
 import { isWindows } from "./config.js";
 import { tailLines } from "./supervisor/ansi.js";
 import { RunnerError } from "./errors.js";
+import { feed } from "./feed.js";
 import { canInjectCodexHooks, canInjectHooks, detectAgent, withCodexHooks, withHookSettings, writeCodexHookLauncher, writeHookSettings } from "./hooks.js";
 import { registerExactSecret, unregisterExactSecret } from "./security.js";
 
@@ -360,9 +361,9 @@ export class SessionManager extends EventEmitter {
           } catch {
             /* send the instruction as written */
           }
-          c.stdin?.end(sent);
+          feed(c.stdin, sent);
         } else {
-          c.stdin?.end();
+          feed(c.stdin);
         }
       }
     } catch (e) {

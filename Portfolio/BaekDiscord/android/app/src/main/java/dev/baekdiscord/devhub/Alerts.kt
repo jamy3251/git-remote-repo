@@ -11,7 +11,9 @@ import androidx.core.content.ContextCompat
 
 object Alerts {
     const val CHANNEL_ALERTS = "devhub_alerts"
-    const val CHANNEL_SERVICE = "devhub_service"
+    const val CHANNEL_SERVICE = "devhub_service_quiet"
+    /** Up to 0.1.1: this channel put a badge on the app icon for as long as the connection was kept. */
+    private const val OLD_CHANNEL_SERVICE = "devhub_service"
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -20,7 +22,9 @@ object Alerts {
         })
         nm.createNotificationChannel(NotificationChannel(CHANNEL_SERVICE, "연결 유지", NotificationManager.IMPORTANCE_LOW).apply {
             description = "백그라운드 알림을 위해 러너와 연결을 유지하는 동안 표시"
+            setShowBadge(false)
         })
+        nm.deleteNotificationChannel(OLD_CHANNEL_SERVICE)
     }
 
     fun openApp(ctx: Context): PendingIntent =
@@ -30,6 +34,9 @@ object Alerts {
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+
+    /** The person is looking at the app: its icon badge goes. The running service's own notification stays. */
+    fun cancelAll(ctx: Context) = NotificationManagerCompat.from(ctx).cancelAll()
 
     fun cancel(ctx: Context, id: Int) = NotificationManagerCompat.from(ctx).cancel(id)
 

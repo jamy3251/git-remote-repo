@@ -6,6 +6,7 @@ import type { CompileRequest, CompileResponse, StepResult } from "../protocol.js
 import { isWindows } from "../config.js";
 import { findLanguage, outputBinaryName, probeLanguage, type LanguageDef } from "./languages.js";
 import { RunnerError } from "../errors.js";
+import { feed } from "../feed.js";
 
 export interface RunLimits {
   compileTimeoutMs: number;
@@ -114,10 +115,7 @@ export function runStep(file: string, args: string[], opts: StepOptions): Promis
     child.on("error", (e) => finish(null, `[runner] ${e.message}`));
     child.on("close", (code) => finish(code));
 
-    child.stdin.on("error", () => {
-      /* EPIPE when the program exits before reading stdin: ignore */
-    });
-    child.stdin.end(opts.stdin ?? "");
+    feed(child.stdin, opts.stdin);
   });
 }
 

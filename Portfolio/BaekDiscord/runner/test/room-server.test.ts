@@ -173,7 +173,11 @@ describe("a friend invited to one project", () => {
     expect((await raw(friend, "GET", "/debates")).body.debates).toEqual([]);
     expect((await raw(friend, "GET", `/debates/${id}`)).status).toBe(404);
     expect((await raw(friend, "POST", "/agenda/draft", { debate: id })).status).toBe(404);
+    expect((await own("POST", `/debates/${id}/remove`, {})).status).toBe(400); // still running
     await own("POST", `/debates/${id}/stop`, {});
+    expect((await raw(friend, "POST", `/debates/${id}/remove`, {})).status).toBe(403);
+    expect((await own("POST", `/debates/${id}/remove`, {})).status).toBe(200);
+    expect((await own("GET", `/debates/${id}`)).status).toBe(404);
   });
 
   it("shows the host every room a friend can come into, with its last word", async () => {
@@ -182,6 +186,13 @@ describe("a friend invited to one project", () => {
     expect(r.body.rooms).toHaveLength(1);
     expect(r.body.rooms[0]).toMatchObject({ project: "shop", guests: ["민수"] });
     expect(r.body.rooms[0].last.seq).toBeGreaterThan(0);
+    // only what others said is counted on the icon, never the host's own words
+    await raw(friend, "POST", "/room/say", { text: "하나" });
+    await raw(friend, "POST", "/room/say", { text: "둘" });
+    await own("POST", "/room/say", { text: "내 말", root: proj });
+    const after = (await own("GET", "/rooms")).body.rooms[0];
+    expect(after.said.length).toBe(r.body.rooms[0].said.length + 2);
+    expect(after.said).not.toContain(after.last.seq);
   });
 
   it("is out as soon as the invitation is taken back", async () => {

@@ -33,6 +33,7 @@ export class AlertBook {
   }
 
   private save(): void {
+    this.onChange?.();
     try {
       fs.mkdirSync(path.dirname(this.o.file), { recursive: true });
       fs.writeFileSync(this.o.file, JSON.stringify(this.list.slice(-KEEP)), "utf8");
@@ -40,6 +41,9 @@ export class AlertBook {
       /* memory still holds it */
     }
   }
+
+  /** Called whenever the list changed, so open dashboards can read it again. */
+  onChange?: () => void;
 
   all(): AlertRecord[] {
     return [...this.list].reverse();
@@ -62,6 +66,7 @@ export class AlertBook {
     if (same) return same;
     const a: AlertRecord = { id: `al-${randomUUID().slice(0, 8)}`, key, level, text: text.slice(0, 500), at: now, sends: [], resent: 0, ackedAt: null, ackedBy: null };
     this.list.push(a);
+    this.onChange?.(); // the dashboard shows it now, not after the messengers answered
     await this.deliver(a);
     this.save();
     return a;

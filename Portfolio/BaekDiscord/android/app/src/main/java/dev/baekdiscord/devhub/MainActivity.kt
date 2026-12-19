@@ -240,6 +240,11 @@ class MainActivity : ComponentActivity() {
         ContextCompat.startForegroundService(this, Intent(this, AlertService::class.java))
     }
 
+    override fun onResume() {
+        super.onResume()
+        Alerts.cancelAll(this)
+    }
+
     override fun onDestroy() {
         web?.destroy()
         super.onDestroy()

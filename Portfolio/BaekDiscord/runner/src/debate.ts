@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { feed } from "./feed.js";
 import { runLocal } from "./localmodel.js";
 import { redactSecrets } from "./security.js";
 
@@ -174,6 +175,10 @@ export class DebateRoom {
   private save(d: Debate) {
     d.updatedAt = this.now();
     this.deps.onChange?.(d);
+    this.write();
+  }
+
+  private write() {
     if (!this.file) return;
     const keep = this.list().slice(0, KEEP);
     try {
@@ -196,6 +201,7 @@ export class DebateRoom {
     this.debates.set(d.id, d);
     this.save(d);
     void this.run(d).catch((e) => {
+      if (d.state === "stopped") return;
       d.state = "error";
       d.error = (e as Error).message;
       this.save(d);
@@ -211,6 +217,16 @@ export class DebateRoom {
       this.webWaiters.get(id)?.();
       this.save(d);
     }
+    return d;
+  }
+
+  /** Forgets an ended debate. Its minutes are files in the project and stay. */
+  remove(id: string): Debate {
+    const d = this.debates.get(id);
+    if (!d) throw new Error("그 토론이 없습니다");
+    if (d.state === "running" || d.state === "waiting-web") throw new Error("진행 중인 토론입니다. 먼저 멈추세요");
+    this.debates.delete(id);
+    this.write();
     return d;
   }
 
@@ -313,7 +329,10 @@ export class DebateRoom {
     d.state = "running";
     this.save(d);
     const mod = d.participants.find((p) => p.id === d.moderator)!;
-    d.verdict = redactSecrets(clip((await this.speak(d, mod, verdictPrompt(d))).trim(), 20_000));
+    const verdict = await this.speak(d, mod, verdictPrompt(d));
+    // stopped while the conclusion was being written: it stays stopped, with no conclusion and no minutes
+    if ((d.state as Debate["state"]) === "stopped") return;
+    d.verdict = redactSecrets(clip(verdict.trim(), 20_000));
     d.state = "done";
     this.save(d);
   }
@@ -346,7 +365,7 @@ function runCli(cmdLine: string, input: string, cwd: string, timeoutMs: number):
       clearTimeout(timer);
       resolve({ out, err, code });
     });
-    child.stdin.end(input);
+    feed(child.stdin, input);
   });
 }
 

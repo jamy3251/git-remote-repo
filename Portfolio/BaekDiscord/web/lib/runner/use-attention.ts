@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionInfo } from "./protocol";
 import type { RunnerApi } from "./use-runner";
-import { attentionCount, diffNotices, shouldNotify, titleWithBadge, type Notice } from "./connection";
+import { attentionCount, diffNotices, shouldNotify, type Notice } from "./connection";
 import { loadNotifyPrefs, saveNotifyPrefs, type NotifyPrefs } from "./notify-settings";
 
 export type NotifyPermission = "unsupported" | "default" | "granted" | "denied";
@@ -61,8 +61,7 @@ async function showNotice(n: Notice): Promise<void> {
 }
 
 /**
- * Attention badge + system notifications for the control dashboard.
- * - Tab title "(N) …" and the PWA app badge follow the attention count (capped at 99+).
+ * System notifications for the control dashboard (the icon badge is use-icon-badge.ts).
  * - A system notification fires when a session changes into a state that needs a human, but only
  *   while the dashboard is not in front, and only within the chosen quiet mode.
  * - Notification action buttons (y⏎ / ⏎ / Esc) come back through the service worker and are sent
@@ -73,20 +72,7 @@ export function useAttention(runner: RunnerApi): AttentionApi {
   const [prefs, setPrefs] = useState<NotifyPrefs>(() => loadNotifyPrefs());
   const [permission, setPermission] = useState<NotifyPermission>(() => (typeof window !== "undefined" && "Notification" in window ? (Notification.permission as NotifyPermission) : "unsupported"));
   const prev = useRef<SessionInfo[] | null>(null);
-  const baseTitle = useRef<string | null>(null);
   const count = attentionCount(sessions);
-
-  // Tab title and app badge.
-  useEffect(() => {
-    if (baseTitle.current === null) baseTitle.current = document.title;
-    document.title = titleWithBadge(baseTitle.current, count);
-    const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
-    if (count > 0) nav.setAppBadge?.(count).catch(() => undefined);
-    else nav.clearAppBadge?.().catch(() => undefined);
-    return () => {
-      if (baseTitle.current !== null) document.title = baseTitle.current;
-    };
-  }, [count]);
 
   // Transitions → notifications.
   useEffect(() => {

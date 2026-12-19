@@ -71,6 +71,7 @@ export function DebateView({ runner, onStarted, liveOnly = false, startOpen = fa
   const [paste, setPaste] = useState("");
   const [mine, setMine] = useState("");
   const [agenda, setAgenda] = useState<{ cwd: string; draft: Draft } | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -173,8 +174,8 @@ export function DebateView({ runner, onStarted, liveOnly = false, startOpen = fa
             {!local && picked.some((p) => p.kind === "local") && <p className="text-xs text-warn">로컬 모델 서버가 안 보입니다. Ollama(11434)나 LM Studio(1234)를 켜세요.</p>}
           </div>
           <label className="flex items-center gap-2 text-xs">
-            라운드
-            <select className="input min-h-9" value={rounds} onChange={(e) => setRounds(Number(e.target.value))}>
+            <span className="shrink-0">라운드</span>
+            <select className="input min-h-9 w-16 shrink-0" value={rounds} onChange={(e) => setRounds(Number(e.target.value))}>
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>
                   {n}
@@ -345,6 +346,37 @@ export function DebateView({ runner, onStarted, liveOnly = false, startOpen = fa
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+          {!live1 && (
+            <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted">
+              {removing === shown.id ? (
+                <>
+                  <span className="mr-auto">토론 기록을 지울까요? 되돌릴 수 없습니다. 이미 만든 회의록은 남습니다.</span>
+                  <button
+                    className="btn min-h-9 text-xs text-danger"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (await call(`/debates/${shown.id}/remove`)) {
+                        setRemoving(null);
+                        setOpenId(null);
+                        setAgenda(null);
+                        setNote("토론 기록을 지웠습니다");
+                      }
+                    }}
+                  >
+                    지우기
+                  </button>
+                  {/* last, where "토론 지우기" was: a double click keeps the record */}
+                  <button className="btn min-h-9 text-xs" disabled={busy} onClick={() => setRemoving(null)}>
+                    그대로 두기
+                  </button>
+                </>
+              ) : (
+                <button className="btn min-h-9 text-xs" onClick={() => setRemoving(shown.id)}>
+                  토론 지우기
+                </button>
+              )}
             </div>
           )}
         </div>

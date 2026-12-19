@@ -52,6 +52,9 @@ export class RoomBook {
     private readonly now: () => number = Date.now,
   ) {}
 
+  /** Called after every message in any room. */
+  onSay?: (m: RoomMessage) => void;
+
   private key(root: string): string {
     return path.resolve(root).toLowerCase();
   }
@@ -82,6 +85,7 @@ export class RoomBook {
     r.messages = [...r.messages, m].slice(-KEEP);
     this.save(root, r);
     this.wake(root);
+    this.onSay?.(m);
     return m;
   }
   private save(root: string, r: Room): void {

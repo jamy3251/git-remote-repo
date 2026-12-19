@@ -88,6 +88,8 @@ export interface RunnerApi {
   refine: (text: string, cwd?: string) => Promise<RefinedPrompt>;
   /** Finished sessions, newest first. */
   worklog: WorkLogEntry[];
+  /** Goes up when the runner says alerts or friend rooms changed; read them again then. */
+  rev: { alerts: number; rooms: number };
   /** Ask the prompt model to summarize one finished session. */
   summarizeWork: (id: string) => Promise<WorkLogEntry>;
   /** Product portfolio (project folders); null until first loaded. */
@@ -139,6 +141,7 @@ export function useRunner(): RunnerApi {
   const connectRef = useRef<() => void>(() => {});
   const pending = useRef(new Map<string, { resolve: (m: ServerMessage) => void; reject: (e: Error) => void }>());
   const [worklog, setWorklog] = useState<WorkLogEntry[]>([]);
+  const [rev, setRev] = useState({ alerts: 0, rooms: 0 });
   const [products, setProducts] = useState<RunnerApi["products"]>(null);
 
   const send = useCallback((msg: ClientMessage) => {
@@ -289,6 +292,9 @@ export function useRunner(): RunnerApi {
           break;
         case "exit":
           setSessions((prev) => prev.map((s) => (s.id === msg.id ? { ...s, status: msg.status, exitCode: msg.exitCode, endedAt: Date.now() } : s)));
+          break;
+        case "changed":
+          setRev((r) => ({ ...r, [msg.what]: r[msg.what] + 1 }));
           break;
         case "event":
           setEvents((prev) => [...prev.slice(-499), msg.event]);
@@ -542,6 +548,7 @@ export function useRunner(): RunnerApi {
       listFolder,
       refine,
       worklog,
+      rev,
       summarizeWork,
       crossReview,
       searchPlaybook,
@@ -554,6 +561,6 @@ export function useRunner(): RunnerApi {
       productInsight,
       subscribe,
     }),
-    [settings, updateSettings, status, nextRetryAt, rttMs, info, presets, sessions, events, supervisor, tunnel, links, chat, chatBusy, workspaces, lastError, connect, disconnect, send, create, overlap, resolveOverlap, subscribe, listFolder, refine, worklog, summarizeWork, crossReview, searchPlaybook, savePlaybook, draftPlaybook, products, loadProducts, updateProduct, pingProduct, productInsight],
+    [settings, updateSettings, status, nextRetryAt, rttMs, info, presets, sessions, events, supervisor, tunnel, links, chat, chatBusy, workspaces, lastError, connect, disconnect, send, create, overlap, resolveOverlap, subscribe, listFolder, refine, worklog, rev, summarizeWork, crossReview, searchPlaybook, savePlaybook, draftPlaybook, products, loadProducts, updateProduct, pingProduct, productInsight],
   );
 }

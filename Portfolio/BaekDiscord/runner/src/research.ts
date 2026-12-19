@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { KnowledgeHit, ResearchAnswer, ResearchClaim, ResearchKind, ResearchQuestion, ResearchRun, ResearchSource } from "./protocol.js";
 import type { Brain } from "./supervisor/brain.js";
+import { feed } from "./feed.js";
 import { terms } from "./knowledge.js";
 import { redactSecrets } from "./security.js";
 
@@ -287,7 +288,7 @@ JSON 하나로만 답하라: {"sources":[{"url":"","title":"","snippet":"원문�
             .map((s) => ({ url: s.url!, title: (s.title || s.url!).slice(0, 200), origin: "web", snippet: (s.snippet ?? "").slice(0, 600), at: s.date && Date.parse(s.date) ? Date.parse(s.date) : null, weight: null })),
         );
       });
-      child.stdin.end(prompt);
+      feed(child.stdin, prompt);
     });
 }
 

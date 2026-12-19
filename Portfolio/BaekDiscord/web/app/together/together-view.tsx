@@ -10,6 +10,7 @@ import { TroubleView } from "@/components/control/trouble-view";
 import { RunnerCallError } from "@/lib/runner/labels";
 import { loadRunnerSettings, runnerFetch, type RunnerSettings } from "@/lib/runner/settings";
 import type { RunnerApi } from "@/lib/runner/use-runner";
+import { useIconBadge, useLooking } from "@/lib/runner/use-icon-badge";
 
 interface Message {
   seq: number;
@@ -81,7 +82,6 @@ export function TogetherView({ embed }: { embed?: { settings: RunnerSettings; pr
   const [seenNews, setSeenNews] = useState(0);
   const [reload, setReload] = useState(0);
   const seq = useRef(0);
-  const heard = useRef(0);
 
   useEffect(() => {
     if (!settings.token) return;
@@ -121,18 +121,16 @@ export function TogetherView({ embed }: { embed?: { settings: RunnerSettings; pr
   const root = state?.root ?? "";
   const fixed = useMemo(() => ({ root, guest: state?.guest ?? false }), [root, state?.guest]);
   const spoken = messages.filter((m) => m.kind !== "system" && m.who !== state?.me).at(-1)?.seq ?? 0;
-  // With the tab in the background, its title says someone spoke.
-  useEffect(() => {
-    const name = `${state?.project ?? "우리 방"} · DevHub`;
-    if (embed) return;
-    const show = () => {
-      if (document.visibilityState === "visible") heard.current = spoken;
-      document.title = spoken > heard.current ? `(새 말) ${name}` : name;
-    };
-    show();
-    document.addEventListener("visibilitychange", show);
-    return () => document.removeEventListener("visibilitychange", show);
-  }, [spoken, state?.project, embed]);
+  // While the tab is behind others, its title and icon count what was said meanwhile.
+  const looking = useLooking();
+  const [heard, setHeard] = useState<number | null>(null);
+  if (messages.length && (heard === null || (looking && heard !== spoken))) setHeard(spoken);
+  useIconBadge({
+    title: `${state?.project ?? "우리 방"} · DevHub`,
+    count: heard === null ? 0 : messages.filter((m) => m.kind !== "system" && m.who !== state?.me && m.seq > heard).length,
+    newsAt: messages.at(-1)?.at ?? 0,
+    off: Boolean(embed),
+  });
   const lastNews = messages.filter((m) => m.kind === "system").at(-1)?.seq ?? 0;
   const open = useCallback(
     (t: Tab) => {

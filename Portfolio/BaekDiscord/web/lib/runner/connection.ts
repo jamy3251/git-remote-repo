@@ -77,11 +77,6 @@ export function badgeText(n: number): string {
   return n > 99 ? "99+" : String(n);
 }
 
-export function titleWithBadge(base: string, n: number): string {
-  const b = badgeText(n);
-  return b ? `(${b}) ${base}` : base;
-}
-
 export type NotifyMode = "all" | "priority" | "off";
 
 export interface Notice {

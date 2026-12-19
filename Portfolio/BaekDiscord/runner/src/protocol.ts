@@ -392,6 +392,8 @@ export type ServerMessage =
   | { type: "chat_status"; busy: boolean }
   | { type: "tunnel"; status: TunnelStatus }
   | { type: "links"; links: SessionLink[] }
+  /** Something kept outside the session stream changed: read it again. Carries no content. */
+  | { type: "changed"; what: "alerts" | "rooms" }
   | { type: "workspace"; info: WorkspaceInfo }
   | { type: "fs"; listing: FsListing; reqId?: string }
   | { type: "refine"; result: RefinedPrompt; reqId?: string }

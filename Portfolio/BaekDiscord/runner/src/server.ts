@@ -1597,6 +1597,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
     for (const c of clients) if (c.authed && (!filter || filter(c))) send(c, msg);
   };
 
+  // Open dashboards badge their icon the moment an alert or a friend's word arrives.
+  alerts.onChange = () => broadcast({ type: "changed", what: "alerts" });
+  room.onSay = () => broadcast({ type: "changed", what: "rooms" });
+
   // Terminal output is the one stream that can flood: a slow client (a phone on a weak line) gets gaps, never an unbounded queue.
   sessions.on("output", (id: string, data: string) => {
     for (const c of clients) {
@@ -2308,8 +2312,12 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const now = Date.now();
         for (const a of accounts.list()) if (a.scope && !a.revokedAt && (a.expiresAt === null || a.expiresAt > now)) roots.set(path.resolve(a.scope).toLowerCase(), a.scope);
         const rooms = [...roots.values()].map((root) => {
-          const last = room.recent(root, 1)[0] ?? null;
-          return { root, project: path.basename(root), guests: accounts.guests(root).map((g) => g.name), last: last ? { seq: last.seq, at: last.at, who: last.who, kind: last.kind, text: last.text.slice(0, 120) } : null };
+          const recent = room.recent(root, 100);
+          const last = recent.at(-1) ?? null;
+          const host = picture.personOf(root, gitAuthorOf(root));
+          /** What others said lately, by number: the page counts those it has not shown yet. */
+          const said = recent.filter((m) => m.kind !== "system" && !(m.kind === "person" && m.who === host)).map((m) => m.seq);
+          return { root, project: path.basename(root), guests: accounts.guests(root).map((g) => g.name), said, last: last ? { seq: last.seq, at: last.at, who: last.who, kind: last.kind, text: last.text.slice(0, 120) } : null };
         });
         return json(200, { rooms });
       }
@@ -3140,7 +3148,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
           return fail("bad_request", (e as Error).message);
         }
       }
-      const debRoute = route.match(/^\/debates\/([A-Za-z0-9_-]{1,40})(?:\/(stop|post|say|prompt|apply))?$/);
+      const debRoute = route.match(/^\/debates\/([A-Za-z0-9_-]{1,40})(?:\/(stop|post|say|prompt|apply|remove))?$/);
       if (debRoute) {
         const [, id, action] = debRoute;
         /** The caller's name in the project the debate is about. */
@@ -3155,6 +3163,12 @@ export function createRunnerServer(cfg: RunnerConfig) {
           }
           if (action === "prompt" && req.method === "GET") return json(200, debates.prompt(id, url.searchParams.get("as")));
           if (action === "stop" && req.method === "POST") return json(200, { debate: debates.stop(id) });
+          if (action === "remove" && req.method === "POST") {
+            if (viaMcp) return fail("bad_request", "토론 기록은 사람만 지웁니다");
+            const d = debates.remove(id);
+            supervisor.log("action", null, "human", `토론 지움 ${d.id}: ${d.topic.split("\n")[0].slice(0, 60)}`);
+            return json(200, { removed: d.id });
+          }
           if (action === "post" && req.method === "POST") {
             const body = (await readJson(req, 64_000)) as { text?: unknown; as?: string | null; round?: unknown };
             const round = typeof body.round === "number" && Number.isInteger(body.round) ? body.round : null;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Backoff, attentionCount, badgeText, connectionText, diffNotices, pongOverdue, shouldNotify, titleWithBadge } from "@/lib/runner/connection";
+import { Backoff, attentionCount, badgeText, connectionText, diffNotices, pongOverdue, shouldNotify } from "@/lib/runner/connection";
 import type { SessionInfo } from "@/lib/runner/protocol";
 
 function session(over: Partial<SessionInfo>): SessionInfo {
@@ -64,8 +64,6 @@ describe("badge", () => {
     expect(badgeText(3)).toBe("3");
     expect(badgeText(99)).toBe("99");
     expect(badgeText(150)).toBe("99+");
-    expect(titleWithBadge("관제 · DevHub", 0)).toBe("관제 · DevHub");
-    expect(titleWithBadge("관제 · DevHub", 2)).toBe("(2) 관제 · DevHub");
   });
   it("counts only running sessions that need a human", () => {
     const list = [session({ id: "a", state: "waiting_input" }), session({ id: "b", state: "error" }), session({ id: "c", state: "waiting_input", status: "exited" }), session({ id: "d" })];
