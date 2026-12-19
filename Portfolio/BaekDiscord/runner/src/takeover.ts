@@ -689,8 +689,8 @@ export function planTakeover(conv: ConvSummary, target: TakeoverTarget, opts: Ho
   const sameFolder = path.resolve(folder).toLowerCase() === path.resolve(conv.cwd).toLowerCase();
   const depth = keep ? { model: keep.model, effort: keep.effort, depth: keep.depth } : {};
   if (opts.native !== false && interactive && targetAgent === conv.agent && sameFolder) {
-    // Its own conversation goes on with the same model; only the effort is kept.
-    return { conv, file, preset: target, resume: conv.id, initialMessage: opts.note ? `${opts.note} (정리: ${rel})` : null, prompt: null, cwd: folder, ...(keep ? { effort: keep.effort, depth: keep.depth } : {}) };
+    // Its own conversation goes on with the same model; only the effort is kept. It remembers: pointing it at the brief only made it read that instead.
+    return { conv, file, preset: target, resume: conv.id, initialMessage: opts.note || null, prompt: null, cwd: folder, ...(keep ? { effort: keep.effort, depth: keep.depth } : {}) };
   }
   const message = `다른 AI(${AGENT_NAME[conv.agent]})가 하던 일을 이어받습니다. 먼저 ${rel} 파일을 끝까지 읽고, 거기 적힌 마지막 요청을 이어서 하세요.${opts.note ? ` 덧붙임: ${opts.note}` : ""}`;
   return interactive

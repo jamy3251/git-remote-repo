@@ -33,7 +33,46 @@ function ago(since: number, now: number): string {
   return m < 1 ? "방금" : m < 60 ? `${m}분째` : `${Math.floor(m / 60)}시간 ${m % 60}분째`;
 }
 
-export function OutsideSessions({ list, onTakeover }: { list: OutsideSession[]; onTakeover: () => void }) {
+/** Say the next thing here: the conversation goes on in DevHub with all it knew, in a copy of its own. */
+function TakeOn({ runner, s }: { runner: RunnerApi; s: OutsideSession }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const go = async () => {
+    const note = text.trim();
+    if (!note || busy) return;
+    setBusy(true);
+    setSaid(null);
+    try {
+      const r = await runnerFetch<{ session?: { name: string }; queued?: unknown }>(runner.settings, "/takeover", { method: "POST", body: JSON.stringify({ agent: s.agent, id: s.id, note }) });
+      setText("");
+      setSaid({ ok: true, text: r.queued ? "자리가 없어 대기열에 넣었습니다. 자리가 나면 시작합니다." : "위 세션 목록에서 이어서 하고 있습니다. 터미널 창은 닫아도 됩니다." });
+    } catch (e) {
+      setSaid({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <form
+        className="mt-2 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void go();
+        }}
+      >
+        <input className="input min-h-10 min-w-0 flex-1" aria-label={`${s.name}에 이어서 시킬 말`} placeholder="이어서 시킬 말" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} />
+        <button className="btn min-h-10 shrink-0 text-xs" disabled={busy || !text.trim()}>
+          {busy ? "여는 중…" : "이어받기"}
+        </button>
+      </form>
+      {said && <p className={`mt-1 text-xs ${said.ok ? "text-ok" : "text-danger"}`}>{said.text}</p>}
+    </>
+  );
+}
+
+export function OutsideSessions({ runner, list, onAll }: { runner: RunnerApi; list: OutsideSession[]; onAll: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000);
@@ -45,10 +84,10 @@ export function OutsideSessions({ list, onTakeover }: { list: OutsideSession[]; 
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="font-medium">터미널에서 직접 켠 대화 {list.length}</h2>
-          <p className="text-xs text-muted">보기만 합니다. 여기서 시키려면 이어받으세요.</p>
+          <p className="text-xs text-muted">멈춘 대화는 여기서 바로 이어서 시킬 수 있습니다.</p>
         </div>
-        <button className="btn min-h-9 shrink-0 text-xs" onClick={onTakeover}>
-          이어받기
+        <button className="btn min-h-9 shrink-0 text-xs" onClick={onAll}>
+          지난 대화
         </button>
       </div>
       <ul className="mt-2 divide-y divide-border">
@@ -64,6 +103,7 @@ export function OutsideSessions({ list, onTakeover }: { list: OutsideSession[]; 
             </div>
             {s.asked && <p className="mt-1 truncate text-xs text-muted">시킨 일: {s.asked}</p>}
             {s.said && <p className="mt-0.5 line-clamp-2 break-words text-xs">{s.said}</p>}
+            {s.state === "waiting" && <TakeOn runner={runner} s={s} />}
           </li>
         ))}
       </ul>

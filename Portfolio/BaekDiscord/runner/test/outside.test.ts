@@ -56,6 +56,18 @@ describe("conversations opened outside DevHub", () => {
     expect(watch().list()).toEqual([]);
   });
 
+  it("say whether a conversation is still open, so taking over never writes into it", () => {
+    const at = { agent: "claude" as const, id: ID, updatedAt: 0 };
+    expect(watch().openState(at)).toBeNull();
+    put(1);
+    expect(watch().openState(at)).toBe("working");
+    put(1, { status: "idle" });
+    expect(watch().openState(at)).toBe("waiting");
+    expect(watch({ dead: [1] }).openState(at)).toBeNull();
+    const ago = (ms: number) => watch().openState({ agent: "codex", id: "x", updatedAt: Date.now() - ms });
+    expect([ago(5_000), ago(5 * 60_000), ago(3_600_000)]).toEqual(["working", "waiting", null]);
+  });
+
   it("tell once when one stops, with how long it worked, and nothing at the first look", () => {
     const stops: number[] = [];
     let changes = 0;

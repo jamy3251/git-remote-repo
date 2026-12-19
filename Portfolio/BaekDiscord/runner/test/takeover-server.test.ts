@@ -97,6 +97,22 @@ describe("takeover routes", () => {
     expect((await fetch(`${base}/conversations/claude/${OUT}`, { headers: auth })).status).toBeGreaterThanOrEqual(400);
   });
 
+  it("does not take over a conversation its own window is still working on", async () => {
+    const live = path.join(claudeHome, "sessions");
+    fs.mkdirSync(live, { recursive: true });
+    const f = path.join(live, `${process.pid}.json`);
+    fs.writeFileSync(f, JSON.stringify({ pid: process.pid, sessionId: IN, cwd: proj, kind: "interactive", name: "쿠폰", status: "busy", statusUpdatedAt: Date.now() }));
+    try {
+      const post = (b: object) => fetch(`${base}/takeover`, { method: "POST", headers: auth, body: JSON.stringify({ agent: "claude", id: IN, ...b }) });
+      const r = await post({});
+      expect(r.status).toBe(409);
+      expect((await r.json()).error).toContain("일하는 중");
+      expect((await post({ dryRun: true })).status).toBe(200); // reading its brief is fine
+    } finally {
+      fs.rmSync(f, { force: true });
+    }
+  });
+
   it("a web AI through the connector reads where another AI stood and leaves a record the next session gets", async () => {
     const made = (await (await fetch(`${base}/mcp/key`, { method: "POST", headers: auth, body: "{}" })).json()) as { path: string };
     const host = base.replace(/\/runner$/, "");

@@ -298,10 +298,11 @@ export class SessionManager extends EventEmitter {
     if (info.interactive) {
       const resume = typeof req.resume === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(req.resume) ? req.resume : null;
       if (resume && info.agent === "claude" && !/(^|\s)(-c|-r|--continue|--resume)(\s|=|$)/.test(spawnCommand)) {
-        spawnCommand = `${spawnCommand} --resume ${resume}`;
-        info.claudeSessionId = resume;
-      } else if (resume && info.agent === "codex" && !/^codex\s+resume\b/.test(spawnCommand)) {
-        spawnCommand = spawnCommand.replace(/^codex\b/, `codex resume ${resume}`);
+        const id = req.fork === true ? randomUUID() : resume;
+        spawnCommand = `${spawnCommand} --resume ${resume}${req.fork === true ? ` --fork-session --session-id ${id}` : ""}`;
+        info.claudeSessionId = id;
+      } else if (resume && info.agent === "codex" && !/^codex\s+(resume|fork)\b/.test(spawnCommand)) {
+        spawnCommand = spawnCommand.replace(/^codex\b/, `codex ${req.fork === true ? "fork" : "resume"} ${resume}`);
       }
       const first = firstMessageArg(req.initialMessage);
       if (first && (info.agent === "claude" || info.agent === "codex")) spawnCommand = `${spawnCommand} ${first}`;

@@ -146,6 +146,16 @@ export class OutsideWatch {
     return out.sort((a, b) => Number(a.state === "working") - Number(b.state === "working") || b.since - a.since);
   }
 
+  /** Is that conversation open in a window of its own now, and is it at work? */
+  openState(conv: Pick<ConvSummary, "agent" | "id" | "updatedAt">): "working" | "waiting" | null {
+    if (conv.agent === "claude") {
+      const l = this.live().find((x) => x.id === conv.id);
+      return l ? (l.working ? "working" : "waiting") : null;
+    }
+    const idle = this.now() - conv.updatedAt;
+    return idle < CODEX_WORKING_MS ? "working" : idle < CODEX_OPEN_MS ? "waiting" : null;
+  }
+
   /** One look at the live files: cheap, transcripts are opened only for one that just stopped. */
   tick(): void {
     const live = this.live();

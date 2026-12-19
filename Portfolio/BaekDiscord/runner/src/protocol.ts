@@ -99,6 +99,8 @@ export interface CreateSessionRequest {
   command?: string;
   /** Interactive Claude or Codex: go on with that conversation of its own (`--resume <id>` / `codex resume <id>`). */
   resume?: string;
+  /** With `resume`: go on in a copy of that conversation, because its own window is still open and would write into it too. */
+  fork?: boolean;
   /** Interactive Claude or Codex: the first message, given on its command line (one line, up to 600 characters). */
   initialMessage?: string;
   cwd?: string;

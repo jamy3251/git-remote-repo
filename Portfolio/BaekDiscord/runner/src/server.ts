@@ -3278,6 +3278,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const conv = findConversation(body.agent, body.id);
         if (!conv) return fail("not_found", "그 대화를 찾지 못했습니다");
         const folder = sessions.resolveCwd(typeof body.folder === "string" && body.folder.trim() ? body.folder : conv.cwd);
+        // Its terminal window is still open: never two AIs at the same files, nor two writers in one conversation.
+        const open = outside.openState(conv);
+        if (open === "working" && body.dryRun !== true && body.worktree !== true) return fail("busy", "이 대화는 터미널에서 아직 일하는 중입니다. 끝나거나 멈춘 뒤에 이어받으세요");
         const plan = planTakeover(conv, target, { stopAt: cfg.cwdRoot, folder, native: body.native !== false, note: clampString(body.note, 400) || null, keepDepth: body.keepDepth !== false });
         if (body.dryRun === true) return json(200, { plan, brief: fs.readFileSync(plan.file, "utf8") });
         const r = startSession(
@@ -3285,8 +3288,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
             preset: plan.preset,
             cwd: plan.cwd,
             name: `이어받기 · ${clampString(conv.title || conv.firstPrompt, 40) || conv.id.slice(0, 8)}`,
-            goal: conv.lastPrompt || conv.title || undefined,
-            ...(plan.resume ? { resume: plan.resume } : {}),
+            goal: clampString(body.note, 400).trim() || conv.lastPrompt || conv.title || undefined,
+            ...(plan.resume ? { resume: plan.resume, fork: open !== null } : {}),
             ...(plan.initialMessage ? { initialMessage: plan.initialMessage } : {}),
             ...(plan.prompt ? { prompt: plan.prompt } : {}),
             ...(plan.model ? { model: plan.model } : {}),

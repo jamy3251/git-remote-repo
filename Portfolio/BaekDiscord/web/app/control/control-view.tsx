@@ -379,7 +379,7 @@ export function ControlView() {
           <CatchupBar runner={runner} />
           <QueueBar runner={runner} />
           <SessionsSection runner={runner} />
-          <OutsideSessions list={outside} onTakeover={() => openSection("takeover")} />
+          <OutsideSessions runner={runner} list={outside} onAll={() => openSection("takeover")} />
           <LinksBar runner={runner} onOpenTerminal={setTermId} />
           <DebateView runner={runner} liveOnly />
           <CrewView runner={runner} liveOnly />
