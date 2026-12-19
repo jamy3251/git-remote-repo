@@ -17,10 +17,12 @@ import { LocalBrain, createBrain } from "./supervisor/brain.js";
 import { Supervisor } from "./supervisor/supervisor.js";
 import { DecisionLog, type LogRecord } from "./supervisor/decisions.js";
 import { JsonlLog } from "./store/files.js";
+import { backupData, rescueData } from "./store/rescue.js";
 import { ControlChat, type ChatOptions } from "./supervisor/chat.js";
 import { TunnelManager } from "./tunnel.js";
 import { listFolder, type FolderContext } from "./fsbrowse.js";
 import { claudeActivity } from "./cliactivity.js";
+import { LONG_WORK_MS, OutsideWatch, outsideText } from "./outside.js";
 import { MAX_ENTRIES, WorkLog, gitDelta, pruneDiffs } from "./worklog.js";
 import { buildReviewPrompt, collectDiff, fixPrompt, parseReview, pickReviewer } from "./crossreview.js";
 import { binaryAvailable } from "./presets.js";
@@ -206,6 +208,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const gitBaseline = new Map<string, GitFileChange[] | null>();
   let boundPort = 0;
   const dataDir = cfg.dataDir ?? path.join(process.cwd(), ".data");
+  // Before anything reads its records: a file broken by a power cut comes back from yesterday's copy.
+  const rescued = rescueData(dataDir);
   // Settings files of sessions a previous run did not get to clean up (crash, forced stop).
   if (cfg.hooks) {
     try {
@@ -448,6 +452,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
       ...control.chatTools(),
       ...(insight ? insight.chatTools() : {}),
       ...picture.chatTools(),
+      outside_sessions: {
+        doc: "outside_sessions {} — 사람이 DevHub를 거치지 않고 터미널에서 직접 켜 둔 Claude Code·Codex 대화: 폴더, 일하는 중인지 답을 기다리는지, 마지막 말. '지금 뭐 돌고 있어', '상태 알려줘'에는 list_sessions와 함께 꼭 부름. 여기에는 입력을 보낼 수 없음(이어받기만 가능).",
+        run: () => outsideText(outside.list()),
+      },
       debate_start: {
         doc: 'debate_start {"topic":"주제(코드를 보고 판단할 것까지)","cwd":"프로젝트 폴더","who":["claude","codex","local"],"rounds":2} — AI 여럿에게 같은 주제로 토론시켜 합의·갈린 점·결론·할 일을 냄. "토론시켜", "의견 들어 보자", "어느 쪽이 나아"에. 갈린 것은 안건으로 올릴 수 있음.',
         run: (a: Record<string, unknown>) => {
@@ -560,6 +568,22 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const forms = [JSON.stringify(scope).slice(1, -1), scope.replace(/\\/g, "/"), scope];
     return text.replace(new RegExp([...new Set(forms)].map(esc).join("|"), "gi"), path.basename(scope));
   };
+  // Conversations opened in a plain terminal: shown, badged and told about like DevHub's own, never typed into.
+  const outside = new OutsideWatch({
+    own: () => {
+      const mine = sessions.list().filter((s) => s.status === "running");
+      return {
+        claude: new Set(mine.map((s) => s.claudeSessionId).filter((x): x is string => Boolean(x))),
+        codexFolders: new Set(mine.filter((s) => s.agent === "codex").map((s) => path.resolve(s.cwd).toLowerCase())),
+      };
+    },
+    allowed: (cwd) => sessions.resolveCwd(cwd),
+    changed: () => broadcast({ type: "changed", what: "outside" }),
+    stopped: (s, workedMs) => {
+      if (workedMs >= LONG_WORK_MS) void notifier.emit("outside", `[DevHub] ${s.name} · 끝나고 기다림 (${path.basename(s.cwd)}, ${Math.round(workedMs / 60_000)}분 일함)${s.said ? `\n${s.said}` : ""}`);
+    },
+  });
+  if (!process.env.VITEST) outside.start();
   const folderContext = (): FolderContext => ({
     running: sessions
       .list()
@@ -571,6 +595,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const queue = new JobQueue(path.join(dataDir, "queue.json"));
   // Urgent alerts are kept until seen and sent again once (alerts.ts); they do not depend on the "done" event switch.
   const alerts = new AlertBook({ file: path.join(dataDir, "alerts.json"), send: (text) => notifier.send(text, "alert"), channels: () => notifier.names.length, noTimers: Boolean(process.env.VITEST) && !process.env.DEVHUB_TEST_TIMERS });
+  for (const r of rescued)
+    void alerts.raise(`rescued:${r.file}`, "high", r.from ? `기록 파일 ${r.file}이 깨져 있어 ${r.from} 백업으로 되돌렸습니다. 그 뒤에 바뀐 것은 빠졌을 수 있습니다(깨진 파일: ${r.kept})` : `기록 파일 ${r.file}이 깨져 있고 백업이 없어 새로 시작합니다(깨진 파일은 ${r.kept}에 남겨 둠)`).catch(() => undefined);
+  const backupTimer = setInterval(() => backupData(dataDir), 6 * 60 * 60_000);
+  backupTimer.unref();
+  if (!process.env.VITEST) setTimeout(() => backupData(dataDir), 60_000).unref();
   // 총괄·통제: change reports, git scratch snapshots, shared skills, friction radar, freeze and budget (control.ts).
   const control = new Control({
     dataDir,
@@ -3220,6 +3249,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
           return fail("bad_request", (e as Error).message);
         }
       }
+      if (route === "/outside" && req.method === "GET") return json(200, { sessions: outside.list() });
       if (route === "/conversations" && req.method === "GET") {
         const cwd = url.searchParams.get("cwd");
         const all = listConversations({ cwd: cwd ? sessions.resolveCwd(cwd) : null, limit: Math.min(Number(url.searchParams.get("limit")) || 30, 100), oneOff: url.searchParams.get("oneOff") === "1" });
@@ -3762,6 +3792,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
 
   return {
     server,
+    alerts,
+    dataDir,
     sessions,
     supervisor,
     tunnel,
@@ -3806,6 +3838,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(heartbeat);
+        clearInterval(backupTimer);
+        outside.stop();
         if (digestTimer) clearInterval(digestTimer);
         if (briefingTimer) clearTimeout(briefingTimer);
         for (const t of limitTimers.values()) clearTimeout(t);

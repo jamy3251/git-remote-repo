@@ -63,7 +63,18 @@ function stopAll(code) {
 }
 
 let opened = args.has("--no-open");
+// A runner that crashed after running fine comes back by itself, so a phone left connected does not lose the PC overnight.
+const restarts = [];
+function mayRestart(startedAt, code) {
+  const now = Date.now();
+  while (restarts.length && now - restarts[0] > 10 * 60_000) restarts.shift();
+  if (!code || now - startedAt < 30_000 || restarts.length >= 3) return false;
+  restarts.push(now);
+  return true;
+}
+
 function run(name, cmdArgs, env = {}) {
+  const startedAt = Date.now();
   const child = spawn(npm, cmdArgs, { cwd: root, stdio: ["ignore", "pipe", "pipe"], shell: isWindows, detached: !isWindows, env: { ...process.env, ...env } });
   children.push(child);
   for (const [stream, out] of [
@@ -91,6 +102,12 @@ function run(name, cmdArgs, env = {}) {
   }
   child.on("exit", (code) => {
     if (stopping) return;
+    if (mayRestart(startedAt, code)) {
+      process.stderr.write(`[${name}] 멈춰서(코드 ${code}) 다시 켭니다.\n`);
+      children.splice(children.indexOf(child), 1);
+      setTimeout(() => !stopping && run(name, cmdArgs, env), 2000);
+      return;
+    }
     process.stderr.write(`[${name}] 종료됨 (코드 ${code ?? "?"}). 나머지도 멈춥니다.\n`);
     stopAll(code ?? 1);
   });

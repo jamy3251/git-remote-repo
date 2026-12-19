@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./store/files.js";
 
 /**
  * 통제: what a project requires before a change lands, and the runner-wide controls the overall AI
@@ -140,8 +141,7 @@ export class ControlStore {
   }
   private save(): void {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(this.state, null, 2), "utf8");
+      writeJsonAtomic(this.file, this.state);
     } catch {
       /* the state still holds in memory */
     }

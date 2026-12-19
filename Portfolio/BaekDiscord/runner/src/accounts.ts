@@ -195,6 +195,8 @@ export const HTTP_RULES: AccessRule[] = [
   { method: "*", route: /^\/notify(\/|$)/, min: "admin", why: "알림 설정·발송" },
   { method: "*", route: /^\/cacaotalk\//, min: "admin", why: "메신저 연동" },
   { method: "GET", route: /^\/cacao$/, min: "admin", why: "메신저 연동 설정" },
+  // Every Claude Code and Codex conversation of the person whose PC this is, whole: never a teammate's to read.
+  { method: "*", route: /^\/(conversations|outside)(\/|$)/, min: "admin", why: "이 PC 주인의 대화 기록" },
   { method: "*", route: /^\/agents(\/|$)/, min: "admin", why: "외부 에이전트 키" },
   { method: "*", route: /^\/issue-watch(\/(watches|items).*)?$/, min: "admin", why: "이슈 감시 설정" },
   { method: "POST", route: /^\/team\/members$/, min: "admin", why: "팀원 추가" },

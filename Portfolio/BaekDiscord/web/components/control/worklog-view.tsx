@@ -70,7 +70,7 @@ export function WorkLogView({ runner, onDraft, onPlaybook, className = "" }: Pro
         <h2 className="text-sm font-medium">작업 내역</h2>
         <span className="text-xs text-muted">{worklog.length}건</span>
         {folders.length > 1 && (
-          <select className="input ml-auto min-h-9 w-auto max-w-[55%] text-xs" value={folder} onChange={(e) => setFolder(e.target.value)}>
+          <select aria-label="폴더 고르기" className="input ml-auto min-h-9 w-auto max-w-[55%] text-xs" value={folder} onChange={(e) => setFolder(e.target.value)}>
             <option value="all">모든 폴더</option>
             {folders.map((f) => (
               <option key={f} value={f}>

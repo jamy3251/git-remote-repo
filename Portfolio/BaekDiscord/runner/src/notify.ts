@@ -18,8 +18,8 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { redactSecrets, registerExactSecret } from "./security.js";
 import type { HookDelivery, SessionInfo, WorkLogEntry } from "./protocol.js";
 
-export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing" | "pm" | "crew";
-export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing", "pm", "crew"];
+export type NotifyEvent = "start" | "wait" | "done" | "review" | "digest" | "briefing" | "pm" | "crew" | "outside";
+export const NOTIFY_EVENTS: readonly NotifyEvent[] = ["start", "wait", "done", "review", "digest", "briefing", "pm", "crew", "outside"];
 
 export interface NotifyConfig {
   webhook: string | null;

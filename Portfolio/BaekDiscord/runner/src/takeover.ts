@@ -105,15 +105,18 @@ function records(text: string): Record<string, any>[] {
   return out;
 }
 
+/** What the CLI itself puts in the person's place: command echoes, reminders, "a background task ended". */
+const isCliText = (t: string) => /^\s*(<(command-|local-command|system-reminder|task-notification|bash-|teammate-message|cross-session-message)|\[SYSTEM NOTIFICATION|Caveat:)/.test(t);
+
 /** Text a person typed (not tool results, not the CLI's own injected context). */
 function claudeUserText(r: Record<string, any>): string | null {
   // typed while the AI was busy: kept as a queue record, absorbed into the running turn
-  if (r.type === "queue-operation" && r.operation === "enqueue" && typeof r.content === "string") return r.content.trim() || null;
+  if (r.type === "queue-operation" && r.operation === "enqueue" && typeof r.content === "string") return isCliText(r.content) ? null : r.content.trim() || null;
   if (r.type !== "user" || r.isSidechain || r.isMeta || r.isCompactSummary) return null;
   const c = r.message?.content;
   const text = typeof c === "string" ? c : Array.isArray(c) ? c.filter((x: any) => x?.type === "text").map((x: any) => x.text).join("\n") : "";
   if (!text.trim()) return null;
-  if (/^\s*<(command-|local-command|system-reminder|task-notification)/.test(text) || /^Caveat:/.test(text)) return null;
+  if (isCliText(text)) return null;
   return text.trim();
 }
 
@@ -151,9 +154,11 @@ function summarizeClaude(file: string): ConvSummary | null {
   const withCwd = head.find((r) => typeof r.cwd === "string" && r.sessionId);
   if (!withCwd) return null;
   const prompts = head.map(claudeUserText).filter((t): t is string => !!t);
-  let lastPrompts = tail.map(claudeUserText).filter((t): t is string => !!t);
+  // Claude Code repeats the last request near the end of the file ("last-prompt"), however much work followed it.
+  const asked = (r: Record<string, any>) => (r.type === "last-prompt" ? (typeof r.lastPrompt === "string" && !isCliText(r.lastPrompt) ? r.lastPrompt.trim() || null : null) : claudeUserText(r));
+  let lastPrompts = tail.map(asked).filter((t): t is string => !!t);
   // a long stretch of tool output at the end: look further back for the last request
-  if (!lastPrompts.length && st.size > TAIL_BYTES) lastPrompts = records(readPart(file, "tail", 6 * TAIL_BYTES)).map(claudeUserText).filter((t): t is string => !!t);
+  if (!lastPrompts.length && st.size > TAIL_BYTES) lastPrompts = records(readPart(file, "tail", 6 * TAIL_BYTES)).map(asked).filter((t): t is string => !!t);
   const title = [...tail].reverse().find((r) => r.type === "ai-title" && typeof r.aiTitle === "string")?.aiTitle ?? [...tail].reverse().find((r) => r.type === "summary")?.summary ?? "";
   const firstTs = Date.parse(head.find((r) => r.timestamp)?.timestamp ?? "") || st.birthtimeMs;
   return {

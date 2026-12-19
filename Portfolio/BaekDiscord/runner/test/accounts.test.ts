@@ -113,6 +113,8 @@ describe("what each level may do", () => {
     expect(needed("POST", "/something-new")).toBe("admin");
     expect(needed("DELETE", "/sessions/abc")).toBe("admin");
     expect(needed("GET", "/something-new")).toBe("read");
+    // the owner's own AI conversations, whole
+    for (const r of ["/conversations?cwd=x", "/conversations/claude/11111111-2222", "/outside"]) expect(needed("GET", r)).toBe("admin");
     expect(needed("POST", "/runner/chat")).toBe("admin");
     // The control chat and its switch can start sessions and loosen policies: never below admin.
     for (const t of ["chat", "supervisor", "suggestion"]) expect(allowed("run", "WS", t, true), t).toBe(false);

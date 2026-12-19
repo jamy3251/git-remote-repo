@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./store/files.js";
 import type { ChangeReport, ControlOverview, CreateSessionRequest, Policy, SessionInfo, SupervisorEvent, WorkLogEntry } from "./protocol.js";
 import type { Brain } from "./supervisor/brain.js";
 import { RunnerError } from "./errors.js";
@@ -141,8 +142,7 @@ export class Control {
     if (!this.seen.has(root)) {
       this.seen.add(root);
       try {
-        fs.mkdirSync(path.dirname(this.seenFile), { recursive: true });
-        fs.writeFileSync(this.seenFile, JSON.stringify([...this.seen].slice(-50)), "utf8");
+        writeJsonAtomic(this.seenFile, [...this.seen].slice(-50));
       } catch {
         /* kept in memory */
       }
@@ -154,6 +154,12 @@ export class Control {
 
   frozen(): boolean {
     return this.store.get().frozen;
+  }
+
+  /** Folders the work log remembers that are no longer on the disk: choosing one could only fail. */
+  private goneFolders(): string[] {
+    const cwds = new Set(this.d.worklog(500).map((e) => e.worktree?.original ?? e.cwd));
+    return [...cwds].filter((f) => !fs.existsSync(f));
   }
 
   todayCost(now = Date.now()): number {
@@ -376,7 +382,7 @@ export class Control {
       const root = this.root(q("cwd"));
       return { status: 200, body: { root, changes: changedFiles(root) } };
     }
-    if (route === "/repos" && method === "GET") return { status: 200, body: { roots: this.knownRoots(), projects: this.knownProjects() } };
+    if (route === "/repos" && method === "GET") return { status: 200, body: { roots: this.knownRoots(), projects: this.knownProjects(), gone: this.goneFolders() } };
 
     if (route === "/snapshots" && method === "GET") {
       const root = this.root(q("cwd"));

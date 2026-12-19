@@ -115,7 +115,7 @@ export function lastAssistantFromCodexRollout(text: string): string | null {
 }
 
 /** The end of a file, from a line start: answer files grow with the whole conversation. */
-function readTail(file: string, bytes = 1024 * 1024): string {
+export function readTail(file: string, bytes = 1024 * 1024): string {
   const fd = fs.openSync(file, "r");
   try {
     const size = fs.fstatSync(fd).size;

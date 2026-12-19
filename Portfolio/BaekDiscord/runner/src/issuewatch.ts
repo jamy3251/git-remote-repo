@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type { IssueItem } from "./protocol.js";
 import { RunnerError } from "./errors.js";
+import { writeJsonAtomic } from "./store/files.js";
 
 /**
  * Issue watch (TODOS "이슈 자동 처리"): a repository's open GitHub issues with a label (default
@@ -71,8 +72,7 @@ export class IssueWatcher {
     this.items = this.items.slice(-KEEP_ITEMS);
     if (this.deps.file) {
       try {
-        fs.mkdirSync(path.dirname(this.deps.file), { recursive: true });
-        fs.writeFileSync(this.deps.file, JSON.stringify({ watches: this.watches, items: this.items }, null, 1));
+        writeJsonAtomic(this.deps.file, { watches: this.watches, items: this.items }, { indent: 1 });
       } catch {
         /* keeps working in memory */
       }

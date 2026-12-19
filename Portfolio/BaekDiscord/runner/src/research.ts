@@ -7,6 +7,7 @@ import type { Brain } from "./supervisor/brain.js";
 import { feed } from "./feed.js";
 import { terms } from "./knowledge.js";
 import { redactSecrets } from "./security.js";
+import { writeJsonAtomic } from "./store/files.js";
 
 /**
  * 목적 맞춤 조사: write what the project is for, get a sourced brief.
@@ -339,8 +340,7 @@ export class ResearchStore {
 
   private save(r: ResearchRun): void {
     try {
-      fs.mkdirSync(this.d.dir, { recursive: true });
-      fs.writeFileSync(path.join(this.d.dir, `${r.id}.json`), JSON.stringify(r), "utf8");
+      writeJsonAtomic(path.join(this.d.dir, `${r.id}.json`), r, { indent: 0 });
     } catch {
       /* memory still has it */
     }

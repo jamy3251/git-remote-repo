@@ -4,6 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import type { UsageBucket, UsageLimits, UsageReport } from "./protocol.js";
 import { codexRolloutUsage, priceOf } from "./usage.js";
+import { writeJsonAtomic } from "./store/files.js";
 
 /**
  * 토큰·사용량 관리: every Claude Code and Codex conversation on this PC, not only the ones DevHub
@@ -162,8 +163,7 @@ export class TokenLedger {
 
   private save(): void {
     try {
-      fs.mkdirSync(path.dirname(this.o.file), { recursive: true });
-      fs.writeFileSync(this.o.file, JSON.stringify(this.l), "utf8");
+      writeJsonAtomic(this.o.file, this.l, { indent: 0 });
     } catch {
       /* the ledger still holds in memory */
     }

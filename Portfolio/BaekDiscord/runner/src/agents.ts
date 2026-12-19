@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
+import { writeJsonAtomic } from "./store/files.js";
 import { redactSecrets } from "./security.js";
 
 /**
@@ -57,8 +57,7 @@ export class AgentKeys {
 
   private save() {
     if (!this.file) return;
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(this.keys, null, 1), { mode: 0o600 });
+    writeJsonAtomic(this.file, this.keys, { mode: 0o600 });
   }
 
   list(): Array<Omit<AgentKey, "hash">> {

@@ -264,6 +264,10 @@ export class PreviewManager {
             };
             child.stdout?.on("data", on);
             child.stderr?.on("data", on);
+            child.once("error", (e) => {
+              clearTimeout(timer);
+              reject(new RunnerError("internal", `실행하지 못했습니다: ${e.message}`));
+            });
             child.once("exit", (code) => {
               clearTimeout(timer);
               reject(new RunnerError("internal", `실행이 끝나 버렸습니다(코드 ${code}): ${l.log.slice(-3).join(" / ").slice(0, 300)}`));

@@ -17,27 +17,31 @@ export function useRepos(runner: RunnerApi): { roots: string[]; folders: string[
   const fixed = useContext(FixedRepo)?.root;
   const [roots, setRoots] = useState<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
+  /** Folders in the work log that are no longer there; null until the runner has said. */
+  const [gone, setGone] = useState<string[] | null>(null);
   useEffect(() => {
     if (status !== "open" || fixed) return;
     let stale = false;
-    runnerFetch<{ roots: string[]; projects?: string[] }>(settings, "/repos")
+    runnerFetch<{ roots: string[]; projects?: string[]; gone?: string[] }>(settings, "/repos")
       .then((r) => {
         if (stale) return;
         setRoots(r.roots);
         setProjects(r.projects ?? []);
+        setGone(r.gone ?? []);
       })
-      .catch(() => undefined);
+      .catch(() => !stale && setGone((g) => g ?? []));
     return () => {
       stale = true;
     };
   }, [settings, status, worklog.length, fixed]);
   const folders = useMemo(() => {
     if (fixed) return [fixed];
-    const all = [...new Set([...projects, ...roots, ...sessions.map((s) => s.cwd), ...worklog.map((e) => e.worktree?.original ?? e.cwd)])].slice(0, 20);
+    if (!gone) return []; // otherwise the panels open on an old folder for a moment and ask about it
+    const all = [...new Set([...projects, ...roots, ...sessions.map((s) => s.cwd), ...worklog.map((e) => e.worktree?.original ?? e.cwd)])].filter((f) => !gone.includes(f)).slice(0, 20);
     // The folder that holds every project is rarely the one meant: the panels default to the first entry, so it goes last.
     const top = (f: string) => !!cwdRoot && f.replace(/[\\/]+$/, "").toLowerCase() === cwdRoot.replace(/[\\/]+$/, "").toLowerCase();
     return [...all.filter((f) => !top(f)), ...all.filter(top)];
-  }, [fixed, projects, roots, sessions, worklog, cwdRoot]);
+  }, [fixed, gone, projects, roots, sessions, worklog, cwdRoot]);
   return { roots, folders };
 }
 

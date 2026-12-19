@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeJsonAtomic } from "./store/files.js";
 import { feed } from "./feed.js";
 import { runLocal } from "./localmodel.js";
 import { redactSecrets } from "./security.js";
@@ -182,8 +183,7 @@ export class DebateRoom {
     if (!this.file) return;
     const keep = this.list().slice(0, KEEP);
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(keep, null, 1));
+      writeJsonAtomic(this.file, keep, { indent: 1 });
     } catch {
       /* best effort */
     }

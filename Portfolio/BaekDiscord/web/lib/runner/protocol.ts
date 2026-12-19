@@ -393,7 +393,7 @@ export type ServerMessage =
   | { type: "tunnel"; status: TunnelStatus }
   | { type: "links"; links: SessionLink[] }
   /** Something kept outside the session stream changed: read it again. Carries no content. */
-  | { type: "changed"; what: "alerts" | "rooms" }
+  | { type: "changed"; what: "alerts" | "rooms" | "outside" }
   | { type: "workspace"; info: WorkspaceInfo }
   | { type: "fs"; listing: FsListing; reqId?: string }
   | { type: "refine"; result: RefinedPrompt; reqId?: string }
@@ -1265,6 +1265,20 @@ export interface PatrolNote {
 }
 
 // ---- Alerts that must arrive, morning inbox, AI scorecard (2026-12-12 c) ----
+
+/** A conversation open in a person's own terminal, not started through DevHub (runner/src/outside.ts). */
+export interface OutsideSession {
+  agent: "claude" | "codex";
+  /** The CLI's own conversation id, as taking over uses it. */
+  id: string;
+  name: string;
+  cwd: string;
+  state: "working" | "waiting";
+  /** Since when it has been in that state. */
+  since: number;
+  asked: string | null;
+  said: string | null;
+}
 
 export interface AlertRecord {
   id: string;

@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { writeJsonAtomic } from "./store/files.js";
 import type { AlertRecord } from "./protocol.js";
 import type { SendResult } from "./notify.js";
 
@@ -35,8 +35,7 @@ export class AlertBook {
   private save(): void {
     this.onChange?.();
     try {
-      fs.mkdirSync(path.dirname(this.o.file), { recursive: true });
-      fs.writeFileSync(this.o.file, JSON.stringify(this.list.slice(-KEEP)), "utf8");
+      writeJsonAtomic(this.o.file, this.list.slice(-KEEP), { indent: 0 });
     } catch {
       /* memory still holds it */
     }

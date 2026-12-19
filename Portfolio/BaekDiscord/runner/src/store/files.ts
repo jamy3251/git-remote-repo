@@ -68,13 +68,13 @@ export class JsonlLog<T> {
  * Write a JSON document atomically: temp file, then rename over the target. On Windows the rename
  * fails with EPERM/EBUSY while another process (antivirus, indexer) holds the file, so retry.
  */
-export function writeJsonAtomic(file: string, value: unknown, opts: { retries?: number; rename?: (a: string, b: string) => void; sleep?: (ms: number) => void } = {}): void {
+export function writeJsonAtomic(file: string, value: unknown, opts: { retries?: number; indent?: number; mode?: number; rename?: (a: string, b: string) => void; sleep?: (ms: number) => void } = {}): void {
   const retries = opts.retries ?? 3;
   const rename = opts.rename ?? fs.renameSync;
   const sleep = opts.sleep ?? ((ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(value, null, opts.indent ?? 2), { mode: opts.mode });
   let last: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
