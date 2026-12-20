@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { canInjectCodexHooks, projectHasCodexHooks, withCodexHooks, writeCodexHookLauncher, CODEX_HOOK_EVENTS } from "../src/hooks.js";
-import { splitTrailingEnter } from "../src/sessions.js";
+import { codexPieces, splitTrailingEnter } from "../src/sessions.js";
+import { codexFailedTurn } from "../src/links.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-codexhooks-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -67,5 +68,23 @@ describe("sending a line to Codex", () => {
     expect(splitTrailingEnter("y\r")).toBeNull();
     expect(splitTrailingEnter("\r")).toBeNull();
     expect(splitTrailingEnter("no enter")).toBeNull();
+  });
+});
+
+describe("typing into Codex", () => {
+  it("gives every ? a key press of its own, so none is taken for the shortcut key", () => {
+    expect(codexPieces("됐어? 정말?\r")).toEqual(["됐어", "?", " 정말", "?", "\r"]);
+    expect(codexPieces("?뭐야")).toEqual([" ", "?", "뭐야"]);
+    expect(codexPieces("그냥\r")).toEqual(["그냥", "\r"]);
+    for (const key of ["?", "\r", "\u001b[A", "y\r"]) expect(codexPieces(key)).toEqual([key]);
+  });
+
+  it("reads from its record that a turn ended in an error, and only the last turn counts", () => {
+    const ev = (type: string, o: object = {}) => JSON.stringify({ timestamp: "2026-12-19T09:13:12.285Z", type: "event_msg", payload: { type, ...o } });
+    const limit = ev("task_complete", { error: { message: "You've hit your usage limit. Upgrade or try again at 8:13 PM.", codex_error_info: "usage_limit_exceeded" } });
+    expect(codexFailedTurn([ev("task_started"), limit].join("\n"))).toEqual({ reason: "Codex 사용 한도를 다 써서 답하지 못함 (다시 되는 때: 8:13 PM)", at: Date.parse("2026-12-19T09:13:12.285Z") });
+    expect(codexFailedTurn([limit, ev("task_started")].join("\n"))).toBeNull();
+    expect(codexFailedTurn([limit, ev("task_started"), ev("task_complete", { last_agent_message: "ok" })].join("\n"))).toBeNull();
+    expect(codexFailedTurn("")).toBeNull();
   });
 });

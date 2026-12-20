@@ -2,11 +2,12 @@
 
 import { useDraft } from "@/lib/use-draft";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AlertRecord, ChatTurn, CrossReview, SessionInfo, WorkLogEntry } from "@/lib/runner/protocol";
+import type { AlertRecord, ChatTurn, CrossReview, SessionInfo, TellAll, WorkLogEntry } from "@/lib/runner/protocol";
 import { runnerFetch } from "@/lib/runner/settings";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { needsAttention, shortPath, stateMeta, sessionTitle } from "./labels";
 import { PlusButton } from "./room-view";
+import { TellCard, TellStrip, isTell, tellText, useTells } from "./tell-all";
 
 interface Props {
   runner: RunnerApi;
@@ -17,6 +18,8 @@ interface Props {
   /** Shown above the timeline: what came up by itself and waits for a person. */
   top?: React.ReactNode;
   className?: string;
+  /** Goes up each time "모두에게 말하기" is picked from the menu: the composer opens with it. */
+  tell?: number;
 }
 
 type Item =
@@ -24,7 +27,8 @@ type Item =
   | { kind: "started"; ts: number; key: string; session: SessionInfo }
   | { kind: "finished"; ts: number; key: string; entry: WorkLogEntry }
   | { kind: "reviewed"; ts: number; key: string; entry: WorkLogEntry; review: CrossReview }
-  | { kind: "alert"; ts: number; key: string; alert: AlertRecord };
+  | { kind: "alert"; ts: number; key: string; alert: AlertRecord }
+  | { kind: "tell"; ts: number; key: string; tell: TellAll };
 
 const QUICK = ["지금 켜진 폴더랑 상태 알려줘", "오늘 끝난 작업 정리해줘", "입력 기다리는 세션 처리해줘"];
 const DAY = 24 * 3600_000;
@@ -37,7 +41,7 @@ function clock(ts: number): string {
  * Messenger-style control: talk to the control AI, and see sessions start, finish and ask for
  * input in the same timeline. Sessions waiting for a human stay pinned above the composer.
  */
-export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, className = "" }: Props) {
+export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, className = "", tell = 0 }: Props) {
   const { chat, chatBusy, supervisor, status, sessions, worklog } = runner;
   const [text, setText] = useDraft("feed:chat");
   const [confirm, setConfirm] = useState(false);
@@ -45,6 +49,15 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
   const noBrain = supervisor?.brain === "heuristic";
   const [since] = useState(() => Date.now() - DAY);
   const alerts = useAlerts(runner);
+  const telling = isTell(text);
+  const tells = useTells(runner, telling);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!tell) return;
+    if (!isTell(text)) setText(`@모두 ${text}`);
+    boxRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tell]);
 
   const items = useMemo<Item[]>(() => {
     const out: Item[] = chat.map((t) => ({ kind: "turn", ts: t.ts, key: `t${t.id}`, turn: t }));
@@ -55,8 +68,9 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
     }
     // What the runner noticed by itself (off the charter, patrol, usage, vote deadlines, a duet checkpoint…).
     for (const a of alerts.list) if (a.at >= since) out.push({ kind: "alert", ts: a.at, key: `a${a.id}`, alert: a });
+    for (const t of tells.list) if (t.at >= since) out.push({ kind: "tell", ts: t.at, key: t.id, tell: t });
     return out.sort((a, b) => a.ts - b.ts).slice(-150);
-  }, [chat, sessions, worklog, since, alerts.list]);
+  }, [chat, sessions, worklog, since, alerts.list, tells.list]);
 
   const pinned = sessions.filter((s) => s.status === "running" && needsAttention(s));
 
@@ -67,6 +81,15 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
 
   function submit(value = text) {
     const t = value.trim();
+    if (isTell(t)) {
+      if (!tellText(t) || status !== "open") return;
+      void tells.send(tellText(t), confirm).then((ok) => {
+        if (!ok) return;
+        setText("");
+        setConfirm(false);
+      });
+      return;
+    }
     if (!t || chatBusy || status !== "open" || noBrain) return;
     runner.sendChat(t, confirm);
     setText("");
@@ -100,6 +123,8 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
             </Notice>
           ) : it.kind === "alert" ? (
             <Alert key={it.key} alert={it.alert} onAck={alerts.ack} />
+          ) : it.kind === "tell" ? (
+            <TellCard key={it.key} tell={it.tell} onOpen={(id) => onOpenTerminal(id)} live={new Set(sessions.filter((s) => s.status === "running").map((s) => s.id))} />
           ) : it.kind === "finished" ? (
             <Finished key={it.key} entry={it.entry} onOpenLog={onOpenLog} />
           ) : (
@@ -123,8 +148,12 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
       )}
 
       <div className="border-t border-border bg-surface px-3 pb-2 pt-2">
+        {telling && <TellStrip tells={tells} />}
         {!text && !chatBusy && !noBrain && (
           <div className="mb-2 flex gap-1.5 overflow-x-auto">
+            <button className="shrink-0 rounded-full border border-border px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-foreground" disabled={status !== "open"} onClick={() => (setText("@모두 "), boxRef.current?.focus())}>
+              모두에게 말하기
+            </button>
             {QUICK.map((q) => (
               <button key={q} className="shrink-0 rounded-full border border-border px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-foreground" disabled={status !== "open"} onClick={() => submit(q)}>
                 {q}
@@ -141,6 +170,7 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
         >
           {onCommand && <PlusButton onClick={onCommand} />}
           <textarea
+            ref={boxRef}
             className="input max-h-32 min-h-11 flex-1 resize-none py-2.5 text-[16px] leading-snug"
             rows={1}
             value={text}
@@ -151,12 +181,12 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
                 submit();
               }
             }}
-            placeholder={noBrain ? "판단 엔진 없음" : status === "open" ? "무엇을 시킬까요?" : "러너 연결 대기"}
-            disabled={chatBusy || noBrain || status !== "open"}
+            placeholder={noBrain ? "@모두 할 말 (판단 엔진 없음)" : status === "open" ? "무엇을 시킬까요?" : "러너 연결 대기"}
+            disabled={chatBusy || status !== "open"}
             enterKeyHint="send"
           />
-          <button className="btn btn-primary min-h-11 shrink-0 px-4" type="submit" disabled={chatBusy || noBrain || status !== "open" || !text.trim()}>
-            보내기
+          <button className="btn btn-primary min-h-11 shrink-0 px-4" type="submit" disabled={status !== "open" || (telling ? tells.busy || !tellText(text) : chatBusy || noBrain || !text.trim())}>
+            {telling ? "모두에게" : "보내기"}
           </button>
         </form>
         <div className="mt-1.5 flex items-center gap-3 text-[11px] text-muted">

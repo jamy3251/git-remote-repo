@@ -89,7 +89,7 @@ export interface RunnerApi {
   /** Finished sessions, newest first. */
   worklog: WorkLogEntry[];
   /** Goes up when the runner says alerts or friend rooms changed; read them again then. */
-  rev: { alerts: number; rooms: number; outside: number };
+  rev: { alerts: number; rooms: number; outside: number; tells: number };
   /** Ask the prompt model to summarize one finished session. */
   summarizeWork: (id: string) => Promise<WorkLogEntry>;
   /** Product portfolio (project folders); null until first loaded. */
@@ -141,7 +141,7 @@ export function useRunner(): RunnerApi {
   const connectRef = useRef<() => void>(() => {});
   const pending = useRef(new Map<string, { resolve: (m: ServerMessage) => void; reject: (e: Error) => void }>());
   const [worklog, setWorklog] = useState<WorkLogEntry[]>([]);
-  const [rev, setRev] = useState({ alerts: 0, rooms: 0, outside: 0 });
+  const [rev, setRev] = useState({ alerts: 0, rooms: 0, outside: 0, tells: 0 });
   const [products, setProducts] = useState<RunnerApi["products"]>(null);
 
   const send = useCallback((msg: ClientMessage) => {

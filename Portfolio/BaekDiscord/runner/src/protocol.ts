@@ -395,7 +395,7 @@ export type ServerMessage =
   | { type: "tunnel"; status: TunnelStatus }
   | { type: "links"; links: SessionLink[] }
   /** Something kept outside the session stream changed: read it again. Carries no content. */
-  | { type: "changed"; what: "alerts" | "rooms" | "outside" }
+  | { type: "changed"; what: "alerts" | "rooms" | "outside" | "tells" }
   | { type: "workspace"; info: WorkspaceInfo }
   | { type: "fs"; listing: FsListing; reqId?: string }
   | { type: "refine"; result: RefinedPrompt; reqId?: string }
@@ -1267,6 +1267,40 @@ export interface PatrolNote {
 }
 
 // ---- Alerts that must arrive, morning inbox, AI scorecard (2026-12-12 c) ----
+
+/** One AI a message to everyone was meant for (runner/src/tellall.ts). */
+export interface TellTo {
+  session: string | null;
+  name: string;
+  agent: "claude" | "codex";
+  cwd: string;
+  /** held: waits until it can be typed in. sent: typed in, no reply yet. missed: never reached it. */
+  state: "held" | "sent" | "answered" | "ended" | "missed";
+  why: string | null;
+  answer: string | null;
+  at: number;
+  /** Opened for this message, from a conversation in a plain terminal. */
+  fresh?: boolean;
+}
+
+/** One message a person sent to every AI at once. */
+export interface TellAll {
+  id: string;
+  at: number;
+  by: string;
+  text: string;
+  interrupt: boolean;
+  to: TellTo[];
+}
+
+/** Who such a message would reach now. */
+export interface TellReach {
+  now: number;
+  asking: number;
+  oneShot: number;
+  terminalWaiting: number;
+  terminalWorking: number;
+}
 
 /** A conversation open in a person's own terminal, not started through DevHub (runner/src/outside.ts). */
 export interface OutsideSession {

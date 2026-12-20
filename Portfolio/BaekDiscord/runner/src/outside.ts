@@ -29,7 +29,7 @@ interface Live {
 
 export interface OutsideDeps extends Homes {
   /** Claude conversation ids and folders of DevHub's own sessions, which the session board already shows. */
-  own: () => { claude: Set<string>; codexFolders: Set<string> };
+  own: () => { claude: Set<string>; codexFolders: Set<string>; taken?: Set<string> };
   /** Throws for a folder this runner may not open. */
   allowed: (cwd: string) => unknown;
   /** The list changed: a conversation opened, closed, started working or stopped. */
@@ -131,10 +131,11 @@ export class OutsideWatch {
   /** Everything open outside DevHub now: who waits first, then the latest. */
   list(): OutsideSession[] {
     const now = this.now();
-    const out = this.live().map((l) => this.show(l));
-    const folders = this.d.own().codexFolders;
+    const { codexFolders: folders, taken } = this.d.own();
+    // One that already goes on in DevHub is not waiting for anyone, though its old window is still open.
+    const out = this.live().filter((l) => l.working || !taken?.has(`claude:${l.id.slice(0, 8)}`)).map((l) => this.show(l));
     for (const c of listConversations({ ...this.d, cwd: null, limit: 40, scan: 60 })) {
-      if (c.agent !== "codex" || now - c.updatedAt > CODEX_OPEN_MS || folders.has(path.resolve(c.cwd).toLowerCase())) continue;
+      if (c.agent !== "codex" || now - c.updatedAt > CODEX_OPEN_MS || folders.has(path.resolve(c.cwd).toLowerCase()) || taken?.has(`codex:${c.id.slice(0, 8)}`)) continue;
       try {
         this.d.allowed(c.cwd);
       } catch {

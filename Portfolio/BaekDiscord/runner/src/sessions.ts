@@ -32,6 +32,8 @@ interface Session {
   maxTokens: number | null;
   /** Set when Claude Code hooks were attached: what the hook script must present, and its settings file. */
   hook: { secret: string; settingsFile: string } | null;
+  /** Pieces of text still to be typed into Codex, one at a time (codexPieces). */
+  typing?: string[];
 }
 
 export interface SessionHookOptions {
@@ -385,13 +387,24 @@ export class SessionManager extends EventEmitter {
     if (isPty(proc)) {
       // Codex reads text and Enter arriving in one burst as a paste and leaves the line unsent:
       // send the text, then Enter a moment later.
-      const split = s.info.agent === "codex" && s.info.interactive ? splitTrailingEnter(data) : null;
-      if (split) {
-        proc.write(split.text);
-        setTimeout(() => {
-          if (s.info.status === "running") proc.write("\r");
-        }, CODEX_ENTER_DELAY_MS);
-      } else proc.write(data);
+      const pieces = s.info.agent === "codex" && s.info.interactive ? codexPieces(data) : [data];
+      if (s.typing) s.typing.push(...pieces);
+      else {
+        proc.write(pieces[0]);
+        if (pieces.length > 1) {
+          s.typing = pieces.slice(1);
+          const next = () => {
+            const piece = s.typing?.shift();
+            if (piece === undefined || s.info.status !== "running") {
+              s.typing = undefined;
+              return;
+            }
+            proc.write(piece);
+            setTimeout(next, CODEX_ENTER_DELAY_MS);
+          };
+          setTimeout(next, CODEX_ENTER_DELAY_MS);
+        }
+      }
     } else proc.stdin?.write(data);
     this.emit("input", id, data);
   }
@@ -547,6 +560,20 @@ export function withClaudeSessionId(command: string, agent: string | null | unde
 }
 
 export const CODEX_ENTER_DELAY_MS = 150;
+
+/**
+ * What to type into Codex, piece by piece. A "?" that arrives in one burst with other text is taken for its
+ * "show shortcuts" key and vanishes from the message, so each one goes as a key of its own, after the text
+ * before it is in the line; so does the final Enter. Keys and escape sequences pass as they are.
+ */
+export function codexPieces(data: string): string[] {
+  const end = splitTrailingEnter(data);
+  const text = end ? end.text : data;
+  if (text.length < 2 || text.includes("\u001b")) return end ? [text, "\r"] : [data];
+  // At the very start the line is still empty, and even a lone "?" is the shortcut.
+  const parts = (text.startsWith("?") ? ` ${text}` : text).split(/(\?)/).filter(Boolean);
+  return end ? [...parts, "\r"] : parts;
+}
 
 /** "text\r" → { text }; a lone key, or input without a final Enter, is sent as it is. */
 export function splitTrailingEnter(data: string): { text: string } | null {

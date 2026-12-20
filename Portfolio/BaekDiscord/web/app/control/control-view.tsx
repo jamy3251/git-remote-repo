@@ -80,7 +80,7 @@ type Filter = "all" | "running" | "attention";
  */
 type Page = "charter" | "work" | "review" | "record" | "settings";
 type View = { kind: "chat"; room: string } | { kind: "page"; page: Page };
-type Section = "debate" | "crew" | "webai" | "invite" | "charter" | "agenda" | "sync" | "structure" | "sidework" | "nodes" | "trouble" | "shelves" | "duet" | "inbox" | "team" | "access" | "git" | "news" | "library" | "kmap" | "activity" | "identity" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
+type Section = "tell" | "debate" | "crew" | "webai" | "invite" | "charter" | "agenda" | "sync" | "structure" | "sidework" | "nodes" | "trouble" | "shelves" | "duet" | "inbox" | "team" | "access" | "git" | "news" | "library" | "kmap" | "activity" | "identity" | "story" | "research" | "control" | "usage" | "reports" | "knowledge" | "minutes" | "preview" | "skills" | "new" | "takeover" | "agents" | "issues" | "log" | "playbook" | "products" | "pm" | "remote" | "notify" | "supervisor" | "connection" | "events" | "app";
 
 /** These are pages, not things to open beside the conversation. */
 const PAGE_OF: Partial<Record<Section, Page>> = { charter: "charter", inbox: "review", log: "record" };
@@ -109,6 +109,7 @@ const ACTIONS: Array<{ group: string; items: Array<{ id: Section; label: string;
   {
     group: "맡기기",
     items: [
+      { id: "tell", label: "모든 AI에게 한 번에 말하기", hint: "켜져 있는 Claude·Codex 전부에게 같은 말을, 답은 한곳에" },
       { id: "crew", label: "여러 AI에게 나눠 맡기기", hint: "목표를 나눠 역할마다 맞는 AI가" },
       { id: "duet", label: "맡겨 두고 자리 비우기", hint: "중요한 순간에만 확인을 기다림" },
       { id: "new", label: "직접 골라 세션 시작", hint: "폴더·AI·권한을 고름" },
@@ -213,8 +214,13 @@ export function ControlView() {
     setDrawer(false);
   };
   const page = (p: Page) => go({ kind: "page", page: p });
+  const [tell, setTell] = useState(0);
   const openSection = (s: Section) => {
     setMenu(false);
+    if (s === "tell") {
+      setTell((n) => n + 1);
+      return go({ kind: "chat", room: "관제" });
+    }
     const p = PAGE_OF[s];
     if (p) return page(p);
     if (SETTINGS.some((x) => x.id === s)) {
@@ -411,7 +417,7 @@ export function ControlView() {
     view.kind === "page" ? (
       pageBody(view.page)
     ) : view.room === "관제" ? (
-      <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => page("record")} onCommand={() => setMenu(true)} top={needs} className="h-full" />
+      <Feed runner={runner} onOpenTerminal={setTermId} onOpenLog={() => page("record")} onCommand={() => setMenu(true)} top={needs} tell={tell} className="h-full" />
     ) : friendRoom ? (
       <TogetherView key={friendRoom.root} embed={{ settings: runner.settings, project: friendRoom.root }} />
     ) : view.room === "+" ? (

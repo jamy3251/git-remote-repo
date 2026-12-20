@@ -142,6 +142,15 @@ export class Supervisor extends EventEmitter {
   }
 
   /** What the hooks last said about a session; null when it has none (links between conversations ask). */
+  /** A turn that ended in an error sends no Stop hook: its record said so instead. */
+  turnFailed(id: string, reason: string, at: number): void {
+    const t = this.tracks.get(id);
+    if (t?.hook?.kind !== "working" || at < t.hook.ts) return;
+    t.hook = { ...t.hook, kind: "turn_end", state: "waiting_input", reason, ts: at };
+    this.log("error", id, "system", reason);
+    void this.evaluate(id);
+  }
+
   hookKind(id: string): HookPhase["kind"] | null {
     return this.tracks.get(id)?.hook?.kind ?? null;
   }

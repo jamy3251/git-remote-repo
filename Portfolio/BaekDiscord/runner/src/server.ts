@@ -23,6 +23,7 @@ import { TunnelManager } from "./tunnel.js";
 import { listFolder, type FolderContext } from "./fsbrowse.js";
 import { claudeActivity } from "./cliactivity.js";
 import { LONG_WORK_MS, OutsideWatch, outsideText } from "./outside.js";
+import { TellBook, tellText } from "./tellall.js";
 import { MAX_ENTRIES, WorkLog, gitDelta, pruneDiffs } from "./worklog.js";
 import { buildReviewPrompt, collectDiff, fixPrompt, parseReview, pickReviewer } from "./crossreview.js";
 import { binaryAvailable } from "./presets.js";
@@ -36,7 +37,7 @@ import { RunnerError, errorInfo, toErrorInfo, type ErrorCode } from "./errors.js
 import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } from "./tunnelidle.js";
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
-import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type TakeoverTarget } from "./takeover.js";
+import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type ConvSummary, type TakeoverPlan, type TakeoverTarget } from "./takeover.js";
 import { StrengthBook, autoPick, parsePickTag, pickTag } from "./modelpick.js";
 import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
 import { Doctor } from "./doctor.js";
@@ -67,7 +68,7 @@ import { checkDocs } from "./doccheck.js";
 import { shelfRoutes } from "./shelves.js";
 import { charterBlock, findCharterRoot, readCharter } from "./charter.js";
 import { CrewManager } from "./crewmanager.js";
-import { LinkManager, answerFromFiles, type LinkRequest } from "./links.js";
+import { LinkManager, answerFromFiles, type LinkRequest, codexFailedTurn, readTail } from "./links.js";
 import { Control } from "./control.js";
 import { Insight } from "./insight.js";
 import { AlertBook } from "./alerts.js";
@@ -452,6 +453,23 @@ export function createRunnerServer(cfg: RunnerConfig) {
       ...control.chatTools(),
       ...(insight ? insight.chatTools() : {}),
       ...picture.chatTools(),
+      tell_all: {
+        doc: 'tell_all {"text":"AI들에게 할 말 그대로","interrupt":false,"take":false} — 켜져 있는 모든 대화형 Claude·Codex 세션에 같은 말을 한 번에. 사용자가 "모든 AI에게", "전부한테", "다들"이라고 할 때만. interrupt: 하던 일을 멈추고 듣게(사용자가 당장 멈추라고 할 때만). take: 터미널에서 직접 켠, 멈춰 있는 대화도 이어받아 전함(사용자가 터미널 대화까지라고 할 때만). 못 닿은 AI와 이유를 답에 꼭 적을 것.',
+        run: (args) => {
+          try {
+            return tellText(tells.send({ text: args.text, by: actingAs() ?? authorOf(cfg.cwdRoot), interrupt: args.interrupt === true, take: args.take === true }));
+          } catch (e) {
+            return `보내지 못함: ${(e as Error).message}`;
+          }
+        },
+      },
+      tell_all_replies: {
+        doc: "tell_all_replies {} — 마지막으로 모두에게 한 말에 누가 뭐라고 답했는지.",
+        run: () => {
+          const t = tells.recent().at(-1);
+          return t ? `"${t.text}"\n${tellText(t)}` : "모두에게 한 말이 없음";
+        },
+      },
       outside_sessions: {
         doc: "outside_sessions {} — 사람이 DevHub를 거치지 않고 터미널에서 직접 켜 둔 Claude Code·Codex 대화: 폴더, 일하는 중인지 답을 기다리는지, 마지막 말. '지금 뭐 돌고 있어', '상태 알려줘'에는 list_sessions와 함께 꼭 부름. 여기에는 입력을 보낼 수 없음(이어받기만 가능).",
         run: () => outsideText(outside.list()),
@@ -575,6 +593,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       return {
         claude: new Set(mine.map((s) => s.claudeSessionId).filter((x): x is string => Boolean(x))),
         codexFolders: new Set(mine.filter((s) => s.agent === "codex").map((s) => path.resolve(s.cwd).toLowerCase())),
+        taken: new Set(mine.flatMap((s) => s.tags.filter((t) => t.startsWith("takeover:")).map((t) => t.slice("takeover:".length)))),
       };
     },
     allowed: (cwd) => sessions.resolveCwd(cwd),
@@ -815,6 +834,27 @@ export function createRunnerServer(cfg: RunnerConfig) {
    * Start a session the way every client asks for one: folder overlap check (not for a worktree, which
    * cannot collide), the queue when every slot is taken, and a worktree of its own when asked.
    */
+  /** Start the session a takeover plan describes. `fork`: its own window is still open. */
+  function startTakeover(conv: ConvSummary, plan: TakeoverPlan, o: { target: string; fork: boolean; goal: string; worktree: boolean }): StartResult {
+    return startSession(
+      {
+        preset: plan.preset,
+        cwd: plan.cwd,
+        name: `이어받기 · ${clampString(conv.title || conv.firstPrompt, 40) || conv.id.slice(0, 8)}`,
+        goal: o.goal || conv.lastPrompt || conv.title || undefined,
+        ...(plan.resume ? { resume: plan.resume, fork: o.fork } : {}),
+        ...(plan.initialMessage ? { initialMessage: plan.initialMessage } : {}),
+        ...(plan.prompt ? { prompt: plan.prompt } : {}),
+        ...(plan.model ? { model: plan.model } : {}),
+        ...(plan.effort ? { effort: plan.effort } : {}),
+        tags: ["takeover", `takeover:${conv.agent}:${conv.id.slice(0, 8)}`],
+        worktree: o.worktree,
+      },
+      "human",
+      `이어받기 ${conv.agent}→${o.target}`,
+    );
+  }
+
   function startSession(req: CreateSessionRequest, actor: "human" | "system", via: string): StartResult {
     control.guardStart(req, via);
     const overlaps = req.worktree ? [] : overlapsFor(req);
@@ -1736,6 +1776,59 @@ export function createRunnerServer(cfg: RunnerConfig) {
     answer: (s) => answerFromFiles(s),
     log: (sid, message) => supervisor.log("action", sid, "system", message),
     quietMs: cfg.linkQuietMs,
+  });
+  // Codex turns that ended in an error: read from its own record, since no hook tells.
+  const codexFiles = new Map<string, string>();
+  const codexFile = (s: SessionInfo) => {
+    const f = codexFiles.get(s.id) ?? findCodexRollout(s.cwd, s.createdAt, Date.now());
+    if (f) codexFiles.set(s.id, f);
+    return f;
+  };
+  const codexFailed = (s: SessionInfo) => {
+    const f = s.agent === "codex" ? codexFile(s) : null;
+    if (!f) return null;
+    try {
+      return codexFailedTurn(readTail(f, 256 * 1024));
+    } catch {
+      return null;
+    }
+  };
+  const codexTimer = setInterval(() => {
+    for (const s of sessions.list()) {
+      if (s.status !== "running" || s.agent !== "codex" || !s.interactive || supervisor.hookKind(s.id) !== "working") continue;
+      const f = codexFailed(s);
+      if (f) supervisor.turnFailed(s.id, f.reason, f.at);
+    }
+  }, 5000);
+  codexTimer.unref();
+  sessions.on("removed", (id: string) => codexFiles.delete(id));
+  // One message to every AI at once ("@모두" in the control chat).
+  const tells = new TellBook({
+    file: path.join(dataDir, "tells.json"),
+    sessions: () => sessions.list(),
+    get: (id) => sessions.get(id),
+    write: (id, data) => sessions.write(id, data),
+    tail: (id, n) => sessions.tail(id, n),
+    phase: (id) => supervisor.hookKind(id),
+    answer: (s) => answerFromFiles(s),
+    failed: codexFailed,
+    started: (s) => codexFile(s) !== null,
+    outside: () => outside.list(),
+    take: (s) => {
+      const conv = findConversation(s.agent, s.id);
+      if (!conv) throw new Error("대화 기록을 찾지 못함");
+      const plan = planTakeover(conv, s.agent, { stopAt: cfg.cwdRoot, folder: sessions.resolveCwd(conv.cwd), native: true, note: null });
+      const r = startTakeover(conv, plan, { target: s.agent, fork: true, goal: "", worktree: false });
+      if ("overlaps" in r) throw new Error(overlapMessage(r.overlaps));
+      if ("queued" in r) {
+        queue.remove(r.queued.id);
+        throw new Error("세션 자리가 없음");
+      }
+      broadcast({ type: "created", session: r.session });
+      return r.session;
+    },
+    changed: () => broadcast({ type: "changed", what: "tells" }),
+    log: (m) => supervisor.log("action", null, "human", m),
   });
   sessions.on("output", (id: string, data: string) => links.onOutput(id, data));
   // A new folder stops an interactive Claude Code at "do you trust this folder?". Nobody sees that terminal,
@@ -3249,6 +3342,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
           return fail("bad_request", (e as Error).message);
         }
       }
+      if (route === "/tell-all") {
+        // A person's word to every AI. An AI that could do this would set all the others talking.
+        if (viaMcp) return fail("bad_request", "모두에게 말하기는 사람이 합니다");
+        if (req.method === "GET") return json(200, { tells: tells.recent(), reach: tells.reach() });
+        if (req.method === "POST") {
+          const body = (await readJson(req, 64_000)) as Record<string, unknown>;
+          return json(201, { tell: tells.send({ text: body.text, by: actingAs() ?? authorOf(cfg.cwdRoot), interrupt: body.interrupt === true, take: body.take === true, confirm: body.confirm === true }) });
+        }
+      }
       if (route === "/outside" && req.method === "GET") return json(200, { sessions: outside.list() });
       if (route === "/conversations" && req.method === "GET") {
         const cwd = url.searchParams.get("cwd");
@@ -3283,23 +3385,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (open === "working" && body.dryRun !== true && body.worktree !== true) return fail("busy", "이 대화는 터미널에서 아직 일하는 중입니다. 끝나거나 멈춘 뒤에 이어받으세요");
         const plan = planTakeover(conv, target, { stopAt: cfg.cwdRoot, folder, native: body.native !== false, note: clampString(body.note, 400) || null, keepDepth: body.keepDepth !== false });
         if (body.dryRun === true) return json(200, { plan, brief: fs.readFileSync(plan.file, "utf8") });
-        const r = startSession(
-          {
-            preset: plan.preset,
-            cwd: plan.cwd,
-            name: `이어받기 · ${clampString(conv.title || conv.firstPrompt, 40) || conv.id.slice(0, 8)}`,
-            goal: clampString(body.note, 400).trim() || conv.lastPrompt || conv.title || undefined,
-            ...(plan.resume ? { resume: plan.resume, fork: open !== null } : {}),
-            ...(plan.initialMessage ? { initialMessage: plan.initialMessage } : {}),
-            ...(plan.prompt ? { prompt: plan.prompt } : {}),
-            ...(plan.model ? { model: plan.model } : {}),
-            ...(plan.effort ? { effort: plan.effort } : {}),
-            tags: ["takeover", `takeover:${conv.agent}:${conv.id.slice(0, 8)}`],
-            worktree: body.worktree === true,
-          },
-          "human",
-          `이어받기 ${conv.agent}→${target}`,
-        );
+        const r = startTakeover(conv, plan, { target, fork: open !== null, goal: clampString(body.note, 400).trim(), worktree: body.worktree === true });
         if ("overlaps" in r) {
           const { status, ...info } = errorInfo("folder_busy", overlapMessage(r.overlaps));
           return json(status, { ...info, overlaps: r.overlaps, plan });
@@ -3843,6 +3929,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         clearInterval(heartbeat);
         clearInterval(backupTimer);
         outside.stop();
+        tells.close();
+        clearInterval(codexTimer);
         if (digestTimer) clearInterval(digestTimer);
         if (briefingTimer) clearTimeout(briefingTimer);
         for (const t of limitTimers.values()) clearTimeout(t);

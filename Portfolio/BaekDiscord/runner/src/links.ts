@@ -86,6 +86,33 @@ export function lastAssistantFromTranscript(text: string): string | null {
   return null;
 }
 
+/**
+ * Why Codex's last turn ended without an answer (its usage limit, a lost connection), or null. Such a turn sends
+ * no Stop hook, so without this look at its record the session would seem to work for ever.
+ */
+export function codexFailedTurn(text: string): { reason: string; at: number } | null {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"task_complete"') && !lines[i].includes('"task_started"')) continue;
+    let rec: { timestamp?: string; type?: string; payload?: { type?: string; error?: { message?: unknown; codex_error_info?: unknown } | null } };
+    try {
+      rec = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (rec.type !== "event_msg") continue;
+    if (rec.payload?.type === "task_started") return null;
+    if (rec.payload?.type !== "task_complete") continue;
+    const e = rec.payload.error;
+    if (!e) return null;
+    const said = typeof e.message === "string" ? redactSecrets(e.message) : "";
+    const again = /try again (?:at|in) ([^.\n]+)/i.exec(said)?.[1]?.trim();
+    const reason = e.codex_error_info === "usage_limit_exceeded" ? `Codex 사용 한도를 다 써서 답하지 못함${again ? ` (다시 되는 때: ${again})` : ""}` : `Codex가 오류로 답하지 못함: ${said.slice(0, 200) || "이유를 남기지 않음"}`;
+    return { reason, at: Date.parse(rec.timestamp ?? "") || 0 };
+  }
+  return null;
+}
+
 /** The last thing the agent said in a Codex rollout file (jsonl). */
 export function lastAssistantFromCodexRollout(text: string): string | null {
   const lines = text.split("\n");
@@ -601,7 +628,7 @@ export class LinkManager extends EventEmitter {
   /** Stop keeping the screen of sessions no live link uses. */
   private unwatchIdle(): void {
     const used = new Set<string>();
-    for (const l of this.links.values()) if (l.status !== "ended") used.add(l.from).add(l.to);
+    for (const l of this.links.values()) if (l.status !== "ended") for (const m of l.members ?? [l.from, l.to]) used.add(m);
     for (const [id, w] of this.watches) {
       if (used.has(id)) continue;
       if (w.quiet) clearTimeout(w.quiet);
