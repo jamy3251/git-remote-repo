@@ -2,12 +2,13 @@
 
 import { useDraft } from "@/lib/use-draft";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AlertRecord, ChatTurn, CrossReview, SessionInfo, TellAll, WorkLogEntry } from "@/lib/runner/protocol";
+import type { AlertRecord, ChatTurn, CrossReview, SessionInfo, TellAll, WebProposal, WorkLogEntry } from "@/lib/runner/protocol";
 import { runnerFetch } from "@/lib/runner/settings";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { needsAttention, shortPath, stateMeta, sessionTitle } from "./labels";
 import { PlusButton } from "./room-view";
 import { TellCard, TellStrip, isTell, tellText, useTells } from "./tell-all";
+import { ProposalCard, useWebCode } from "./web-code";
 
 interface Props {
   runner: RunnerApi;
@@ -28,7 +29,8 @@ type Item =
   | { kind: "finished"; ts: number; key: string; entry: WorkLogEntry }
   | { kind: "reviewed"; ts: number; key: string; entry: WorkLogEntry; review: CrossReview }
   | { kind: "alert"; ts: number; key: string; alert: AlertRecord }
-  | { kind: "tell"; ts: number; key: string; tell: TellAll };
+  | { kind: "tell"; ts: number; key: string; tell: TellAll }
+  | { kind: "web"; ts: number; key: string; proposal: WebProposal };
 
 const QUICK = ["지금 켜진 폴더랑 상태 알려줘", "오늘 끝난 작업 정리해줘", "입력 기다리는 세션 처리해줘"];
 const DAY = 24 * 3600_000;
@@ -51,6 +53,7 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
   const alerts = useAlerts(runner);
   const telling = isTell(text);
   const tells = useTells(runner, telling);
+  const web = useWebCode(runner);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!tell) return;
@@ -69,8 +72,9 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
     // What the runner noticed by itself (off the charter, patrol, usage, vote deadlines, a duet checkpoint…).
     for (const a of alerts.list) if (a.at >= since) out.push({ kind: "alert", ts: a.at, key: `a${a.id}`, alert: a });
     for (const t of tells.list) if (t.at >= since) out.push({ kind: "tell", ts: t.at, key: t.id, tell: t });
+    for (const p of web.proposals) if (p.at >= since || p.state === "waiting") out.push({ kind: "web", ts: p.at, key: p.id, proposal: p });
     return out.sort((a, b) => a.ts - b.ts).slice(-150);
-  }, [chat, sessions, worklog, since, alerts.list, tells.list]);
+  }, [chat, sessions, worklog, since, alerts.list, tells.list, web.proposals]);
 
   const pinned = sessions.filter((s) => s.status === "running" && needsAttention(s));
 
@@ -125,6 +129,8 @@ export function Feed({ runner, onOpenTerminal, onOpenLog, onCommand, top, classN
             <Alert key={it.key} alert={it.alert} onAck={alerts.ack} />
           ) : it.kind === "tell" ? (
             <TellCard key={it.key} tell={it.tell} onOpen={(id) => onOpenTerminal(id)} live={new Set(sessions.filter((s) => s.status === "running").map((s) => s.id))} />
+          ) : it.kind === "web" ? (
+            <ProposalCard key={it.key} p={it.proposal} act={web.act} />
           ) : it.kind === "finished" ? (
             <Finished key={it.key} entry={it.entry} onOpenLog={onOpenLog} />
           ) : (

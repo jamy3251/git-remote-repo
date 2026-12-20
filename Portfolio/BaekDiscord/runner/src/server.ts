@@ -62,6 +62,7 @@ import { structureRoutes } from "./structure.js";
 import { SideworkDesk, sideworkRoutes } from "./sidework.js";
 import { AskBook, askLines, askRoutes, messengerAnswer, syncNeeds, TRUST_SCREEN, trustKey, trustKeys, CODEX_UPDATE_SCREEN } from "./asks.js";
 import { telegramReplies, type ReplyListener } from "./replies.js";
+import { WebCode, proposalText, webName } from "./webcode.js";
 import { applyReply, packPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "./webrelay.js";
 import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
 import { checkDocs } from "./doccheck.js";
@@ -231,7 +232,9 @@ export function createRunnerServer(cfg: RunnerConfig) {
     const out = (await r.json().catch(() => ({}))) as { error?: string; message?: string };
     if (!r.ok) throw new Error(out.message ?? out.error ?? `${r.status}`);
     return out;
-  });
+  }, path.join(dataDir, "mcp-names.json"));
+  /** Code a person opened to web AIs, and what they propose (runner/src/webcode.ts). */
+  const webCode = new WebCode(path.join(dataDir, "webcode.json"), () => broadcast({ type: "changed", what: "webcode" }));
   const mcpKey = new McpKey(path.join(dataDir, "mcp-key"));
   // Crew sessions reach a narrower MCP (board, notes, memory) with a key that lives only as long as this runner.
   const crewMcpKey = crypto.randomBytes(24).toString("base64url");
@@ -2122,7 +2125,37 @@ export function createRunnerServer(cfg: RunnerConfig) {
     clientKey(req.socket.remoteAddress, req.headers, listener, listener === "tunnel" ? tunnel.provider() : null);
 
   /** Streamable HTTP: POST carries JSON-RPC and gets JSON back; no server stream (GET is 405). */
-  const handleMcp = async (req: http.IncomingMessage, res: http.ServerResponse, via: string, allow?: Set<string>, token?: string) => {
+  /** A web AI on the connector: its first call registers the address by itself, and the person sees what it does. */
+  const webSeen = (msg: unknown, sid: string | null, remote: boolean) => {
+    const m = (msg ?? {}) as { method?: unknown; params?: any };
+    if (m.method === "initialize") {
+      const name = webName(String(m.params?.clientInfo?.name ?? "MCP").slice(0, 40));
+      if (name === "devhub-check") return;
+      const t = tunnel.status();
+      if (remote && t.url && registered()?.base !== t.url) {
+        fs.writeFileSync(registeredFile, JSON.stringify({ base: t.url, at: Date.now() }));
+        asks.resolve("need:connector", `${name}이(가) 이 주소로 들어옴`);
+      }
+      if (webCode.saw(name, "연결함")) supervisor.log("info", null, "system", `웹 AI가 커넥터로 처음 들어왔습니다: ${name}`);
+      return;
+    }
+    if (m.method !== "tools/call") return;
+    const a = m.params?.arguments ?? {};
+    const tool = String(m.params?.name ?? "").slice(0, 60);
+    const on = typeof a.cwd === "string" ? ` (${path.basename(a.cwd)})` : "";
+    const what: Record<string, string> = {
+      devhub_code_files: "파일 목록을 봄",
+      devhub_code_search: `'${String(a.query ?? "").slice(0, 40)}'을(를) 찾음`,
+      devhub_code_read: `${[a.paths ?? a.path ?? []].flat().slice(0, 3).join(", ").slice(0, 100)} 읽음`,
+      devhub_code_propose: `고침을 냄: ${String(a.title ?? "").slice(0, 80)}`,
+      devhub_code_status: "고침의 답을 확인함",
+      devhub_resume: "하던 일을 이어받으려고 봄",
+      devhub_handoff: "인계 기록을 남김",
+    };
+    webCode.saw((mcp.nameOf(sid) ?? "웹 AI").replace(/ \(원격\)$/, ""), `${what[tool] ?? `${tool.replace(/^devhub_/, "")} 사용`}${on}`);
+  };
+
+  const handleMcp = async (req: http.IncomingMessage, res: http.ServerResponse, via: string, allow?: Set<string>, token?: string, web?: "here" | "remote") => {
     const head = (status: number, extra: Record<string, string> = {}) => res.writeHead(status, { ...SECURITY_HEADERS, ...extra });
     const sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].slice(0, 100) : null;
     if (req.method === "DELETE") {
@@ -2141,6 +2174,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       head(400, { "content-type": "application/json; charset=utf-8" });
       return res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }));
     }
+    if (web) for (const m of [msg].flat().slice(0, 20)) webSeen(m, sid, web === "remote");
     const r = token ? await mcpToken.run(token, () => mcp.handle(msg, sid, via, allow)) : await mcp.handle(msg, sid, via, allow);
     const extra: Record<string, string> = r.sessionId ? { "mcp-session-id": r.sessionId } : {};
     if (r.body === null) {
@@ -2205,7 +2239,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
       res.writeHead(page ? 200 : 404, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", ...SECURITY_HEADERS, "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'" });
       return res.end(page ?? shareHtml("열 수 없는 링크", "<p>만료됐거나 거둬들인 링크입니다. 보낸 사람에게 새 링크를 달라고 하세요.</p>", { expiresAt: Date.now() }));
     }
-    if (!originAllowed(origin)) return fail("origin_not_allowed", "origin not allowed");
+    // A connector address carries its own key and no cookie, so a web AI that names its own origin is let through to that check.
+    if (!originAllowed(origin) && !(listener === "tunnel" && route.startsWith("/mcp/k/"))) return fail("origin_not_allowed", "origin not allowed");
 
     // Hook signals from sessions this runner started. Local listener only (a tunnel request gets the
     // same 404 as any unknown path), authenticated by the session's own secret, not the admin token.
@@ -2398,7 +2433,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return fail("auth_invalid", "invalid MCP key", { remainingAttempts: f.remaining });
       }
       lockout.recordSuccess(client);
-      return handleMcp(req, res, listener === "tunnel" ? "원격" : "");
+      return handleMcp(req, res, listener === "tunnel" ? "원격" : "", undefined, undefined, listener === "tunnel" ? "remote" : "here");
     }
     const who = identify(bearer(req, url));
     if (who === false) {
@@ -3395,6 +3430,59 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return json(201, { session: r.session, plan });
       }
       // 붙여 넣기 왕복 (webrelay.ts): any web AI, no connector. A person makes the bundle and applies the answer.
+      if (route === "/webcode" && req.method === "GET") return json(200, { open: webCode.opened(), proposals: webCode.proposals(), seen: webCode.seen() });
+      if (route.startsWith("/webcode/") && req.method === "POST") {
+        const b = (await readJson(req, MAX_WS_MESSAGE * 2)) as Record<string, unknown>;
+        if (route === "/webcode/files") return json(200, { text: webCode.listFiles(b.cwd, b.folder) });
+        if (route === "/webcode/search") return json(200, { text: webCode.search(b.cwd, b.query, b.folder) });
+        if (route === "/webcode/read") return json(200, { text: webCode.read(b.cwd, b.paths, b.start, b.end) });
+        if (route === "/webcode/status") return json(200, { proposal: await webCode.status(String(b.id ?? ""), Number(b.wait), () => res.destroyed) });
+        if (route === "/webcode/propose") {
+          const who = clampString(b.who, 60).replace(/ \(원격\)$/, "").trim() || "웹 AI";
+          const p = webCode.propose(b, who);
+          asks.ask({ root: p.root, kind: "review", title: `고침 보기: ${p.title}`, why: p.why, how: "관제 대화에 뜬 고침 카드에서 차이를 보고 적용하거나 돌려보내세요.", key: `webcode:${p.id}`, from: who, fromKind: "system" });
+          supervisor.log("action", null, "system", `${who}이(가) 고침을 냈습니다(${path.basename(p.root)}): ${p.title} · 파일 ${p.files.length}개`);
+          return json(201, { proposal: p });
+        }
+        // Opening code and changing files are a person's.
+        if (viaMcp) return fail("bad_request", "코드를 열고 고침을 적용하는 일은 사람이 합니다");
+        const by = actingAs() ?? authorOf(cfg.cwdRoot);
+        if (route === "/webcode/open") {
+          const root = sessions.resolveCwd(clampString(b.root, 500));
+          if (path.resolve(root).toLowerCase() === path.resolve(cfg.cwdRoot).toLowerCase()) return fail("bad_request", "모든 프로젝트가 든 폴더는 열 수 없습니다. 프로젝트 하나를 고르세요");
+          requireRepo(root);
+          webCode.setOpen(root, b.open === true, b.edit === true);
+          supervisor.log("action", null, "human", b.open === true ? `웹 AI에게 코드를 열었습니다: ${path.basename(root)} (${b.edit === true ? "읽기와 고침 제안" : "읽기만"})` : `웹 AI에게 열었던 코드를 닫았습니다: ${path.basename(root)}`);
+          return json(200, { open: webCode.opened() });
+        }
+        if (route === "/webcode/decline") {
+          const p = webCode.decline(String(b.id ?? ""), by, clampString(b.note, 2000));
+          asks.resolve(`webcode:${p.id}`, "돌려보냄");
+          supervisor.log("action", null, "human", `${p.who}의 고침을 돌려보냈습니다: ${p.title}`);
+          return json(200, { proposal: p });
+        }
+        if (route === "/webcode/apply") {
+          const id = String(b.id ?? "");
+          const p = webCode.get(id);
+          const git = requireRepo(p.root);
+          const pre = relFolder(git, p.root);
+          const full = (rel: string) => (pre && pre !== "." ? `${pre}/${rel}` : rel);
+          const targets = new Set(webCode.ready(id).map((f) => full(f.rel)));
+          const dirty = changedFiles(git).map((f) => f.path).filter((f) => targets.has(f));
+          const snapshot = dirty.length ? takeSnapshot(git, { paths: dirty, message: `${p.who} 고침 적용 전`, author: by }) : null;
+          const written = webCode.apply(id, by).map(full);
+          asks.resolve(`webcode:${id}`, "적용함");
+          let report: string | null = null;
+          try {
+            report = (await control.makeReport({ cwd: git, paths: written, title: p.title, note: p.why.slice(0, 1000), author: p.who, source: { kind: "ai", note: `${p.who} (커넥터)` } })).id;
+            webCode.setReport(id, report);
+          } catch {
+            /* the change stands; only the report is missing */
+          }
+          supervisor.log("action", null, "human", `${p.who}의 고침을 적용했습니다(${path.basename(p.root)}): ${p.title} · 파일 ${written.length}개`);
+          return json(200, { proposal: webCode.get(id), snapshot: snapshot?.id ?? null, text: proposalText(webCode.get(id)) });
+        }
+      }
       if (route.startsWith("/webai/") && req.method === "POST") {
         if (viaMcp) return fail("bad_request", "웹 AI 왕복은 사람이 합니다");
         const body = (await readJson(req, 600_000)) as Record<string, unknown>;

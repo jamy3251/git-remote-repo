@@ -49,7 +49,7 @@ export function AsksPanel({ runner, onChange }: { runner: RunnerApi; onChange?: 
       stale = true;
       clearInterval(t);
     };
-  }, [runner.settings, tick]);
+  }, [runner.settings, runner.rev.webcode, tick]);
 
   async function reply(a: Ask, state: "done" | "declined", picked?: string) {
     setBusy(a.id);
@@ -165,7 +165,7 @@ export function AsksBar({ runner, onOpen }: { runner: RunnerApi; onOpen: () => v
       stale = true;
       clearInterval(t);
     };
-  }, [runner.settings]);
+  }, [runner.settings, runner.rev.webcode]);
   if (!open.length) return null;
   const stuck = open.filter((a) => a.blocking).length;
   return (

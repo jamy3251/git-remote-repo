@@ -395,7 +395,7 @@ export type ServerMessage =
   | { type: "tunnel"; status: TunnelStatus }
   | { type: "links"; links: SessionLink[] }
   /** Something kept outside the session stream changed: read it again. Carries no content. */
-  | { type: "changed"; what: "alerts" | "rooms" | "outside" | "tells" }
+  | { type: "changed"; what: "alerts" | "rooms" | "outside" | "tells" | "webcode" }
   | { type: "workspace"; info: WorkspaceInfo }
   | { type: "fs"; listing: FsListing; reqId?: string }
   | { type: "refine"; result: RefinedPrompt; reqId?: string }
@@ -1267,6 +1267,42 @@ export interface PatrolNote {
 }
 
 // ---- Alerts that must arrive, morning inbox, AI scorecard (2026-12-12 c) ----
+
+/** 웹 AI에게 연 코드 (runner/src/webcode.ts). */
+export interface WebCodeOpen {
+  root: string;
+  /** A web AI may also propose changes; without it, only read. */
+  edit: boolean;
+  at: number;
+}
+/** One change a web AI proposes: a piece replaced (old → new), a whole file (content), or a file removed. */
+export interface WebChange {
+  path: string;
+  old?: string;
+  new?: string;
+  content?: string;
+  remove?: boolean;
+}
+export interface WebProposal {
+  id: string;
+  root: string;
+  who: string;
+  title: string;
+  why: string;
+  at: number;
+  state: "waiting" | "applied" | "declined";
+  files: Array<{ path: string; kind: "new" | "change" | "remove"; added: number; removed: number; diff: string }>;
+  /** Why it was sent back. */
+  note: string | null;
+  report: string | null;
+  by: string | null;
+  decidedAt?: number;
+}
+export interface WebSeen {
+  who: string;
+  what: string;
+  at: number;
+}
 
 /** One AI a message to everyone was meant for (runner/src/tellall.ts). */
 export interface TellTo {

@@ -25,6 +25,7 @@ const TERMINALS = [
   "team-server",
   "teamwork-server",
   "tunnel-listener",
+  "webcode",
 ].map((n) => `test/${n}.test.ts`);
 
 export default defineConfig({

@@ -20,7 +20,7 @@ const GUIDES: Array<{ id: string; label: string; steps: string[] }> = [
   {
     id: "claude",
     label: "claude.ai",
-    steps: ["설정 → 커넥터 → 사용자 지정 커넥터 추가", "이름: DevHub, 원격 MCP 서버 URL: 복사한 주소 붙여 넣기 → 추가", "새 대화의 + (도구) 메뉴에서 DevHub를 켜고 \"devhub_resume으로 이 프로젝트 최근 대화 보여줘\"라고 말해 보세요"],
+    steps: ["설정 → 커넥터 → 사용자 지정 커넥터 추가", "이름: DevHub, 원격 MCP 서버 URL: 복사한 주소 붙여 넣기 → 추가", "새 대화의 + (도구) 메뉴에서 DevHub를 켜고 \"DevHub에서 열린 코드 보여 줘\"라고 말해 보세요"],
   },
   {
     id: "chatgpt",
@@ -63,7 +63,7 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
     runnerFetch<NonNullable<typeof reg>>(runner.settings, "/mcp/registered")
       .then(setReg)
       .catch(() => setReg(null));
-  }, [online, runner.settings, tunnel?.url]);
+  }, [online, runner.settings, tunnel?.url, runner.rev.webcode]);
 
   async function act(route: "/mcp/key" | "/mcp/key/revoke") {
     setBusy("key");
@@ -134,21 +134,13 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
     }
   }
 
-  async function registered() {
-    try {
-      setReg(await runnerFetch<NonNullable<typeof reg>>(runner.settings, "/mcp/registered", { method: "POST", body: "{}" }));
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  }
-
   const steps = GUIDES.find((g) => g.id === guide)?.steps ?? [];
 
   return (
     <div className="mt-3 space-y-2.5 border-t border-border pt-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">웹 AI 연결 (커넥터)</span>
-        {reg?.registered && <span className={`text-xs ${reg.same ? "text-ok" : "text-warn"}`}>{reg.same ? "등록한 주소와 같음" : "등록한 뒤 주소가 바뀜: 다시 등록하세요"}</span>}
+        {reg?.registered && <span className={`text-xs ${reg.same ? "text-ok" : "text-warn"}`}>{reg.same ? "웹 AI가 이 주소로 들어옴" : "주소가 바뀜: 다시 등록하세요"}</span>}
         <span className="ml-auto flex flex-wrap gap-2">
           <button className="btn btn-primary min-h-10" disabled={busy !== null || !online} onClick={() => void prepare()}>
             {busy === "prepare" ? "준비하는 중" : "연결 준비"}
@@ -185,9 +177,6 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
             <button className="btn min-h-10" disabled={busy !== null} onClick={() => void verify()}>
               {busy === "check" ? "확인하는 중" : "밖에서 불러 보기"}
             </button>
-            <button className="btn min-h-10" onClick={() => void registered()}>
-              등록했어요
-            </button>
           </div>
         </div>
       )}
@@ -211,7 +200,7 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
       )}
 
       <p className="text-xs text-muted">
-        연결되면 웹 AI가 이 프로젝트의 인계 기록과 다른 AI의 대화를 읽고(devhub_resume), 멈출 때 기록을 남기고(devhub_handoff), 필요한 것을 부탁합니다(devhub_ask). 이 주소로는 작업반 도구만 열리고 세션 시작이나 설정은 할 수 없습니다. 커넥터를 쓰기 어려우면 맡기기 → claude.ai·ChatGPT 웹 채팅에 시킬 때로 하세요.
+        연결되면 웹 AI가 이 프로젝트의 인계 기록과 다른 AI의 대화를 읽고(devhub_resume), 멈출 때 기록을 남기고(devhub_handoff), 필요한 것을 부탁합니다(devhub_ask). 코드는 + → 웹 AI와 같이 일하기에서 연 프로젝트만 읽고, 고침은 사람이 적용합니다. 세션 시작이나 설정은 할 수 없습니다.
       </p>
       {path && <p className="text-xs text-warn">주소에 키가 들어 있습니다. 공유하지 말고, 새어 나갔으면 바꾸거나 폐기하세요. 터널을 닫으면 주소도 열리지 않습니다.</p>}
     </div>
