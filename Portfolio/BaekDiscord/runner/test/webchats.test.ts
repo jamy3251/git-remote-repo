@@ -56,6 +56,14 @@ describe("reading web AI exports and pasted chats", () => {
     expect(g.updatedAt).toBe(1765003600_000);
     expect(() => parseExport(Buffer.from("[{\"x\":1}]"))).toThrow(/붙여 넣으세요/);
   });
+  it("reads a list wrapped in an object and keeps a voice turn's transcript", () => {
+    const voice = [{ conversation_id: "g-2", title: "음성", current_node: "b", mapping: {
+      a: { message: { author: { role: "user" }, content: { parts: [{ content_type: "audio_transcription", text: "이거 들려?" }, { content_type: "image_asset_pointer" }] } }, parent: null },
+      b: { message: { author: { role: "assistant" }, content: { parts: ["들려요"] } }, parent: "a" },
+    } }];
+    const [g] = parseExport(Buffer.from(JSON.stringify({ conversations: voice })));
+    expect(g.turns.map((t) => t.text)).toEqual(["이거 들려?", "들려요"]);
+  });
   it("splits a pasted chat by its speakers", () => {
     const p = parsePaste("나: 로그인 어떻게 할까\n세션으로?\nGemini: 쿠키 세션을 권합니다\n**You:** 좋아", "");
     expect(p.turns.map((t) => t.role)).toEqual(["user", "assistant", "user"]);

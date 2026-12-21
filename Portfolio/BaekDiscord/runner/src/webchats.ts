@@ -72,7 +72,8 @@ function fromChatGPT(list: any[]): Parsed[] {
       const m = n?.message;
       const role = m?.author?.role;
       if ((role !== "user" && role !== "assistant") || m?.metadata?.is_visually_hidden_from_conversation) return [];
-      const parts = Array.isArray(m?.content?.parts) ? m.content.parts.filter((p: unknown) => typeof p === "string") : typeof m?.content?.text === "string" ? [m.content.text] : [];
+      // Pictures and files are left out; a voice turn's transcript is kept.
+      const parts = Array.isArray(m?.content?.parts) ? m.content.parts.map((p: any) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).filter(Boolean) : typeof m?.content?.text === "string" ? [m.content.text] : [];
       const t = turn(role, parts.join("\n"), m?.create_time);
       return t ? [t] : [];
     });
@@ -82,19 +83,26 @@ function fromChatGPT(list: any[]): Parsed[] {
 
 /** An export (a zip, or the conversations.json in it), whichever service made it. */
 export function parseExport(buf: Buffer): Parsed[] {
-  let text: string;
+  let texts: string[];
   if (buf.subarray(0, 2).toString() === "PK") {
-    const entry = readZip(buf).find((e) => /(^|\/)conversations\.json$/i.test(e.name));
-    if (!entry) throw new RunnerError("bad_request", "내보내기 zip에 conversations.json이 없습니다. claude.ai나 ChatGPT의 데이터 내보내기 파일인지 보세요");
-    text = entry.read().toString("utf8");
-  } else text = buf.toString("utf8").replace(/^\uFEFF/, "");
-  let list: unknown;
-  try {
-    list = JSON.parse(text);
-  } catch {
-    throw new RunnerError("bad_request", "읽을 수 없는 파일입니다. 내보내기 zip이나 conversations.json을 넣거나, 대화를 복사해 붙여 넣으세요");
+    // Big exports may split the list (conversations-000.json, …): read every part.
+    const entries = readZip(buf).filter((e) => /(^|\/)conversations[^/]*\.json$/i.test(e.name));
+    if (!entries.length) throw new RunnerError("bad_request", "내보내기 zip에 conversations.json이 없습니다. claude.ai나 ChatGPT의 데이터 내보내기 파일인지 보세요");
+    texts = entries.map((e) => e.read().toString("utf8").replace(/^\uFEFF/, ""));
+  } else texts = [buf.toString("utf8").replace(/^\uFEFF/, "")];
+  const list: unknown[] = [];
+  for (const text of texts) {
+    let j: unknown;
+    try {
+      j = JSON.parse(text);
+    } catch {
+      throw new RunnerError("bad_request", "읽을 수 없는 파일입니다. 내보내기 zip이나 conversations.json을 넣거나, 대화를 복사해 붙여 넣으세요");
+    }
+    // Some exports wrap the list in an object.
+    const arr = Array.isArray(j) ? j : j && typeof j === "object" ? Object.values(j as object).find(Array.isArray) : null;
+    if (!arr) throw new RunnerError("bad_request", "대화 목록이 아닙니다");
+    list.push(...arr);
   }
-  if (!Array.isArray(list)) throw new RunnerError("bad_request", "대화 목록이 아닙니다");
   if (list.some((c: any) => Array.isArray(c?.chat_messages))) return fromClaude(list);
   if (list.some((c: any) => c && typeof c.mapping === "object")) return fromChatGPT(list);
   throw new RunnerError("bad_request", "claude.ai·ChatGPT 내보내기 형식이 아닙니다. 다른 서비스의 대화는 복사해 붙여 넣으세요");
