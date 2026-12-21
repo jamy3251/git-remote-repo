@@ -497,7 +497,7 @@ export function memoryFiles(cwd: string, opts: Homes & { stopAt?: string | null 
 }
 
 /** DevHub's own: confirmed team memory and the open handoff records of the project. */
-function devhubMemory(cwd: string, stopAt: string): string {
+export function devhubMemory(cwd: string, stopAt: string): string {
   const root = findHandoffRoot(cwd, stopAt);
   const parts: string[] = [];
   try {
@@ -517,7 +517,7 @@ function devhubMemory(cwd: string, stopAt: string): string {
   return parts.join("\n\n");
 }
 
-function gitState(cwd: string): string {
+export function gitState(cwd: string): string {
   const run = (args: string[]) => {
     try {
       return execFileSync("git", args, { cwd, windowsHide: true, timeout: 15_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();

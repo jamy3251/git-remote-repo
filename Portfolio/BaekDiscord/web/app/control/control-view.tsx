@@ -113,7 +113,7 @@ const ACTIONS: Array<{ group: string; items: Array<{ id: Section; label: string;
       { id: "crew", label: "여러 AI에게 나눠 맡기기", hint: "목표를 나눠 역할마다 맞는 AI가" },
       { id: "duet", label: "맡겨 두고 자리 비우기", hint: "중요한 순간에만 확인을 기다림" },
       { id: "new", label: "직접 골라 세션 시작", hint: "폴더·AI·권한을 고름" },
-      { id: "takeover", label: "하던 대화 이어받기", hint: "다른 AI의 대화·기억 그대로" },
+      { id: "takeover", label: "하던 대화 이어받기", hint: "Claude Code·Codex·웹 AI(claude.ai·ChatGPT) 대화의 흐름 그대로" },
       { id: "webai", label: "웹 AI와 같이 일하기", hint: "claude.ai·ChatGPT에 코드를 열고 고침 받기, 커넥터 없으면 붙여 넣기" },
       { id: "issues", label: "GitHub 이슈 맡기기", hint: "라벨 붙은 이슈를 승인하면 시작" },
       { id: "nodes", label: "쉬는 기기에 맡기기", hint: "다른 PC·공기계가 시험·빌드" },
@@ -295,7 +295,7 @@ export function ControlView() {
     { id: "minutes", title: "회의록", hint: "토론·작업반 대화·붙여 넣은 글 → 결정·할 일·남은 질문", body: <MinutesView runner={runner} /> },
     { id: "skills", title: "스킬 공유", hint: "사람과 AI가 함께 고치는 SKILL.md", body: <SkillsView runner={runner} /> },
     { id: "new", title: "새 작업", hint: "세션 하나를 세부 설정으로 시작", body: <NewTaskForm runner={runner} draft={draft} collapsible={false} onStarted={() => toWork()} /> },
-    { id: "takeover", title: "이어받기", hint: "다른 AI가 하던 대화·기억 그대로", body: <TakeoverView runner={runner} onStarted={() => toWork()} /> },
+    { id: "takeover", title: "이어받기", hint: "다른 AI가 하던 대화·기억 그대로, 웹 대화 가져오기·프로젝트 연결·지식으로", body: <TakeoverView runner={runner} onStarted={() => toWork()} /> },
     { id: "webai", title: "웹 AI와 같이 일하기", hint: "claude.ai·ChatGPT가 연 프로젝트의 코드를 읽고 고침을 냄 · 적용은 사람이", body: <WebWork runner={runner} onReports={() => openSection("reports")} onConnect={() => openSection("remote")} /> },
     {
       id: "log",

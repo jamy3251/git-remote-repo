@@ -4,6 +4,7 @@ import path from "node:path";
 import { pulseText } from "./pulse.js";
 import { AGENT_TOOLS } from "./agentmap.js";
 import { CODE_TOOLS, proposalText, webName } from "./webcode.js";
+import { chatsText } from "./webchats.js";
 
 /**
  * DevHub's MCP server, spoken over Streamable HTTP at `/runner/mcp` (and by the stdio bridge
@@ -98,10 +99,12 @@ export const MCP_TOOLS = [
   { name: "devhub_room_say", description: "우리 방에서 말하기: 하려는 일, 물을 것, 끝낸 것을 짧게. 사람들과 다른 AI가 함께 읽습니다. 비밀값은 적지 마세요.", inputSchema: { type: "object", properties: { cwd: str, text: str }, required: ["cwd", "text"] } },
   ...AGENT_TOOLS,
   ...CODE_TOOLS,
+  { name: "devhub_chats", description: "사람이 프로젝트에 연결해 둔 웹 대화(claude.ai·ChatGPT에서 나눈 대화) 찾기와 읽기. id 없이 부르면 목록(query로 좁힘), id를 주면 그 대화 전체. 예전에 웹에서 정한 방향·결정을 근거로 일할 때.", inputSchema: { type: "object", properties: { query: { type: "string" }, cwd: { type: "string", description: "이 프로젝트에 연결된 것 먼저" }, id: { type: "string" } } } },
+  { name: "devhub_chat_save", description: "지금 이 웹 대화를 DevHub에 남기기: 다른 AI가 이 흐름을 이어받거나 다른 프로젝트에서 지식으로 쓰게 합니다. summary에는 정한 것·그 이유·남은 일·하지 않기로 한 것을, turns에는 중요한 주고받음을 그대로(선택). 같은 대화를 다시 남길 때는 앞서 받은 id를 넣으면 갱신됩니다. 사람이 남기라고 할 때만.", inputSchema: { type: "object", properties: { title: { type: "string" }, summary: { type: "string" }, cwd: { type: "string", description: "연결할 프로젝트(선택)" }, id: { type: "string" }, turns: { type: "array", items: { type: "object", properties: { role: { type: "string", enum: ["user", "assistant"] }, text: { type: "string" } }, required: ["role", "text"] } } }, required: ["title", "summary"] } },
 ];
 
 /** Tools that only look. A web AI asks the person before every other one, so these are marked for it. */
-const LOOKS = new Set(["devhub_board", "devhub_memory", "devhub_sessions", "devhub_links", "devhub_doctor", "devhub_debates", "devhub_debate_read", "devhub_reports", "devhub_report_read", "devhub_skills", "devhub_why", "devhub_branches", "devhub_ci", "devhub_library", "devhub_map", "devhub_verify", "devhub_team_now", "devhub_usage", "devhub_charter", "devhub_agenda", "devhub_trouble", "devhub_structure", "devhub_resume", "devhub_asks", "devhub_room", "devhub_code_files", "devhub_code_search", "devhub_code_read", "devhub_code_status"]);
+const LOOKS = new Set(["devhub_board", "devhub_memory", "devhub_sessions", "devhub_links", "devhub_doctor", "devhub_debates", "devhub_debate_read", "devhub_reports", "devhub_report_read", "devhub_skills", "devhub_why", "devhub_branches", "devhub_ci", "devhub_library", "devhub_map", "devhub_verify", "devhub_team_now", "devhub_usage", "devhub_charter", "devhub_agenda", "devhub_trouble", "devhub_structure", "devhub_resume", "devhub_asks", "devhub_room", "devhub_code_files", "devhub_code_search", "devhub_code_read", "devhub_code_status", "devhub_chats"]);
 const marked = <T extends { name: string }>(t: T) => ({ ...t, annotations: LOOKS.has(t.name) ? { readOnlyHint: true, openWorldHint: false } : { readOnlyHint: false, destructiveHint: false, openWorldHint: false } });
 
 /** What an AI DevHub started for a crew task may use: read the board and team memory, leave notes and words. Nothing that starts, joins or steers sessions. */
@@ -414,6 +417,15 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
       const r = await api("GET", "/usage");
       const u = r.usage;
       return [`주간 $${u.week.costUsd}${u.week.percent !== null ? ` (${u.week.percent}%, 예상 ${u.week.projectedPercent ?? "-"}%)` : ""} · 5시간 $${u.window.costUsd}${u.window.percent !== null ? ` (${u.window.percent}%)` : ""} · 오늘 $${u.today.costUsd}`, ...u.tips.slice(0, 3).map((t: any) => `- ${t.text}`)].join("\n");
+    }
+    case "devhub_chats": {
+      if (a.id) return (await api("GET", `/webchats/${enc(a.id)}`)).text;
+      const r = await api("GET", `/webchats?limit=40${a.query ? `&q=${enc(a.query)}` : ""}${a.cwd ? `&root=${enc(a.cwd)}` : ""}`);
+      return chatsText(r.chats);
+    }
+    case "devhub_chat_save": {
+      const r = await api("POST", "/webchats/save", { title: a.title, summary: a.summary, turns: a.turns, cwd: a.cwd, id: a.id, who });
+      return `남겼습니다(${r.chat.id}). 다시 남길 때 id에 ${a.id || `${who}:${a.title}`}를 그대로 넣으면 갱신됩니다. 사람은 DevHub 이어받기의 웹 대화에서 이 흐름으로 작업을 시작하거나 다른 프로젝트에 연결할 수 있습니다.`;
     }
     case "devhub_code_files":
       return (await api("POST", "/webcode/files", { cwd: a.cwd, folder: a.folder })).text;

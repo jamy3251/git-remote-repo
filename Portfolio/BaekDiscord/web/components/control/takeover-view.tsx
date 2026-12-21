@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { fmtTime } from "./labels";
+import { WebChatsPane } from "./web-chats";
 
 interface Turn {
   role: "user" | "assistant" | "tool" | "summary";
@@ -38,6 +39,27 @@ const AGENT = { claude: "Claude Code", codex: "Codex" } as const;
  * on the PC, picked here, goes on in a new session with its history and memory.
  */
 export function TakeoverView({ runner, onStarted }: { runner: RunnerApi; onStarted?: () => void }) {
+  const [tab, setTab] = useState<"pc" | "web">("pc");
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-1" role="tablist">
+        {(
+          [
+            ["pc", "Claude Code·Codex 대화"],
+            ["web", "웹 대화 (claude.ai·ChatGPT)"],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} className={`btn min-h-9 text-xs ${tab === id ? "border-accent text-accent" : ""}`} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "pc" ? <PcTakeover runner={runner} onStarted={onStarted} /> : <WebChatsPane runner={runner} onStarted={onStarted} />}
+    </div>
+  );
+}
+
+function PcTakeover({ runner, onStarted }: { runner: RunnerApi; onStarted?: () => void }) {
   const { settings, status, info } = runner;
   const open = status === "open" && info?.demo !== true;
   const [convs, setConvs] = useState<Conv[] | null>(null);

@@ -9,6 +9,7 @@ import { FolderPicker, rememberFolder } from "./folder-picker";
 import { HandoffLine } from "./handoff-line";
 import { TaskSources } from "./task-sources";
 import { CodePlaceHint } from "./code-place";
+import { WebChatSelect } from "./web-chats";
 import { runnerFetch } from "@/lib/runner/settings";
 
 /** Pre-fill from elsewhere (work log "이 지시로 다시"); `nonce` makes a repeat of the same draft apply again. */
@@ -61,6 +62,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
   const [allowText, setAllowText] = useState("");
   const [budgetUsd, setBudgetUsd] = useState("");
   const [maxTokens, setMaxTokens] = useState("");
+  const [webchat, setWebchat] = useState("");
 
   // Apply a draft handed over from the work log.
   const [appliedNonce, setAppliedNonce] = useState<number | null>(null);
@@ -130,6 +132,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
       preset: preset.id,
       cwd: cwd.trim() || undefined,
       prompt: preset.acceptsPrompt ? prompt : undefined,
+      webchat: webchat || undefined,
       goal: (goal.trim() || prompt.trim()).slice(0, 500) || undefined,
       name: name.trim() || undefined,
       command: preset.id === "custom" ? command.trim() : undefined,
@@ -167,6 +170,7 @@ export function NewTaskForm({ runner, draft, onStarted, collapsible = true }: Pr
         <div className={`grid gap-3 px-3 py-3 ${collapsible ? "border-t border-border" : ""}`}>
           <FolderPicker runner={runner} value={cwd} onChange={setCwd} />
           {(cwd.trim() || runner.info?.cwdRoot) && <CodePlaceHint runner={runner} cwd={cwd.trim() || runner.info?.cwdRoot || ""} onUseFolder={setCwd} />}
+          <WebChatSelect runner={runner} root={cwd.trim()} value={webchat} onChange={setWebchat} />
 
           <label>
             <span className="label">에이전트</span>

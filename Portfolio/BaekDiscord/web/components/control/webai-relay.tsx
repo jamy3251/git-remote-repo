@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { RepoPicker, useRepos } from "./repo-picker";
+import { chatFrom, useWebChats } from "./web-chats";
 
 interface Check {
   path: string;
@@ -55,6 +56,7 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
   const [task, setTask] = useState("");
   const [files, setFiles] = useState("");
   const [convs, setConvs] = useState<Conv[]>([]);
+  const webChats = useWebChats(runner, cwd || null).chats;
   const [conv, setConv] = useState("");
   const [round, setRound] = useState(1);
   const [packet, setPacket] = useState<{ packet: string; chars: number; files: string[]; missing: string[]; left?: string[]; trimmed?: string[] } | null>(null);
@@ -92,7 +94,7 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
 
   async function make(nextRound = round, wanted = files) {
     const [agent, id] = conv ? conv.split(":") : [undefined, undefined];
-    const r = await run<NonNullable<typeof packet>>("packet", "/webai/packet", { cwd, task, files: wanted.split(/\s*\n\s*/).filter(Boolean), agent, id, round: nextRound });
+    const r = await run<NonNullable<typeof packet>>("packet", "/webai/packet", { cwd, task, files: wanted.split(/\s*\n\s*/).filter(Boolean), ...(agent === "web" ? { webchat: id } : { agent, id }), round: nextRound });
     if (!r) return;
     setPacket(r);
     setCopied(false);
@@ -149,6 +151,11 @@ export function WebAiRelay({ runner, onReports }: { runner: RunnerApi; onReports
           <span className="label">이어서 할 대화 (선택)</span>
           <select className="input min-h-10 text-sm" value={conv} onChange={(e) => setConv(e.target.value)}>
             <option value="">없음: 인계 기록만 넣기</option>
+            {webChats?.map((c) => (
+              <option key={c.id} value={`web:${c.id}`}>
+                {chatFrom(c)} · {c.title.slice(0, 60)}
+              </option>
+            ))}
             {convs.map((c) => (
               <option key={`${c.agent}:${c.id}`} value={`${c.agent}:${c.id}`}>
                 {c.agent === "claude" ? "Claude Code" : "Codex"}{c.oneOff ? " (한 번 실행)" : ""} · {(c.title || c.firstPrompt).slice(0, 60)}

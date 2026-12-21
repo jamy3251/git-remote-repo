@@ -37,7 +37,7 @@ import { RunnerError, errorInfo, toErrorInfo, type ErrorCode } from "./errors.js
 import { closesAt as tunnelClosesAt, freshIdleState, tickIdle, type IdleState } from "./tunnelidle.js";
 import { HOOK_SECRET_HEADER, HOOK_SESSION_HEADER, parseHookBody } from "./hooks.js";
 import { CacaoBridge, cacaoConfigFromEnv, cacaoConfigProblem } from "./cacao.js";
-import { conversationTurns, findConversation, listConversations, planTakeover, TAKEOVER_TARGETS, type ConvSummary, type TakeoverPlan, type TakeoverTarget } from "./takeover.js";
+import { conversationTurns, devhubMemory, findConversation, gitState, listConversations, planTakeover, writeTakeover, TAKEOVER_TARGETS, type ConvSummary, type TakeoverPlan, type TakeoverTarget } from "./takeover.js";
 import { StrengthBook, autoPick, parsePickTag, pickTag } from "./modelpick.js";
 import { claudeOnce, codexOnce, DebateRoom, localOnce } from "./debate.js";
 import { Doctor } from "./doctor.js";
@@ -63,6 +63,7 @@ import { SideworkDesk, sideworkRoutes } from "./sidework.js";
 import { AskBook, askLines, askRoutes, messengerAnswer, syncNeeds, TRUST_SCREEN, trustKey, trustKeys, CODEX_UPDATE_SCREEN } from "./asks.js";
 import { telegramReplies, type ReplyListener } from "./replies.js";
 import { WebCode, proposalText, webName } from "./webcode.js";
+import { WebChats, chatBrief, chatMarkdown, chatsText, parseExport, parsePaste } from "./webchats.js";
 import { applyReply, packPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "./webrelay.js";
 import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
 import { checkDocs } from "./doccheck.js";
@@ -235,6 +236,29 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }, path.join(dataDir, "mcp-names.json"));
   /** Code a person opened to web AIs, and what they propose (runner/src/webcode.ts). */
   const webCode = new WebCode(path.join(dataDir, "webcode.json"), () => broadcast({ type: "changed", what: "webcode" }));
+  /** Conversations from claude.ai and ChatGPT, to work from, link to projects or learn from (runner/src/webchats.ts). */
+  const webChats = new WebChats(dataDir, () => broadcast({ type: "changed", what: "webchats" }));
+  /** Started from a web conversation: its brief goes into the folder and the AI is pointed at it first. */
+  const fromWebChat = (req: CreateSessionRequest) => {
+    if (typeof req.webchat !== "string" || !req.webchat) return;
+    const s = chatStart(req.webchat, sessions.resolveCwd(req.cwd), req.preset, null);
+    if (typeof req.prompt === "string" && req.prompt.trim()) req.prompt = `${s.pointer}\n\n${req.prompt}`;
+    else req.initialMessage = req.initialMessage ? `${s.pointer} ${req.initialMessage}` : s.pointer;
+    req.tags = [...(req.tags ?? []), `webchat:${req.webchat}`];
+    delete req.webchat;
+  };
+  const PRESET_NAME: Record<string, string> = { claude: "Claude Code", codex: "Codex", "claude-print": "Claude(한 번 실행)", "codex-exec": "Codex(한 번 실행)" };
+  /** Writes the brief of a web conversation into the folder and says how to point an AI at it. */
+  const chatStart = (id: string, folder: string, preset: string, note: string | null) => {
+    const chat = webChats.get(id);
+    const brief = chatBrief(chat, webChats.turns(id), { target: PRESET_NAME[preset] ?? preset, folder, devhub: devhubMemory(folder, cfg.cwdRoot), git: gitState(folder), note });
+    const d = new Date();
+    const p2 = (n: number) => String(n).padStart(2, "0");
+    const file = writeTakeover(folder, `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}-web-${id.slice(3)}.md`, brief);
+    const rel = path.relative(folder, file).replace(/\\/g, "/");
+    if (!chat.projects.some((p) => path.resolve(p).toLowerCase() === path.resolve(folder).toLowerCase())) webChats.link(id, folder, true);
+    return { chat, brief, file, pointer: `${chat.source === "붙여 넣기" || chat.source === "커넥터" ? "웹 AI" : chat.source} 대화(「${chat.title}」)를 바탕으로 일합니다. 먼저 ${rel} 파일을 끝까지 읽고, 거기서 정한 것과 마지막 요청을 근거로 하세요.` };
+  };
   const mcpKey = new McpKey(path.join(dataDir, "mcp-key"));
   // Crew sessions reach a narrower MCP (board, notes, memory) with a key that lives only as long as this runner.
   const crewMcpKey = crypto.randomBytes(24).toString("base64url");
@@ -3249,6 +3273,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
       }
       if (route === "/sessions" && req.method === "POST") {
         const body = (await readJson(req, 64_000)) as CreateSessionRequest;
+        if (body.webchat && who) return fail("level_forbidden", "웹 대화는 러너 주인만 씁니다");
+        fromWebChat(body);
         const r = startSession(body, "human", "HTTP");
         if ("overlaps" in r) {
           const { status, ...info } = errorInfo("folder_busy", overlapMessage(r.overlaps));
@@ -3430,6 +3456,93 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return json(201, { session: r.session, plan });
       }
       // 붙여 넣기 왕복 (webrelay.ts): any web AI, no connector. A person makes the bundle and applies the answer.
+      if (route === "/webchats" || route.startsWith("/webchats/")) {
+        // Someone's own conversations: never an account's, and an AI sees only the ones a person linked to a project.
+        if (who) return fail("level_forbidden", "웹 대화는 러너 주인만 봅니다");
+        const one = /^\/webchats\/(wc-[0-9a-f]{12})(?:\/(link|learn|work|delete))?$/.exec(route);
+        if (route === "/webchats" && req.method === "GET") {
+          // A project this runner may not open only loses its place at the top, not the list.
+          let root: string | null = null;
+          try {
+            root = url.searchParams.get("root") ? sessions.resolveCwd(url.searchParams.get("root")!) : null;
+          } catch {
+            root = null;
+          }
+          return json(200, { chats: webChats.list({ query: url.searchParams.get("q"), root, linked: viaMcp, limit: Number(url.searchParams.get("limit")) || 100 }) });
+        }
+        if (one && !one[2] && req.method === "GET") {
+          const chat = webChats.get(one[1]);
+          if (viaMcp && !chat.projects.length) return fail("not_found", "그 웹 대화가 없습니다");
+          return json(200, { chat, turns: webChats.turns(one[1]), text: viaMcp ? chatMarkdown(chat, webChats.turns(one[1]), 60_000) : undefined });
+        }
+        if (req.method === "POST") {
+          const b = (await readJson(req, 60_000_000)) as Record<string, unknown>;
+          if (route === "/webchats/save") {
+            // The web AI keeps the conversation it is in: what was settled, and the turns if it gives them.
+            const title = clampString(b.title, 200).trim();
+            const summary = clampString(b.summary, 8000).trim();
+            if (!title || !summary) return fail("bad_request", "title과 summary(정한 것·이유·남은 일)를 주세요");
+            const by = clampString(b.who, 60).replace(/ \(원격\)$/, "").trim() || "웹 AI";
+            const turns = (Array.isArray(b.turns) ? b.turns : []).flatMap((t: any) => (t && typeof t.text === "string" && t.text.trim() ? [{ role: t.role === "user" ? "user" : "assistant", text: redactSecrets(t.text.slice(0, 20_000)) } as const] : [])).slice(0, 400);
+            const root = typeof b.cwd === "string" && b.cwd.trim() ? sessions.resolveCwd(b.cwd) : null;
+            const at = Date.now();
+            const r = webChats.add([{ source: "커넥터", origId: clampString(b.id, 80) || `${by}:${title}`, title, startedAt: at, updatedAt: at, turns: turns.length ? [...turns] : [{ role: "assistant", text: redactSecrets(summary) }] }], { by, summary, projects: root ? [root] : [] });
+            supervisor.log("action", null, "system", `${by}이(가) 웹 대화를 남겼습니다: ${title}${root ? ` (${path.basename(root)})` : ""}`);
+            return json(201, { chat: r.chats[0] });
+          }
+          if (viaMcp) return fail("bad_request", "웹 대화를 가져오고 잇는 일은 사람이 합니다");
+          if (route === "/webchats/import") {
+            let list;
+            if (typeof b.text === "string" && b.text.trim()) list = [parsePaste(clampString(b.text, 2_000_000), clampString(b.title, 200))];
+            else if (typeof b.data === "string") list = parseExport(Buffer.from(b.data, "base64"));
+            else if (typeof b.path === "string" && b.path.trim()) {
+              const file = path.resolve(b.path.trim().replace(/^"|"$/g, ""));
+              if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return fail("bad_request", `파일이 없습니다: ${path.basename(file)}`);
+              list = parseExport(fs.readFileSync(file));
+            } else return fail("bad_request", "내보내기 파일(path 또는 data)이나 붙여 넣은 대화(text)가 필요합니다");
+            const r = webChats.add(list, { by: typeof b.text === "string" ? (actingAs() ?? authorOf(cfg.cwdRoot)) : undefined });
+            supervisor.log("action", null, "human", `웹 대화를 가져왔습니다: 새로 ${r.added}개, 이어진 것 ${r.updated}개 (읽은 대화 ${list.length}개)`);
+            return json(201, { added: r.added, updated: r.updated, read: list.length, chats: webChats.list({ limit: 100 }) });
+          }
+          if (one?.[2] === "delete") {
+            webChats.remove(one[1]);
+            return json(200, { ok: true });
+          }
+          if (one?.[2] === "link") {
+            const root = sessions.resolveCwd(clampString(b.root, 500));
+            return json(200, { chat: webChats.link(one[1], root, b.on !== false) });
+          }
+          if (one?.[2] === "learn") {
+            const root = crewRoot(clampString(b.root, 500));
+            const chat = webChats.get(one[1]);
+            const visibility = b.visibility === "team" ? "team" : "private";
+            const r = await library.add({ root, by: actingAs() ?? authorOf(cfg.cwdRoot), source: { kind: "url", url: `webchat:${chat.id}`, text: chatMarkdown(chat, webChats.turns(chat.id)), format: "md" }, title: `웹 대화: ${chat.title}`, visibility, tags: ["웹 대화", chat.source] });
+            supervisor.log("action", null, "human", `웹 대화를 자료실에 넣었습니다(${path.basename(root)}, ${visibility === "team" ? "팀" : "나만"}): ${chat.title}`);
+            return json(200, { chat: webChats.learned(chat.id, root, r.item.id, visibility), item: r.item, status: r.status });
+          }
+          if (one?.[2] === "work") {
+            const folder = sessions.resolveCwd(clampString(b.folder, 500));
+            const target = (["claude", "codex", "claude-print", "codex-exec"] as const).find((t) => t === b.target) ?? "claude";
+            const note = clampString(b.note, 400).trim() || null;
+            const s = chatStart(one[1], folder, target, note);
+            if (b.dryRun === true) return json(200, { brief: s.brief, file: s.file });
+            const message = note ? `${s.pointer} 덧붙임: ${note}` : s.pointer;
+            const interactive = target === "claude" || target === "codex";
+            const r = startSession(
+              { preset: target, cwd: folder, name: `웹 대화 · ${clampString(s.chat.title, 40)}`, goal: note || s.chat.lastPrompt || s.chat.title, ...(interactive ? { initialMessage: message } : { prompt: `${message}\n\n${s.brief}` }), tags: [`webchat:${s.chat.id}`], worktree: b.worktree === true },
+              "human",
+              "웹 대화에서",
+            );
+            if ("overlaps" in r) {
+              const { status, ...info } = errorInfo("folder_busy", overlapMessage(r.overlaps));
+              return json(status, { ...info, overlaps: r.overlaps });
+            }
+            if ("queued" in r) return json(202, { queued: r.queued });
+            broadcast({ type: "created", session: r.session });
+            return json(201, { session: r.session });
+          }
+        }
+      }
       if (route === "/webcode" && req.method === "GET") return json(200, { open: webCode.opened(), proposals: webCode.proposals(), seen: webCode.seen() });
       if (route.startsWith("/webcode/") && req.method === "POST") {
         const b = (await readJson(req, MAX_WS_MESSAGE * 2)) as Record<string, unknown>;
@@ -3494,7 +3607,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
           const task = clampString(body.task, 8000).trim();
           if (!task) return fail("bad_request", "웹 AI에게 시킬 일을 적으세요");
           let brief: string | null = null;
-          if ((body.agent === "claude" || body.agent === "codex") && typeof body.id === "string") {
+          if (typeof body.webchat === "string" && body.webchat) {
+            if (who) return fail("level_forbidden", "웹 대화는 러너 주인만 씁니다");
+            brief = chatBrief(webChats.get(body.webchat), webChats.turns(body.webchat), { target: "웹 AI", folder: cwd, devhub: "", git: "", note: null });
+          } else if ((body.agent === "claude" || body.agent === "codex") && typeof body.id === "string") {
             const conv = findConversation(body.agent, body.id);
             if (!conv) return fail("not_found", "그 대화를 찾지 못했습니다");
             brief = fs.readFileSync(planTakeover(conv, "claude-print", { stopAt: cfg.cwdRoot, folder: cwd, native: false, note: null, keepDepth: false }).file, "utf8");
@@ -3780,6 +3896,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
         case "presets":
           return send(state, { type: "presets", presets: presetInfos() });
         case "create": {
+          if (msg.req.webchat && state.who) throw new RunnerError("level_forbidden", "웹 대화는 러너 주인만 씁니다");
+          fromWebChat(msg.req);
           const r = startSession(msg.req, "human", "관제");
           if ("overlaps" in r) {
             const { status: _status, error, ...rest } = errorInfo("folder_busy", overlapMessage(r.overlaps));

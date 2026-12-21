@@ -103,6 +103,8 @@ export interface CreateSessionRequest {
   fork?: boolean;
   /** Interactive Claude or Codex: the first message, given on its command line (one line, up to 600 characters). */
   initialMessage?: string;
+  /** 웹 대화 id: the session starts from that conversation, its brief written into the folder first. */
+  webchat?: string;
   cwd?: string;
   name?: string;
   /** For pipe-mode presets: written to stdin then closed. */
@@ -395,7 +397,7 @@ export type ServerMessage =
   | { type: "tunnel"; status: TunnelStatus }
   | { type: "links"; links: SessionLink[] }
   /** Something kept outside the session stream changed: read it again. Carries no content. */
-  | { type: "changed"; what: "alerts" | "rooms" | "outside" | "tells" | "webcode" }
+  | { type: "changed"; what: "alerts" | "rooms" | "outside" | "tells" | "webcode" | "webchats" }
   | { type: "workspace"; info: WorkspaceInfo }
   | { type: "fs"; listing: FsListing; reqId?: string }
   | { type: "refine"; result: RefinedPrompt; reqId?: string }
@@ -1267,6 +1269,32 @@ export interface PatrolNote {
 }
 
 // ---- Alerts that must arrive, morning inbox, AI scorecard (2026-12-12 c) ----
+
+/** 웹 대화 (runner/src/webchats.ts): one turn of a conversation had in a web AI. */
+export interface WebChatTurn {
+  role: "user" | "assistant";
+  text: string;
+  at?: number;
+}
+export interface WebChat {
+  id: string;
+  /** claude.ai, ChatGPT, 붙여 넣기 or 커넥터. */
+  source: string;
+  /** The web AI that saved it through the connector, or who pasted it. */
+  by: string | null;
+  title: string;
+  firstPrompt: string;
+  lastPrompt: string;
+  startedAt: number;
+  updatedAt: number;
+  turns: number;
+  chars: number;
+  summary: string | null;
+  /** Projects it was linked to: their AIs may read it. */
+  projects: string[];
+  /** Where it went into the library as knowledge. */
+  knowledge: Array<{ root: string; item: string; visibility: string; at: number }>;
+}
 
 /** 웹 AI에게 연 코드 (runner/src/webcode.ts). */
 export interface WebCodeOpen {
