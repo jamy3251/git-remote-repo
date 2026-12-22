@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { killTree } from "./preview.js";
 import { redactSecrets } from "./security.js";
-import type { WebCheck } from "./protocol.js";
+import type { WebCheck, WebCheckPart } from "./protocol.js";
 
 /**
  * After a person applies a web AI's change, the project's own check runs and its result goes back to that web AI
@@ -108,10 +108,87 @@ export function runCheck(root: string, plan: CheckPlan, done: (r: CheckResult) =
   return { ...r };
 }
 
+export interface PackagePlan extends CheckPlan {
+  /** The package folder, relative to the project ("" for its root). */
+  dir: string;
+}
+
+/** More changed packages than this and the whole project's check runs instead. */
+export const MAX_PACKAGES = 5;
+const SKIP_DIR = /(^|\/)(node_modules|\.git)(\/|$)/;
+
+/**
+ * The checks of the packages the changed files belong to: each file goes to the nearest folder, up to the project,
+ * that declares a check of its own. In a monorepo a change to one package runs only that package's tests.
+ */
+export function checkPlans(root: string, files: string[]): { plans: PackagePlan[]; note: string | null } {
+  const cache = new Map<string, CheckPlan | null>();
+  const at = (dir: string) => {
+    if (!cache.has(dir)) cache.set(dir, checkPlan(path.join(root, dir)));
+    return cache.get(dir)!;
+  };
+  const found = new Map<string, PackagePlan>();
+  for (const f of files) {
+    const parts = f.replace(/\\/g, "/").split("/").filter((x) => x && x !== "." && x !== "..").slice(0, -1);
+    for (let i = parts.length; i >= 0; i--) {
+      const dir = parts.slice(0, i).join("/");
+      if (SKIP_DIR.test(dir)) continue;
+      const p = at(dir);
+      if (!p) continue;
+      if (!found.has(dir)) found.set(dir, { ...p, dir, from: dir ? `${dir}/${p.from}` : p.from });
+      break;
+    }
+  }
+  const plans = [...found.values()].sort((a, b) => a.dir.localeCompare(b.dir));
+  if (plans.length > MAX_PACKAGES) {
+    const whole = at("");
+    if (whole) return { plans: [{ ...whole, dir: "" }], note: `바뀐 패키지가 ${plans.length}개라 프로젝트 전체 시험을 돌립니다` };
+    return { plans: plans.slice(0, MAX_PACKAGES), note: `바뀐 패키지 ${plans.length}개 중 ${MAX_PACKAGES}개만 돌립니다: ${plans.slice(MAX_PACKAGES).map((p) => p.dir).join(", ")}는 빠짐` };
+  }
+  return { plans, note: null };
+}
+
+const label = (p: { dir: string; command: string }) => (p.dir ? `${p.dir}: ${p.command}` : p.command);
+
+/** Each package's check in its own folder, one after another; one result for them all. */
+export function runChecks(root: string, plans: PackagePlan[], done: (r: CheckResult) => void, opts: { timeoutMs?: number; now?: () => number; note?: string | null; progress?: (r: CheckResult) => void } = {}): CheckResult {
+  const now = opts.now ?? Date.now;
+  if (plans.length === 1 && !plans[0].dir) {
+    return runCheck(root, plans[0], (r) => done(opts.note ? { ...r, note: [opts.note, r.note].filter(Boolean).join(" · ") } : r), opts);
+  }
+  const parts: WebCheckPart[] = plans.map((p) => ({ dir: p.dir, command: p.command, state: "waiting", note: null, tail: "" }));
+  const r: CheckResult = { command: plans.map(label).join(" · "), state: "running", note: opts.note ?? null, tail: "", startedAt: now(), endedAt: null, parts };
+  const snap = (): CheckResult => ({ ...r, parts: r.parts!.map((x) => ({ ...x })) });
+  const next = (i: number) => {
+    if (i >= plans.length) {
+      const bad = parts.filter((x) => x.state !== "passed");
+      r.state = parts.some((x) => x.state === "timeout") ? "timeout" : bad.length ? "failed" : "passed";
+      r.note = [opts.note, bad.length ? `${parts.length}개 패키지 중 실패: ${bad.map((x) => x.dir || "(루트)").join(", ")}` : `${parts.length}개 패키지 모두 통과`].filter(Boolean).join(" · ");
+      r.tail = bad.map((x) => `── ${label(x)} ──\n${x.tail}`).join("\n").slice(-TAIL);
+      r.endedAt = now();
+      return done(snap());
+    }
+    parts[i].state = "running";
+    opts.progress?.(snap());
+    runCheck(path.join(root, plans[i].dir), plans[i], (one) => {
+      parts[i] = { ...parts[i], state: one.state === "skipped" || one.state === "running" ? "failed" : one.state, note: one.note, tail: one.tail };
+      next(i + 1);
+    }, opts);
+  };
+  next(0);
+  return snap();
+}
+
 /** For the web AI: what ran and how it ended, with the end of its output when it failed. */
 export function checkText(c: CheckResult | null | undefined): string {
   if (!c) return "";
   if (c.state === "skipped") return `시험: 돌리지 않음 — ${c.note ?? ""}`;
+  if (c.parts?.length) {
+    const word = { waiting: "기다림", running: "돌리는 중", passed: "통과", failed: "실패", timeout: "시간 초과" } as const;
+    const lines = c.parts.map((x) => `- ${label(x)} → ${word[x.state]}${x.note ? ` (${x.note})` : ""}`);
+    const head = c.state === "running" ? "시험: 바뀐 패키지마다 돌리는 중" : `시험: 바뀐 패키지마다 → ${c.state === "passed" ? "통과" : c.state === "timeout" ? "시간 초과" : "실패"}${c.note ? ` (${c.note})` : ""}`;
+    return [head, ...lines, ...(c.state === "failed" || c.state === "timeout" ? ["출력 끝:", c.tail.slice(-2500)] : [])].join("\n");
+  }
   if (c.state === "running") return `시험: ${c.command} 돌리는 중`;
   const head = `시험: ${c.command} → ${c.state === "passed" ? "통과" : c.state === "timeout" ? "시간 초과" : "실패"}${c.note ? ` (${c.note})` : ""}`;
   return c.state === "passed" ? head : `${head}\n출력 끝:\n${c.tail.slice(-2500)}`;

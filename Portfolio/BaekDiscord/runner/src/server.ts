@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import type { RunnerConfig } from "./config.js";
-import type { ClientMessage, CompileRequest, CreateSessionRequest, CrossReview, FolderOverlap, GitFileChange, Policy, HandoffProject, PmProject, QueuedJob, ReviewMode, WorktreeInfo, ReviewerId, ServerMessage, SessionInfo, SupervisorEvent, TeamPulse, WorkLogEntry } from "./protocol.js";
+import type { ClientMessage, CompileRequest, CreateSessionRequest, CrossReview, FolderOverlap, GitFileChange, Policy, HandoffProject, PmProject, QueuedJob, ReviewMode, WorktreeInfo, ReviewerId, ServerMessage, SessionInfo, SupervisorEvent, TeamPulse, WebCheck, WorkLogEntry } from "./protocol.js";
 import { SessionManager } from "./sessions.js";
 import { presetInfos } from "./presets.js";
 import { languageInfos } from "./compiler/languages.js";
@@ -63,7 +63,7 @@ import { SideworkDesk, sideworkRoutes } from "./sidework.js";
 import { AskBook, askLines, askRoutes, messengerAnswer, syncNeeds, TRUST_SCREEN, trustKey, trustKeys, CODEX_UPDATE_SCREEN } from "./asks.js";
 import { telegramReplies, type ReplyListener } from "./replies.js";
 import { WebCode, proposalText, webName } from "./webcode.js";
-import { checkPlan, mustNotAutoRun, runCheck } from "./webcheck.js";
+import { checkPlans, mustNotAutoRun, runChecks } from "./webcheck.js";
 import { WebChats, chatBrief, chatMarkdown, chatsText, parseExport, parsePaste } from "./webchats.js";
 import { applyReply, packPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "./webrelay.js";
 import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
@@ -246,20 +246,30 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const startWebCheck = (id: string, changed: string[] | null) => {
     const p = webCode.get(id);
     const at = Date.now();
-    const plan = checkPlan(p.root);
-    if (!plan) return webCode.setCheck(id, { command: null, state: "skipped", note: '시험 명령을 찾지 못했습니다. 프로젝트에 .devhub/check.json({"command": "npm test"} 같은)을 두면 돌립니다', tail: "", startedAt: at, endedAt: at });
+    // The packages the change touched, each with its own check (a monorepo runs only those).
+    const { plans, note } = checkPlans(p.root, p.files.map((f) => f.path));
+    if (!plans.length) return webCode.setCheck(id, { command: null, state: "skipped", note: '시험 명령을 찾지 못했습니다. 프로젝트(또는 패키지 폴더)에 .devhub/check.json({"command": "npm test"} 같은)을 두면 돌립니다', tail: "", startedAt: at, endedAt: at });
     const held = changed ? mustNotAutoRun(changed) : null;
-    if (held) return webCode.setCheck(id, { command: plan.command, state: "skipped", note: held, tail: "", startedAt: at, endedAt: at });
+    const command = plans.map((x) => (x.dir ? `${x.dir}: ${x.command}` : x.command)).join(" · ");
+    if (held) return webCode.setCheck(id, { command, state: "skipped", note: held, tail: "", startedAt: at, endedAt: at });
+    const keep = (r: WebCheck) => {
+      try {
+        webCode.setCheck(id, r);
+      } catch {
+        /* the proposal was dropped meanwhile */
+      }
+    };
     webCode.setCheck(
       id,
-      runCheck(p.root, plan, (r) => {
-        try {
-          webCode.setCheck(id, r);
-        } catch {
-          /* the proposal was dropped meanwhile */
-        }
-        supervisor.log(r.state === "passed" ? "action" : "warn", null, "system", `${p.who}의 고침 뒤 시험(${path.basename(p.root)}): ${plan.command} → ${r.state === "passed" ? "통과" : r.state === "timeout" ? "시간 초과" : "실패"}`);
-      }),
+      runChecks(
+        p.root,
+        plans,
+        (r) => {
+          keep(r);
+          supervisor.log(r.state === "passed" ? "action" : "warn", null, "system", `${p.who}의 고침 뒤 시험(${path.basename(p.root)}): ${command} → ${r.state === "passed" ? "통과" : r.state === "timeout" ? "시간 초과" : "실패"}`);
+        },
+        { note, progress: keep },
+      ),
     );
   };
   /** Conversations from claude.ai and ChatGPT, to work from, link to projects or learn from (runner/src/webchats.ts). */

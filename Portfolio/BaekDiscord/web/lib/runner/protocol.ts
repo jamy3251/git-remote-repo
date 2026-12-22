@@ -1336,6 +1336,15 @@ export interface WebCheck {
   tail: string;
   startedAt: number;
   endedAt: number | null;
+  /** In a monorepo, each changed package's own check ("" is the project's root). */
+  parts?: WebCheckPart[];
+}
+export interface WebCheckPart {
+  dir: string;
+  command: string;
+  state: "waiting" | "running" | "passed" | "failed" | "timeout";
+  note: string | null;
+  tail: string;
 }
 export interface WebSeen {
   who: string;

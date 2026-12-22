@@ -48,6 +48,8 @@ function Diff({ text }: { text: string }) {
 
 const CHECK = { running: { text: "시험 돌리는 중", cls: "text-muted" }, passed: { text: "시험 통과", cls: "text-ok" }, failed: { text: "시험 실패", cls: "text-danger" }, timeout: { text: "시험 시간 초과", cls: "text-danger" }, skipped: { text: "시험 안 돌림", cls: "text-muted" } } as const;
 
+const PART = { waiting: { text: "기다림", cls: "text-muted" }, running: { text: "돌리는 중", cls: "text-muted" }, passed: { text: "통과", cls: "text-ok" }, failed: { text: "실패", cls: "text-danger" }, timeout: { text: "시간 초과", cls: "text-danger" } } as const;
+
 /** The project's check after the change went in: the web AI reads the same result. */
 function CheckLine({ c, onRun, busy }: { c: WebCheck; onRun: () => void; busy: boolean }) {
   // A failure opens its output; once the person toggles, their choice stays.
@@ -57,7 +59,7 @@ function CheckLine({ c, onRun, busy }: { c: WebCheck; onRun: () => void; busy: b
     <div className="border-t border-border px-3.5 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className={CHECK[c.state].cls}>{CHECK[c.state].text}</span>
-        {c.command && <code className="min-w-0 break-all font-mono text-muted">{c.command}</code>}
+        {c.command && !c.parts?.length && <code className="min-w-0 break-all font-mono text-muted">{c.command}</code>}
         {c.endedAt && c.state !== "skipped" && <span className="text-muted">{Math.max(1, Math.round((c.endedAt - c.startedAt) / 1000))}초</span>}
         {c.tail && (
           <button className="min-h-8 text-accent" aria-expanded={show} onClick={() => setShow(!show)}>
@@ -70,6 +72,17 @@ function CheckLine({ c, onRun, busy }: { c: WebCheck; onRun: () => void; busy: b
           </button>
         )}
       </div>
+      {c.parts && c.parts.length > 0 && (
+        <ul className="mt-1 space-y-0.5">
+          {c.parts.map((x) => (
+            <li key={x.dir} className="flex flex-wrap items-baseline gap-2">
+              <span className={PART[x.state].cls}>{PART[x.state].text}</span>
+              <span className="font-mono">{x.dir || "(루트)"}</span>
+              <code className="min-w-0 break-all font-mono text-muted">{x.command}</code>
+            </li>
+          ))}
+        </ul>
+      )}
       {c.note && <p className="mt-0.5 text-muted">{c.note}</p>}
       {show && c.tail && <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-surface p-2 font-mono text-[11px]">{c.tail}</pre>}
       <p className="mt-0.5 text-muted">웹 AI도 이 결과를 읽습니다.</p>

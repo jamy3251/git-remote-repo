@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { checkPlan, checkText, mustNotAutoRun, runCheck, type CheckResult } from "../src/webcheck.js";
+import { checkPlan, checkPlans, checkText, MAX_PACKAGES, mustNotAutoRun, runCheck, runChecks, type CheckResult } from "../src/webcheck.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "devhub-webcheck-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
@@ -50,4 +50,45 @@ describe("the project's own check after a web AI's change", () => {
     const slow = await run(root, 'node -e "setTimeout(() => {}, 60000)"', 600);
     expect(slow.state).toBe("timeout");
   }, 30_000);
+
+  it("in a monorepo, runs only the packages the change touched, each in its own folder", async () => {
+    const ok = "console.log(process.cwd().split(/[\\\\/]/).pop() + ' ok')";
+    const root = project({
+      "package.json": '{"scripts":{"test":"node all.mjs"}}',
+      "all.mjs": "console.log('whole')",
+      "web/package.json": '{"scripts":{"test":"node t.mjs"}}',
+      "web/t.mjs": ok,
+      "web/src/a.tsx": "x",
+      "api/package.json": '{"scripts":{"test":"node t.mjs"}}',
+      "api/t.mjs": "console.error('api broke'); process.exit(1)",
+      "docs/guide.md": "x",
+      // a package.json without a check is not a package to test: its files go to the root's
+      "tools/package.json": '{"name":"tools"}',
+    });
+    const pick = (files: string[]) => checkPlans(root, files).plans.map((p) => `${p.dir}|${p.command}`);
+    expect(pick(["web/src/a.tsx", "web/src/b.tsx"])).toEqual(["web|npm test"]);
+    expect(pick(["web/src/a.tsx", "api/x.js", "docs/guide.md", "tools/x.js"])).toEqual(["|npm test", "api|npm test", "web|npm test"]);
+    expect(pick(["node_modules/web/x.js"])).toEqual(["|npm test"]);
+    expect(pick(["README.md"])).toEqual(["|npm test"]);
+
+    const one = await new Promise<CheckResult>((res) => runChecks(root, checkPlans(root, ["web/src/a.tsx"]).plans, res));
+    expect(one).toMatchObject({ state: "passed", note: "1개 패키지 모두 통과" });
+    expect(one.parts).toEqual([expect.objectContaining({ dir: "web", state: "passed" })]);
+    const two = await new Promise<CheckResult>((res) => runChecks(root, checkPlans(root, ["web/src/a.tsx", "api/x.js"]).plans, res));
+    expect(two.state).toBe("failed");
+    expect(two.note).toContain("실패: api");
+    expect(two.tail).toContain("── api: npm test ──");
+    expect(two.tail).toContain("api broke");
+    expect(checkText(two)).toContain("- web: npm test → 통과");
+    expect(checkText(two)).toContain("- api: npm test → 실패");
+  }, 60_000);
+
+  it("runs the whole project's check when too many packages changed", () => {
+    const files: Record<string, string> = { "package.json": '{"scripts":{"test":"node all.mjs"}}' };
+    for (let i = 0; i <= MAX_PACKAGES; i++) files[`p${i}/package.json`] = '{"scripts":{"test":"x"}}';
+    const root = project(files);
+    const r = checkPlans(root, Object.keys(files).filter((f) => f !== "package.json").map((f) => f.replace("package.json", "a.js")));
+    expect(r.plans).toEqual([expect.objectContaining({ dir: "", command: "npm test" })]);
+    expect(r.note).toContain("프로젝트 전체 시험");
+  });
 });

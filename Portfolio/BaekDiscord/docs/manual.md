@@ -555,6 +555,7 @@ ollama create devhub-coder -f runner/local/Modelfile
 - **적용하면 시험이 저절로 돕니다** (2026-12-22): 적용하면 그 프로젝트의 시험을 돌려 결과를 고침 카드와 웹 AI(`devhub_code_status`) 둘 다에 보여 줍니다. 실패하면 출력 끝이 함께 가서 웹 AI가 읽고 새 고침을 냅니다. 사람이 로그를 옮기지 않아도 "고침 → 적용 → 시험 → 다시 고침"이 이어집니다.
   - 시험 명령은 프로젝트의 `.devhub/check.json`(`{"command": "npm test"}`)을 먼저 쓰고, 없으면 package.json의 test(없으면 typecheck·check·lint), pytest, cargo test, go test 순으로 찾습니다. 아무것도 없으면 "시험 안 돌림"과 check.json을 두라는 안내가 나옵니다.
   - 고침이 시험 명령을 정하는 파일(package.json, pyproject.toml, Makefile, .devhub/check.json 등)을 바꿨으면 저절로 돌리지 않습니다. 웹 AI가 쓴 명령을 그대로 실행하는 셈이 되기 때문입니다. 카드의 "직접 돌리기"로 사람이 확인하고 돌립니다. "다시 돌리기"도 같은 자리에 있습니다.
+  - **모노레포**: 바뀐 파일마다 가장 가까운 위 폴더 중 자기 시험이 있는 곳(package.json의 test, pytest, cargo, go, 그 폴더의 .devhub/check.json)을 찾아, 그 패키지들의 시험만 각자 폴더에서 차례로 돌립니다. 예: web/src/a.tsx만 바꿨으면 web의 `npm test`만. 시험이 없는 패키지의 파일은 그 위(끝에는 프로젝트 루트)의 시험으로 갑니다. 바뀐 패키지가 5개를 넘으면 프로젝트 전체 시험을 돌립니다. 카드와 웹 AI에게는 패키지마다 통과·실패가 따로 보이고, 실패한 패키지의 출력 끝만 갑니다.
   - 10분이 넘으면 멈추고 "시간 초과"로 남깁니다. 출력 속 비밀값은 가려집니다.
 
 ### 5-21. 부탁의 답은 그 세션으로, 폴더 신뢰 확인, 모델 강점 표, 다시 요청할 글 (2026-12-17)
