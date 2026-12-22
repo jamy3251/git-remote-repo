@@ -103,7 +103,7 @@ export function TellCard({ tell, live, onOpen }: { tell: TellAll; live: Set<stri
       <div className="w-full max-w-[92%] overflow-hidden rounded-2xl rounded-br-md border border-accent/40 bg-surface-2">
         <div className="bg-accent-strong px-3.5 py-2 text-white">
           <div className="text-[11px] text-white/75">
-            모두에게{tell.interrupt ? " · 하던 일 멈추고" : ""} · {new Date(tell.at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}
+            {tell.ai ? `${tell.by} → ${tell.to.map((r) => r.name).join(", ")}` : "모두에게"}{tell.interrupt ? " · 하던 일 멈추고" : ""} · {new Date(tell.at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}
           </div>
           <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{tell.text}</p>
         </div>

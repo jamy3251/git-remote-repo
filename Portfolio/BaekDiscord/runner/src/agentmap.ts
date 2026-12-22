@@ -442,6 +442,20 @@ export class AgentMap {
     return a ? this.s.messages.filter((m) => this.addressedTo(m, a) && !m.readBy.includes(id)).length : 0;
   }
 
+  /** Marks a message read for an agent: it was typed into its session, so its inbox need not show it again. */
+  markRead(messageId: string, agentId: string): void {
+    const m = this.s.messages.find((x) => x.id === messageId);
+    if (!m || m.readBy.includes(agentId)) return;
+    m.readBy.push(agentId);
+    this.save();
+  }
+
+  /** Agents a message reaches: the one named, or everyone else in the sender's project for "*". */
+  recipients(m: AgentMessage): MapAgent[] {
+    const all = this.s.agents.filter((a) => !a.endedAt);
+    return all.filter((a) => this.addressedTo(m, a));
+  }
+
   /** Unread messages for the agent; reading marks them read. */
   inbox(id: string): AgentMessage[] {
     const a = this.get(id);
@@ -528,7 +542,8 @@ export const AGENT_TOOLS = [
   { name: "devhub_whoami", description: "내 담당·맡은 곳·받은 말(읽으면 읽음 처리). role을 주면 내 담당을 그 말로 밝힌다(예: '결제 API', '화면 시험').", inputSchema: { type: "object", properties: { cwd: str, role: str }, required: [] } },
   { name: "devhub_hold", description: "고칠 파일·폴더를 먼저 알린다(선점). 막지는 않는다: 다른 에이전트가 이미 맡았으면 누가 왜 맡았는지 돌려주니, devhub_tell로 조정하라. 30분 동안 움직임이 없으면 풀린다.", inputSchema: { type: "object", properties: { cwd: str, paths: { type: "array", items: str }, why: str, minutes: { type: "number" } }, required: ["paths"] } },
   { name: "devhub_unhold", description: "맡은 파일·폴더를 놓는다. paths를 비우면 전부.", inputSchema: { type: "object", properties: { cwd: str, paths: { type: "array", items: str } }, required: [] } },
-  { name: "devhub_tell", description: "다른 에이전트에게 말을 남긴다(이름 또는 id, '*'는 이 프로젝트의 모두). 받는 쪽은 devhub_whoami로 읽는다. 겹치는 곳 조정·인계·검토 부탁에.", inputSchema: { type: "object", properties: { cwd: str, to: str, text: str }, required: ["to", "text"] } },
+  { name: "devhub_tell", description: "다른 에이전트에게 말하기(이름 또는 id, '*'는 이 프로젝트의 모두). 받는 쪽이 DevHub에서 대화형으로 돌고 있는 Claude Code·Codex면 그 세션에 바로 들어가고(일하는 중이면 지금 턴 다음에), 그 AI가 이어서 쓴 답이 모입니다. wait(초, 50까지)를 주면 답을 기다려 함께 돌려주고, 아직이면 devhub_tell_replies로 더 기다립니다. 그 밖의 에이전트는 devhub_whoami로 읽습니다. 일 시키기·조정·인계·검토 부탁에.", inputSchema: { type: "object", properties: { cwd: str, to: str, text: str, wait: { type: "number" } }, required: ["to", "text"] } },
+  { name: "devhub_tell_replies", description: "devhub_tell로 세션에 바로 넣은 말의 답 보기. id는 devhub_tell이 준 것(tell-…), wait(초, 50까지)를 주면 답이 올 때까지 기다립니다. 상대가 오래 일하면 여러 번 부르세요.", inputSchema: { type: "object", properties: { id: str, wait: { type: "number" } }, required: ["id"] } },
 ] as const;
 
 export interface AgentToolCaller {
@@ -538,6 +553,8 @@ export interface AgentToolCaller {
   name?: string | null;
   cwd?: string | null;
   kind?: AgentMapKind;
+  /** A message was left: the runner may type it into the recipients' sessions right away. Returns a line for the answer. */
+  onTold?: (m: AgentMessage, me: MapAgent) => string | null;
 }
 
 /** Runs one agent tool for a caller and returns the text answer. */
@@ -587,7 +604,8 @@ export function handleAgentTool(map: AgentMap, caller: AgentToolCaller, name: st
     if (!to || !text) return "to와 text가 필요합니다";
     const m = map.tell(me.id, to, text);
     if (!m) return `${to}: 그런 에이전트가 없습니다 (devhub_agents로 이름을 확인하세요)`;
-    return `남겼습니다 → ${m.to === "*" ? "이 프로젝트의 모두" : (map.get(m.to)?.name ?? m.to)}`;
+    const pushed = caller.onTold?.(m, me);
+    return `남겼습니다 → ${m.to === "*" ? "이 프로젝트의 모두" : (map.get(m.to)?.name ?? m.to)}${pushed ? `\n${pushed}` : ""}`;
   }
   return `모르는 도구: ${name}`;
 }

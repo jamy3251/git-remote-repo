@@ -1347,7 +1347,7 @@ export interface TellTo {
   fresh?: boolean;
 }
 
-/** One message a person sent to every AI at once. */
+/** One message a person sent to every AI at once, or an AI to other sessions. */
 export interface TellAll {
   id: string;
   at: number;
@@ -1355,6 +1355,8 @@ export interface TellAll {
   text: string;
   interrupt: boolean;
   to: TellTo[];
+  /** An AI said it to other sessions (devhub_tell), not a person to all: `by` names that AI. */
+  ai?: boolean;
 }
 
 /** Who such a message would reach now. */

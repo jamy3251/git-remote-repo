@@ -23,7 +23,7 @@ import { TunnelManager } from "./tunnel.js";
 import { listFolder, type FolderContext } from "./fsbrowse.js";
 import { claudeActivity } from "./cliactivity.js";
 import { LONG_WORK_MS, OutsideWatch, outsideText } from "./outside.js";
-import { TellBook, tellText } from "./tellall.js";
+import { TellBook, replyText, tellText } from "./tellall.js";
 import { MAX_ENTRIES, WorkLog, gitDelta, pruneDiffs } from "./worklog.js";
 import { buildReviewPrompt, collectDiff, fixPrompt, parseReview, pickReviewer } from "./crossreview.js";
 import { binaryAvailable } from "./presets.js";
@@ -86,7 +86,7 @@ import { ActivityLog, dayOf, fromSupervisorEvent } from "./activity.js";
 import { MeNotes, matchNotes, patchNotes, proposalsFrom, usageProfile } from "./learnme.js";
 import { buildMap, commitFiles, layout as mapLayout, mapText } from "./kmap.js";
 import { gather } from "./knowledge.js";
-import { AGENT_TOOLS, AgentMap, handleAgentTool, type AgentMapKind } from "./agentmap.js";
+import { AGENT_TOOLS, AgentMap, handleAgentTool, type AgentMapKind, type AgentMessage, type MapAgent } from "./agentmap.js";
 import { IdentityStore, fingerprintOfSnapshot, identityText, readKeys, verifyCommit, verifyRecent, checkText } from "./identity.js";
 import { ContactBook, personalChannels } from "./contacts.js";
 import { readPolicy } from "./governance.js";
@@ -162,6 +162,8 @@ const guestScope = new AsyncLocalStorage<string | undefined>();
 const mcpToken = new AsyncLocalStorage<string>();
 /** The DevHub session whose AI is calling MCP tools (crew MCP address ?s=<id>), passed on to the routes the tools call. */
 const mcpSession = new AsyncLocalStorage<string>();
+/** Set while a web AI's connector (the keyed MCP address) is being answered: it is no session in any folder. */
+const mcpWeb = new AsyncLocalStorage<boolean>();
 
 function readJson(req: http.IncomingMessage, limit = 1_000_000): Promise<unknown> {
   const scope = guestScope.getStore();
@@ -227,7 +229,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const mcp = new McpServer(async (method, route, body) => {
     const r = await fetch(`http://${loopHost}:${boundPort || cfg.port}${API_PREFIX}${route}`, {
       method,
-      headers: { authorization: `Bearer ${mcpToken.getStore() ?? cfg.token}`, "content-type": "application/json", "x-devhub-via": "mcp", ...(mcpSession.getStore() ? { "x-devhub-session": mcpSession.getStore()! } : {}) },
+      headers: { authorization: `Bearer ${mcpToken.getStore() ?? cfg.token}`, "content-type": "application/json", "x-devhub-via": "mcp", ...(mcpSession.getStore() ? { "x-devhub-session": mcpSession.getStore()! } : {}), ...(mcpWeb.getStore() ? { "x-devhub-web": "1" } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const out = (await r.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -493,7 +495,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       tell_all_replies: {
         doc: "tell_all_replies {} — 마지막으로 모두에게 한 말에 누가 뭐라고 답했는지.",
         run: () => {
-          const t = tells.recent().at(-1);
+          const t = tells.recent().filter((x) => !x.ai).at(-1);
           return t ? `"${t.text}"\n${tellText(t)}` : "모두에게 한 말이 없음";
         },
       },
@@ -1829,7 +1831,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }, 5000);
   codexTimer.unref();
   sessions.on("removed", (id: string) => codexFiles.delete(id));
-  // One message to every AI at once ("@모두" in the control chat).
+  /** When each AI last typed a message straight into other sessions: a cap keeps two AIs from setting each other off without end. */
+  const toldBy = new Map<string, number[]>();
+  const TOLD_MAX = 12;
+  // One message to every AI at once ("@모두" in the control chat), and an AI's word to other sessions (devhub_tell).
   const tells = new TellBook({
     file: path.join(dataDir, "tells.json"),
     sessions: () => sessions.list(),
@@ -2457,7 +2462,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
         return fail("auth_invalid", "invalid MCP key", { remainingAttempts: f.remaining });
       }
       lockout.recordSuccess(client);
-      return handleMcp(req, res, listener === "tunnel" ? "원격" : "", undefined, undefined, listener === "tunnel" ? "remote" : "here");
+      return mcpWeb.run(true, () => handleMcp(req, res, listener === "tunnel" ? "원격" : "", undefined, undefined, listener === "tunnel" ? "remote" : "here"));
     }
     const who = identify(bearer(req, url));
     if (who === false) {
@@ -2847,6 +2852,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
         if (!AGENT_TOOLS.some((t) => t.name === body.name)) return fail("bad_request", "모르는 에이전트 도구");
         syncAgents();
         const args = body.args ?? {};
+        if (body.name === "devhub_tell_replies") {
+          const t = typeof args.id === "string" ? tells.one(args.id) : undefined;
+          if (!t) return json(200, { text: "그런 말이 없습니다(devhub_tell이 준 tell-… id를 주세요)", done: true });
+          return json(200, { text: replyText(t), done: !t.to.some((r) => r.state === "held" || r.state === "sent"), tell: t.id });
+        }
         let cwd: string | null = null;
         try {
           cwd = typeof args.cwd === "string" ? sessions.resolveCwd(args.cwd) : null;
@@ -2856,15 +2866,43 @@ export function createRunnerServer(cfg: RunnerConfig) {
         // Who is calling: the one running session in that folder, a session it names, or a named outside agent.
         const here = cwd ? sessions.list().filter((s) => s.status === "running" && path.resolve(s.cwd).toLowerCase() === path.resolve(cwd!).toLowerCase()) : [];
         const named = typeof args.session === "string" && sessions.get(args.session) ? args.session : null;
-        const id = named ?? (here.length === 1 ? here[0].id : null);
+        const headed = viaMcp && typeof req.headers["x-devhub-session"] === "string" && sessions.get(req.headers["x-devhub-session"]) ? req.headers["x-devhub-session"] : null;
+        // A web AI on the connector is never the session that happens to run in that folder.
+        const fromWeb = viaMcp && req.headers["x-devhub-web"] === "1";
+        const id = named ?? headed ?? (fromWeb ? null : here.length === 1 ? here[0].id : null);
         let root = cwd;
         try {
           root = cwd ? crewRoot(cwd) : null;
         } catch {
           /* keep the folder */
         }
-        const text = handleAgentTool(agentMap, { id, name: who ? who.name : (body.who ?? "").slice(0, 40) || null, cwd: root, kind: viaMcp ? "web" : "custom" } as never, String(body.name), { ...args, cwd: root ?? undefined });
-        return json(200, { text });
+        let tellId: string | null = null;
+        // Typed into running sessions right away, but only for the runner's own AIs: an account's word stays in the inbox.
+        const onTold = who
+          ? undefined
+          : (m: AgentMessage, me: MapAgent): string | null => {
+              const targets = agentMap
+                .recipients(m)
+                .map((a) => sessions.get(a.id))
+                .filter((s): s is SessionInfo => !!s && s.status === "running" && s.interactive && (s.agent === "claude" || s.agent === "codex"));
+              if (!targets.length) return null;
+              const now = Date.now();
+              const sent = (toldBy.get(me.id) ?? []).filter((at) => now - at < 10 * 60_000);
+              if (sent.length >= TOLD_MAX) return `10분에 ${TOLD_MAX}번까지만 세션에 바로 넣습니다: 이번 말은 받는 쪽이 devhub_whoami로 읽습니다`;
+              const kind = me.kind === "web" ? "웹 AI" : "AI";
+              const typed = `[DevHub: ${kind} ${me.name}의 말] ${m.text.replace(/\s*\n\s*/g, " ")} (답은 평소처럼 여기 쓰면 ${me.name}에게 전해집니다. 되돌리기 어려운 일이나 판단이 갈리는 일은 사람에게 먼저 물으세요)`;
+              try {
+                const t = tells.send({ text: m.text, by: `${me.name} (${kind})`, only: targets.map((s) => s.id), typed });
+                toldBy.set(me.id, [...sent, now]);
+                tellId = t.id;
+                for (const s of targets) agentMap.markRead(m.id, s.id);
+                return `바로 넣음(${t.id}): ${targets.map((s) => s.name).join(", ")}. 답은 devhub_tell_replies에 이 id로.`;
+              } catch (e) {
+                return `세션에 바로 넣지 못함(${(e as Error).message}): 받는 쪽이 devhub_whoami로 읽습니다`;
+              }
+            };
+        const text = handleAgentTool(agentMap, { id, name: who ? who.name : (body.who ?? "").slice(0, 40) || null, cwd: root, kind: viaMcp ? "web" : "custom", onTold } as never, String(body.name), { ...args, cwd: root ?? undefined });
+        return json(200, { text, tell: tellId });
       }
       if (route === "/identity" && req.method === "GET") {
         const root = crewRoot(url.searchParams.get("cwd") ?? undefined);

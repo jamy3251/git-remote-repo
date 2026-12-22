@@ -1,0 +1,110 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { RunnerConfig } from "../src/config.js";
+import type { SessionInfo } from "../src/protocol.js";
+import { createRunnerServer } from "../src/server.js";
+
+const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "devhub-tellai-")));
+const proj = path.join(scratch, "shop");
+const bin = path.join(scratch, "bin");
+const home = path.join(scratch, "claude-home");
+const typedLog = path.join(scratch, "typed.txt");
+
+const config: RunnerConfig = {
+  host: "127.0.0.1", port: 0, tunnelPort: 0, tunnelIdleMs: 3_600_000, tunnelMaxMs: 0, token: "test-token", cwdRoot: scratch, maxSessions: 3, historyBytes: 65536,
+  compileTimeoutMs: 20_000, runTimeoutMaxMs: 30_000, outputCapBytes: 65536, allowedOrigins: [], webProxy: null, dashboardPath: "/control", hooks: false, dataDir: path.join(scratch, ".data"),
+  notify: { webhook: null, telegramToken: null, telegramChatId: null, kakaoRestKey: null, kakaoClientSecret: null, kakaoTokenFile: path.join(scratch, "kakao.json"), digestMin: 0, events: [], linkUrl: null },
+  supervisor: { enabled: false, defaultPolicy: "assist", intervalMs: 100_000, brain: "heuristic", brainModel: null, apiKey: null, cliTimeoutMs: 1000, notifyWebhook: null },
+};
+
+/**
+ * A web AI on the connector tells a running Claude Code something: it is typed into that session, and what the
+ * session answers comes back to the web AI, inside the same tool call when it waits.
+ */
+describe("a web AI talks to a running CLI session", () => {
+  let runner: ReturnType<typeof createRunnerServer>;
+  let base = "";
+  let key = "";
+  let sid = "";
+  let session: SessionInfo;
+  const old = { path: process.env.PATH, home: process.env.CLAUDE_CONFIG_DIR };
+  const auth = { authorization: "Bearer test-token", "content-type": "application/json" };
+  const rpc = async (method: string, params: unknown) => {
+    const r = await fetch(`${base}${key}`, { method: "POST", headers: { "content-type": "application/json", ...(sid ? { "mcp-session-id": sid } : {}) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    sid = r.headers.get("mcp-session-id") ?? sid;
+    return ((await r.json()) as any).result;
+  };
+  const tool = async (name: string, args: unknown) => (await rpc("tools/call", { name, arguments: args })).content[0].text as string;
+  const answer = (text: string) => {
+    const file = path.join(home, "projects", "p", `${session.claudeSessionId}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } })}\n`);
+  };
+
+  beforeAll(async () => {
+    fs.mkdirSync(proj, { recursive: true });
+    fs.mkdirSync(bin, { recursive: true });
+    // A stand-in `claude` that keeps reading lines and writes down what it was given.
+    if (process.platform === "win32") fs.writeFileSync(path.join(bin, "claude.cmd"), `@echo off\r\necho fake-claude\r\n:l\r\nset /p x=\r\necho got %x%>>"${typedLog}"\r\ngoto l\r\n`);
+    else fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\necho fake-claude\nwhile read x; do echo "got $x" >> "${typedLog}"; done\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${old.path}`;
+    process.env.CLAUDE_CONFIG_DIR = home;
+    runner = createRunnerServer(config);
+    base = `http://127.0.0.1:${await runner.listen()}`;
+    const r = await fetch(`${base}/runner/sessions`, { method: "POST", headers: auth, body: JSON.stringify({ preset: "claude", cwd: proj, name: "결제반", allowOverlap: true, handoff: false }) });
+    session = ((await r.json()) as { session: SessionInfo }).session;
+    key = ((await (await fetch(`${base}/runner/mcp/key`, { method: "POST", headers: auth, body: "{}" })).json()) as any).path;
+    await rpc("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "Anthropic/ClaudeAI" }, capabilities: {} });
+  });
+  afterAll(async () => {
+    await runner.close();
+    process.env.PATH = old.path;
+    if (old.home === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = old.home;
+    try {
+      fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      /* Windows may still hold the stand-in CLI's folder for a moment: it is a temp folder */
+    }
+  });
+
+  it("types the word into the session and brings back its reply", async () => {
+    const first = await tool("devhub_tell", { cwd: proj, to: "결제반", text: "run npm test and report" });
+
+    expect(first).toContain("남겼습니다 → 결제반");
+    const id = /바로 넣음\((tell-[0-9a-f]+)\)/.exec(first)?.[1];
+    expect(id).toBeTruthy();
+    // Typed in once the session is ready, with who speaks.
+    const end = Date.now() + 30_000;
+    while (!(fs.existsSync(typedLog) && fs.readFileSync(typedLog, "utf8").includes("run npm test and report"))) {
+      if (Date.now() > end) throw new Error("never typed");
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    expect(fs.readFileSync(typedLog, "utf8")).toContain("[DevHub:");
+    answer("tests pass: 12 of 12");
+    const replies = await tool("devhub_tell_replies", { id, wait: 40 });
+    expect(replies).toContain("결제반 (claude): 답함");
+    expect(replies).toContain("tests pass: 12 of 12");
+    // The person sees it in the control chat, marked as an AI's word, not "to everyone".
+    const tells = ((await (await fetch(`${base}/runner/tell-all`, { headers: auth })).json()) as any).tells;
+    expect(tells.at(-1)).toMatchObject({ id, ai: true });
+    // Typed in, so the inbox does not hand it over a second time.
+    const me = await (await fetch(`${base}/runner/agents/tool`, { method: "POST", headers: auth, body: JSON.stringify({ name: "devhub_whoami", args: { session: session.id, cwd: proj } }) })).json();
+    expect((me as any).text).toContain("받은 말 없음");
+  }, 90_000);
+
+  it("waits inside devhub_tell when asked, and a name it cannot reach stays in the inbox", async () => {
+    const asked = tool("devhub_tell", { cwd: proj, to: "결제반", text: "and the lint?", wait: 45 });
+    const end = Date.now() + 30_000;
+    while (!fs.readFileSync(typedLog, "utf8").includes("and the lint?")) {
+      if (Date.now() > end) throw new Error("never typed");
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    answer("lint clean");
+    const text = await asked;
+    expect(text).toContain("lint clean");
+    expect(await tool("devhub_tell", { cwd: proj, to: "없는반", text: "x" })).toContain("그런 에이전트가 없습니다");
+  }, 90_000);
+});

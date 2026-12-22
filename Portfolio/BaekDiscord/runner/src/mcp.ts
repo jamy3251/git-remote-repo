@@ -104,7 +104,7 @@ export const MCP_TOOLS = [
 ];
 
 /** Tools that only look. A web AI asks the person before every other one, so these are marked for it. */
-const LOOKS = new Set(["devhub_board", "devhub_memory", "devhub_sessions", "devhub_links", "devhub_doctor", "devhub_debates", "devhub_debate_read", "devhub_reports", "devhub_report_read", "devhub_skills", "devhub_why", "devhub_branches", "devhub_ci", "devhub_library", "devhub_map", "devhub_verify", "devhub_team_now", "devhub_usage", "devhub_charter", "devhub_agenda", "devhub_trouble", "devhub_structure", "devhub_resume", "devhub_asks", "devhub_room", "devhub_code_files", "devhub_code_search", "devhub_code_read", "devhub_code_status", "devhub_chats"]);
+const LOOKS = new Set(["devhub_board", "devhub_memory", "devhub_sessions", "devhub_links", "devhub_doctor", "devhub_debates", "devhub_debate_read", "devhub_reports", "devhub_report_read", "devhub_skills", "devhub_why", "devhub_branches", "devhub_ci", "devhub_library", "devhub_map", "devhub_verify", "devhub_team_now", "devhub_usage", "devhub_charter", "devhub_agenda", "devhub_trouble", "devhub_structure", "devhub_resume", "devhub_asks", "devhub_room", "devhub_code_files", "devhub_code_search", "devhub_code_read", "devhub_code_status", "devhub_chats", "devhub_tell_replies"]);
 const marked = <T extends { name: string }>(t: T) => ({ ...t, annotations: LOOKS.has(t.name) ? { readOnlyHint: true, openWorldHint: false } : { readOnlyHint: false, destructiveHint: false, openWorldHint: false } });
 
 /** What an AI DevHub started for a crew task may use: read the board and team memory, leave notes and words. Nothing that starts, joins or steers sessions. */
@@ -288,10 +288,23 @@ async function callTool(api: McpApi, who: string, name: string, a: any): Promise
     case "devhub_agents":
     case "devhub_whoami":
     case "devhub_hold":
-    case "devhub_unhold":
-    case "devhub_tell": {
+    case "devhub_unhold": {
       const r = await api("POST", "/agents/tool", { name, args: a, who });
       return r.text;
+    }
+    case "devhub_tell":
+    case "devhub_tell_replies": {
+      // Typed into a running session, the reply is gathered: wait for it here, up to 50 seconds a call.
+      const r = await api("POST", "/agents/tool", { name, args: a, who });
+      const id: string | null = name === "devhub_tell" ? r.tell : a.id;
+      const until = Date.now() + Math.min(Math.max(Number(a.wait) || 0, 0), 50) * 1000;
+      if (!id || (name === "devhub_tell_replies" && r.done)) return r.text;
+      for (;;) {
+        const q = await api("POST", "/agents/tool", { name: "devhub_tell_replies", args: { id }, who });
+        if (q.done) return name === "devhub_tell" ? `${r.text}\n${q.text}` : q.text;
+        if (Date.now() >= until) return `${name === "devhub_tell" ? `${r.text}\n` : ""}${q.text}\n아직 답하는 중입니다. devhub_tell_replies에 id ${id}와 wait를 주어 다시 기다리세요.`;
+        await new Promise((res) => setTimeout(res, 2000));
+      }
     }
     case "devhub_library": {
       if (a.id) {

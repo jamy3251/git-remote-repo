@@ -27,6 +27,7 @@ const TERMINALS = [
   "tunnel-listener",
   "webcode",
   "webchats",
+  "tell-ai",
 ].map((n) => `test/${n}.test.ts`);
 
 export default defineConfig({
