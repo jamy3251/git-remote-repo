@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { WebCodeOpen, WebProposal, WebSeen } from "@/lib/runner/protocol";
+import type { WebCheck, WebCodeOpen, WebProposal, WebSeen } from "@/lib/runner/protocol";
 import type { RunnerApi } from "@/lib/runner/use-runner";
 import { runnerFetch } from "@/lib/runner/settings";
 import { RepoPicker, useRepos, when } from "./repo-picker";
@@ -28,7 +28,7 @@ export function useWebCode(runner: RunnerApi) {
       stale = true;
     };
   }, [settings, status, info?.demo, rev.webcode]);
-  const act = (route: "open" | "apply" | "decline", body: unknown) => runnerFetch(settings, `/webcode/${route}`, { method: "POST", body: JSON.stringify(body) });
+  const act = (route: "open" | "apply" | "decline" | "check", body: unknown) => runnerFetch(settings, `/webcode/${route}`, { method: "POST", body: JSON.stringify(body) });
   return { ...state, act };
 }
 
@@ -46,6 +46,37 @@ function Diff({ text }: { text: string }) {
   );
 }
 
+const CHECK = { running: { text: "시험 돌리는 중", cls: "text-muted" }, passed: { text: "시험 통과", cls: "text-ok" }, failed: { text: "시험 실패", cls: "text-danger" }, timeout: { text: "시험 시간 초과", cls: "text-danger" }, skipped: { text: "시험 안 돌림", cls: "text-muted" } } as const;
+
+/** The project's check after the change went in: the web AI reads the same result. */
+function CheckLine({ c, onRun, busy }: { c: WebCheck; onRun: () => void; busy: boolean }) {
+  // A failure opens its output; once the person toggles, their choice stays.
+  const [picked, setShow] = useState<boolean | null>(null);
+  const show = picked ?? c.state === "failed";
+  return (
+    <div className="border-t border-border px-3.5 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={CHECK[c.state].cls}>{CHECK[c.state].text}</span>
+        {c.command && <code className="min-w-0 break-all font-mono text-muted">{c.command}</code>}
+        {c.endedAt && c.state !== "skipped" && <span className="text-muted">{Math.max(1, Math.round((c.endedAt - c.startedAt) / 1000))}초</span>}
+        {c.tail && (
+          <button className="min-h-8 text-accent" aria-expanded={show} onClick={() => setShow(!show)}>
+            {show ? "출력 접기" : "출력 보기"}
+          </button>
+        )}
+        {c.state !== "running" && c.command && (
+          <button className="ml-auto min-h-8 text-accent" disabled={busy} onClick={onRun}>
+            {c.state === "skipped" ? "직접 돌리기" : "다시 돌리기"}
+          </button>
+        )}
+      </div>
+      {c.note && <p className="mt-0.5 text-muted">{c.note}</p>}
+      {show && c.tail && <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-surface p-2 font-mono text-[11px]">{c.tail}</pre>}
+      <p className="mt-0.5 text-muted">웹 AI도 이 결과를 읽습니다.</p>
+    </div>
+  );
+}
+
 /** One proposed change: every file's diff, then apply it or send it back with a reason. */
 export function ProposalCard({ p, act, onReport }: { p: WebProposal; act: ReturnType<typeof useWebCode>["act"]; onReport?: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -53,7 +84,7 @@ export function ProposalCard({ p, act, onReport }: { p: WebProposal; act: Return
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  async function go(route: "apply" | "decline") {
+  async function go(route: "apply" | "decline" | "check") {
     setBusy(true);
     setErr(null);
     try {
@@ -128,6 +159,7 @@ export function ProposalCard({ p, act, onReport }: { p: WebProposal; act: Return
           )}
         </p>
       )}
+      {p.state === "applied" && p.check && <CheckLine c={p.check} busy={busy} onRun={() => void go("check")} />}
     </div>
   );
 }

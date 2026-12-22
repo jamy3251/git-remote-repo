@@ -1325,6 +1325,17 @@ export interface WebProposal {
   report: string | null;
   by: string | null;
   decidedAt?: number;
+  /** The project's check, run after it was applied (runner/src/webcheck.ts). */
+  check?: WebCheck | null;
+}
+/** A project's own test command, run after a web AI's change went in. */
+export interface WebCheck {
+  command: string | null;
+  state: "running" | "passed" | "failed" | "timeout" | "skipped";
+  note: string | null;
+  tail: string;
+  startedAt: number;
+  endedAt: number | null;
 }
 export interface WebSeen {
   who: string;

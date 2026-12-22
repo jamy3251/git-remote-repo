@@ -151,6 +151,31 @@ describe("a web AI on the connector reads opened code and proposes changes", () 
     expect((await tool("devhub_code_status", { id: p.id })).text).toContain("이유: 순서는 그대로 두세요");
   });
 
+  it("runs the project's check after an apply and gives the web AI the result", async () => {
+    put("shop/.devhub/check.json", '{"command": "node check.mjs"}');
+    put("shop/check.mjs", "import fs from 'node:fs';\nif (fs.readFileSync('src/calc.js', 'utf8').includes('BUG')) { console.error('calc broke at line 2'); process.exit(1); }\nconsole.log('all good');\n");
+    const propose = async (title: string, changes: unknown[]) => {
+      await tool("devhub_code_propose", { title, changes });
+      return (await state()).proposals.at(-1)!;
+    };
+    const broken = await propose("버그 넣기", [{ path: "src/calc.js", old: "a * b", new: "a * b /* BUG */" }]);
+    expect((await post("/webcode/apply", { id: broken.id })).status).toBe(200);
+    const failed = (await tool("devhub_code_status", { id: broken.id, wait: 40 })).text;
+    expect(failed).toContain("시험: node check.mjs → 실패");
+    expect(failed).toContain("calc broke at line 2");
+    expect(failed).toContain("고침을 다시 내세요");
+    const fixed = await propose("버그 빼기", [{ path: "src/calc.js", old: " /* BUG */", new: "" }]);
+    await post("/webcode/apply", { id: fixed.id });
+    expect((await tool("devhub_code_status", { id: fixed.id, wait: 40 })).text).toContain("시험: node check.mjs → 통과");
+    // A change to where the command comes from is held back until a person runs it.
+    const pkg = await propose("package.json 추가", [{ path: "package.json", content: '{"scripts":{"test":"node check.mjs"}}\n' }]);
+    await post("/webcode/apply", { id: pkg.id });
+    expect((await tool("devhub_code_status", { id: pkg.id })).text).toContain("시험: 돌리지 않음");
+    expect((await fetch(`${base}/runner/webcode/check`, { method: "POST", headers: { ...auth, "x-devhub-via": "mcp" }, body: JSON.stringify({ id: pkg.id }) })).status).toBe(400);
+    expect((await post("/webcode/check", { id: pkg.id })).status).toBe(200);
+    expect((await tool("devhub_code_status", { id: pkg.id, wait: 40 })).text).toContain("→ 통과");
+  }, 120_000);
+
   it("marks the tools that only look, and shows the person what the web AI did", async () => {
     const { tools } = (await rpc("tools/list", {})) as { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
     const hint = (n: string) => tools.find((t) => t.name === n)!.annotations.readOnlyHint;

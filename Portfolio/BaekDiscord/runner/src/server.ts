@@ -63,6 +63,7 @@ import { SideworkDesk, sideworkRoutes } from "./sidework.js";
 import { AskBook, askLines, askRoutes, messengerAnswer, syncNeeds, TRUST_SCREEN, trustKey, trustKeys, CODEX_UPDATE_SCREEN } from "./asks.js";
 import { telegramReplies, type ReplyListener } from "./replies.js";
 import { WebCode, proposalText, webName } from "./webcode.js";
+import { checkPlan, mustNotAutoRun, runCheck } from "./webcheck.js";
 import { WebChats, chatBrief, chatMarkdown, chatsText, parseExport, parsePaste } from "./webchats.js";
 import { applyReply, packPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "./webrelay.js";
 import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
@@ -238,6 +239,29 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }, path.join(dataDir, "mcp-names.json"));
   /** Code a person opened to web AIs, and what they propose (runner/src/webcode.ts). */
   const webCode = new WebCode(path.join(dataDir, "webcode.json"), () => broadcast({ type: "changed", what: "webcode" }));
+  /**
+   * After a web AI's change went in: the project's own check, its result kept on the proposal for the web AI.
+   * `changed` null means a person asked for it, so a change to the command file does not hold it back.
+   */
+  const startWebCheck = (id: string, changed: string[] | null) => {
+    const p = webCode.get(id);
+    const at = Date.now();
+    const plan = checkPlan(p.root);
+    if (!plan) return webCode.setCheck(id, { command: null, state: "skipped", note: '시험 명령을 찾지 못했습니다. 프로젝트에 .devhub/check.json({"command": "npm test"} 같은)을 두면 돌립니다', tail: "", startedAt: at, endedAt: at });
+    const held = changed ? mustNotAutoRun(changed) : null;
+    if (held) return webCode.setCheck(id, { command: plan.command, state: "skipped", note: held, tail: "", startedAt: at, endedAt: at });
+    webCode.setCheck(
+      id,
+      runCheck(p.root, plan, (r) => {
+        try {
+          webCode.setCheck(id, r);
+        } catch {
+          /* the proposal was dropped meanwhile */
+        }
+        supervisor.log(r.state === "passed" ? "action" : "warn", null, "system", `${p.who}의 고침 뒤 시험(${path.basename(p.root)}): ${plan.command} → ${r.state === "passed" ? "통과" : r.state === "timeout" ? "시간 초과" : "실패"}`);
+      }),
+    );
+  };
   /** Conversations from claude.ai and ChatGPT, to work from, link to projects or learn from (runner/src/webchats.ts). */
   const webChats = new WebChats(dataDir, () => broadcast({ type: "changed", what: "webchats" }));
   /** Started from a web conversation: its brief goes into the folder and the AI is pointed at it first. */
@@ -3643,6 +3667,14 @@ export function createRunnerServer(cfg: RunnerConfig) {
           supervisor.log("action", null, "human", b.open === true ? `웹 AI에게 코드를 열었습니다: ${path.basename(root)} (${b.edit === true ? "읽기와 고침 제안" : "읽기만"})` : `웹 AI에게 열었던 코드를 닫았습니다: ${path.basename(root)}`);
           return json(200, { open: webCode.opened() });
         }
+        if (route === "/webcode/check") {
+          // A person runs the check again, or runs it when it was held back on purpose.
+          const p = webCode.get(String(b.id ?? ""));
+          if (p.state !== "applied") return fail("bad_request", "적용한 고침만 시험을 돌립니다");
+          if (p.check?.state === "running") return fail("bad_request", "이미 돌리는 중입니다");
+          startWebCheck(p.id, null);
+          return json(200, { proposal: webCode.get(p.id) });
+        }
         if (route === "/webcode/decline") {
           const p = webCode.decline(String(b.id ?? ""), by, clampString(b.note, 2000));
           asks.resolve(`webcode:${p.id}`, "돌려보냄");
@@ -3658,8 +3690,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
           const targets = new Set(webCode.ready(id).map((f) => full(f.rel)));
           const dirty = changedFiles(git).map((f) => f.path).filter((f) => targets.has(f));
           const snapshot = dirty.length ? takeSnapshot(git, { paths: dirty, message: `${p.who} 고침 적용 전`, author: by }) : null;
-          const written = webCode.apply(id, by).map(full);
+          const rels = webCode.apply(id, by);
+          const written = rels.map(full);
           asks.resolve(`webcode:${id}`, "적용함");
+          startWebCheck(id, rels);
           let report: string | null = null;
           try {
             report = (await control.makeReport({ cwd: git, paths: written, title: p.title, note: p.why.slice(0, 1000), author: p.who, source: { kind: "ai", note: `${p.who} (커넥터)` } })).id;

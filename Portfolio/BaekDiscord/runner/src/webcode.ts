@@ -3,11 +3,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { checkText } from "./webcheck.js";
 import { RunnerError } from "./errors.js";
 import { redactSecrets } from "./security.js";
 import { writeJsonAtomic } from "./store/files.js";
 import { repoFiles, safePath } from "./webrelay.js";
-import type { WebChange, WebCodeOpen, WebProposal, WebSeen } from "./protocol.js";
+import type { WebChange, WebCodeOpen, WebProposal, WebSeen, WebCheck } from "./protocol.js";
 
 /**
  * 웹 AI에게 코드 열기: claude.ai or ChatGPT, through the connector, reads the code and hands in changes.
@@ -332,6 +333,11 @@ export class WebCode {
     return files.map((f) => f.rel);
   }
 
+  setCheck(id: string, check: WebCheck | null): void {
+    this.find(id).check = check;
+    this.save();
+  }
+
   setReport(id: string, report: string | null): void {
     this.find(id).report = report;
     this.save();
@@ -348,7 +354,9 @@ export class WebCode {
   /** The answer to a proposal, waiting up to `seconds` for a person. */
   async status(id: string, seconds: number, gone: () => boolean = () => false): Promise<WebProposal> {
     const until = Date.now() + Math.min(Math.max(seconds || 0, 0), 50) * 1000;
-    while (this.find(id).state === "waiting" && Date.now() < until && !gone()) await new Promise((r) => setTimeout(r, 400));
+    // An applied change is not done for the web AI until the project's check ended.
+    const open = () => this.find(id).state === "waiting" || this.find(id).check?.state === "running";
+    while (open() && Date.now() < until && !gone()) await new Promise((r) => setTimeout(r, 400));
     return this.get(id);
   }
 
@@ -382,12 +390,17 @@ export const CODE_TOOLS = [
     description: "고침 내기. 파일은 바로 바뀌지 않고, 사람이 차이를 보고 적용하거나 이유와 함께 돌려보냅니다. 고칠 곳마다 old(지금 파일에 있는 글 그대로, 한 곳만 가리키게)와 new를 주고, 새 파일은 content로 전체를, 지울 파일은 remove: true를 줍니다. 하나라도 안 맞으면 전부 받지 않고 무엇이 안 맞는지 알려 줍니다. 기다리는 제안을 다시 고쳐 낼 때는 그 id를 넣으세요.",
     inputSchema: { type: "object", properties: { cwd, title: { ...s, description: "무엇을 고치는지 한 줄" }, why: { ...s, description: "왜 이렇게 고치는지, 확인하지 못한 것" }, id: s, changes: { type: "array", items: { type: "object", properties: { path: s, old: s, new: s, content: s, remove: { type: "boolean" } }, required: ["path"] } } }, required: ["title", "changes"] },
   },
-  { name: "devhub_code_status", description: "내가 낸 고침이 적용됐는지, 돌려보냈으면 이유가 무엇인지 봅니다. wait(초, 50까지)를 주면 사람이 정할 때까지 기다립니다.", inputSchema: { type: "object", properties: { id: s, wait: { type: "number" } }, required: ["id"] } },
+  { name: "devhub_code_status", description: "내가 낸 고침이 적용됐는지, 돌려보냈으면 이유가 무엇인지 봅니다. 적용되면 프로젝트의 시험이 저절로 돌고 그 결과(실패면 출력 끝)도 여기 나옵니다. wait(초, 50까지)를 주면 사람이 정하고 시험이 끝날 때까지 기다립니다. 실패하면 출력을 보고 새 고침을 내세요.", inputSchema: { type: "object", properties: { id: s, wait: { type: "number" } }, required: ["id"] } },
 ];
 
 export function proposalText(p: WebProposal): string {
   const files = p.files.map((f) => `${f.path} +${f.added} −${f.removed}`).join(", ");
-  if (p.state === "applied") return `적용됐습니다(${p.by ?? "사람"}): ${p.title} · ${files}${p.report ? ` · 변경 보고서 ${p.report}` : ""}. 파일이 바뀌었으니 이어서 고치려면 다시 읽으세요.`;
+  if (p.state === "applied") {
+    const head = `적용됐습니다(${p.by ?? "사람"}): ${p.title} · ${files}${p.report ? ` · 변경 보고서 ${p.report}` : ""}. 파일이 바뀌었으니 이어서 고치려면 다시 읽으세요.`;
+    const check = checkText(p.check);
+    const more = p.check?.state === "running" ? "\n끝나면 알 수 있게 devhub_code_status에 wait를 주어 다시 부르세요." : p.check?.state === "failed" || p.check?.state === "timeout" ? "\n실패한 곳을 읽고 고침을 다시 내세요(새 id로)." : "";
+    return check ? `${head}\n${check}${more}` : head;
+  }
   if (p.state === "declined") return `돌려보냈습니다(${p.by ?? "사람"}): ${p.title}. ${p.note ? `이유: ${p.note}` : "이유는 적지 않았습니다. 사람에게 물어보세요."}`;
   return `사람이 아직 보지 않았습니다: ${p.title} (${p.id}) · ${files}`;
 }
