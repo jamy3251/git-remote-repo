@@ -83,6 +83,12 @@ export class AlertBook {
     return n;
   }
 
+  /** Closes the open alert with this key: what it asked for has happened. */
+  ackKey(key: string, by: string, now = Date.now()): number {
+    const a = this.list.find((x) => x.key === key && !x.ackedAt);
+    return a ? this.ack(a.id, by, now) : 0;
+  }
+
   /** Unseen high alerts go out once more; failed channels are retried with it. */
   async tick(now = Date.now()): Promise<number> {
     let n = 0;

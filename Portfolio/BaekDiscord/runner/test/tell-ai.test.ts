@@ -107,4 +107,27 @@ describe("a web AI talks to a running CLI session", () => {
     expect(text).toContain("lint clean");
     expect(await tool("devhub_tell", { cwd: proj, to: "없는반", text: "x" })).toContain("그런 에이전트가 없습니다");
   }, 90_000);
+
+  it("a CLI that tells the web AI wakes it through the person, and the web AI's answer goes straight back", async () => {
+    const asAgent = async (name: string, args: unknown) => ((await (await fetch(`${base}/runner/agents/tool`, { method: "POST", headers: auth, body: JSON.stringify({ name, args }) })).json()) as any).text as string;
+    const alerts = async () => ((await (await fetch(`${base}/runner/alerts`, { headers: auth })).json()) as any).alerts as Array<{ key: string; text: string; ackedAt: number | null }>;
+    expect(await asAgent("devhub_agents", { cwd: proj })).toContain("claude.ai");
+    const said = await asAgent("devhub_tell", { session: session.id, cwd: proj, to: "claude.ai", text: "쿠폰은 한 주문에 하나로 정했나요?" });
+    expect(said).toContain("사람에게 알렸습니다");
+    const open = (await alerts()).find((a) => a.key === "webwake:mcp:claude.ai" && !a.ackedAt);
+    expect(open?.text).toContain('"DevHub에 온 말 확인해"');
+    // A second word before it read the first does not ring again.
+    await asAgent("devhub_tell", { session: session.id, cwd: proj, to: "claude.ai", text: "그리고 배송비는?" });
+    expect((await alerts()).filter((a) => a.key === "webwake:mcp:claude.ai")).toHaveLength(1);
+    // The person said "check DevHub": the web AI reads, the alert closes, and its answer goes into the session.
+    const inbox = await tool("devhub_whoami", { cwd: proj });
+    expect(inbox).toContain("쿠폰은 한 주문에 하나로 정했나요?");
+    expect((await alerts()).find((a) => a.key === "webwake:mcp:claude.ai")?.ackedAt).toBeTruthy();
+    expect(await tool("devhub_tell", { cwd: proj, to: "결제반", text: "yes one coupon per order" })).toContain("바로 넣음");
+    const end = Date.now() + 30_000;
+    while (!fs.readFileSync(typedLog, "utf8").includes("yes one coupon per order")) {
+      if (Date.now() > end) throw new Error("never typed");
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }, 90_000);
 });

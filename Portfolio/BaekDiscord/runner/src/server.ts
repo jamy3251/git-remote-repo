@@ -2881,11 +2881,18 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const onTold = who
           ? undefined
           : (m: AgentMessage, me: MapAgent): string | null => {
-              const targets = agentMap
-                .recipients(m)
+              const to = agentMap.recipients(m);
+              // A web chat moves only when a person writes in it: ask the person to, in a word, where they will see it.
+              const web = m.to === "*" || me.kind === "web" ? [] : to.filter((a) => a.kind === "web" && a.source === "mcp");
+              for (const w of web)
+                void alerts
+                  .raise(`webwake:${w.id}`, "mid", `${me.name}이(가) ${w.name}에게 말을 남겼습니다: "${m.text.replace(/\s+/g, " ").slice(0, 160)}"\n${w.name} 채팅에서 "DevHub에 온 말 확인해"라고 보내면 읽고 답합니다. 그 답은 ${me.name}에게 바로 들어갑니다.`)
+                  .catch(() => undefined);
+              const woke = web.length ? `사람에게 알렸습니다: ${web.map((w) => w.name).join(", ")}은(는) 웹 채팅이라 사람이 한마디 하면 읽고, 답은 이 세션에 바로 들어옵니다.` : null;
+              const targets = to
                 .map((a) => sessions.get(a.id))
                 .filter((s): s is SessionInfo => !!s && s.status === "running" && s.interactive && (s.agent === "claude" || s.agent === "codex"));
-              if (!targets.length) return null;
+              if (!targets.length) return woke;
               const now = Date.now();
               const sent = (toldBy.get(me.id) ?? []).filter((at) => now - at < 10 * 60_000);
               if (sent.length >= TOLD_MAX) return `10분에 ${TOLD_MAX}번까지만 세션에 바로 넣습니다: 이번 말은 받는 쪽이 devhub_whoami로 읽습니다`;
@@ -2896,12 +2903,15 @@ export function createRunnerServer(cfg: RunnerConfig) {
                 toldBy.set(me.id, [...sent, now]);
                 tellId = t.id;
                 for (const s of targets) agentMap.markRead(m.id, s.id);
-                return `바로 넣음(${t.id}): ${targets.map((s) => s.name).join(", ")}. 답은 devhub_tell_replies에 이 id로.`;
+                return `바로 넣음(${t.id}): ${targets.map((s) => s.name).join(", ")}. 답은 devhub_tell_replies에 이 id로.${woke ? `\n${woke}` : ""}`;
               } catch (e) {
                 return `세션에 바로 넣지 못함(${(e as Error).message}): 받는 쪽이 devhub_whoami로 읽습니다`;
               }
             };
-        const text = handleAgentTool(agentMap, { id, name: who ? who.name : (body.who ?? "").slice(0, 40) || null, cwd: root, kind: viaMcp ? "web" : "custom", onTold } as never, String(body.name), { ...args, cwd: root ?? undefined });
+        const callerName = who ? who.name : (body.who ?? "").slice(0, 40) || null;
+        const text = handleAgentTool(agentMap, { id, name: callerName, cwd: root, kind: viaMcp ? "web" : "custom", onTold } as never, String(body.name), { ...args, cwd: root ?? undefined });
+        // The web AI read what was left for it: the alert that asked the person to wake it is done.
+        if (body.name === "devhub_whoami" && !id && callerName) alerts.ackKey(`webwake:mcp:${callerName.trim().toLowerCase()}`, callerName);
         return json(200, { text, tell: tellId });
       }
       if (route === "/identity" && req.method === "GET") {
