@@ -450,6 +450,18 @@ export class AgentMap {
     this.save();
   }
 
+  /** Marks every unread message from one agent to another read: a person answered them in its place. */
+  readAllFrom(from: string, agentId: string): number {
+    let n = 0;
+    for (const m of this.s.messages)
+      if (m.from === from && m.to === agentId && !m.readBy.includes(agentId)) {
+        m.readBy.push(agentId);
+        n++;
+      }
+    if (n) this.save();
+    return n;
+  }
+
   /** Agents a message reaches: the one named, or everyone else in the sender's project for "*". */
   recipients(m: AgentMessage): MapAgent[] {
     const all = this.s.agents.filter((a) => !a.endedAt);

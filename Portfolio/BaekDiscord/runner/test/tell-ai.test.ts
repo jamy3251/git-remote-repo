@@ -15,7 +15,7 @@ const typedLog = path.join(scratch, "typed.txt");
 const config: RunnerConfig = {
   host: "127.0.0.1", port: 0, tunnelPort: 0, tunnelIdleMs: 3_600_000, tunnelMaxMs: 0, token: "test-token", cwdRoot: scratch, maxSessions: 3, historyBytes: 65536,
   compileTimeoutMs: 20_000, runTimeoutMaxMs: 30_000, outputCapBytes: 65536, allowedOrigins: [], webProxy: null, dashboardPath: "/control", hooks: false, dataDir: path.join(scratch, ".data"),
-  notify: { webhook: null, telegramToken: null, telegramChatId: null, kakaoRestKey: null, kakaoClientSecret: null, kakaoTokenFile: path.join(scratch, "kakao.json"), digestMin: 0, events: [], linkUrl: null },
+  notify: { webhook: null, telegramToken: "test-bot", telegramChatId: "42", kakaoRestKey: null, kakaoClientSecret: null, kakaoTokenFile: path.join(scratch, "kakao.json"), digestMin: 0, events: [], linkUrl: null },
   supervisor: { enabled: false, defaultPolicy: "assist", intervalMs: 100_000, brain: "heuristic", brainModel: null, apiKey: null, cliTimeoutMs: 1000, notifyWebhook: null },
 };
 
@@ -29,7 +29,27 @@ describe("a web AI talks to a running CLI session", () => {
   let key = "";
   let sid = "";
   let session: SessionInfo;
-  const old = { path: process.env.PATH, home: process.env.CLAUDE_CONFIG_DIR };
+  const old = { path: process.env.PATH, home: process.env.CLAUDE_CONFIG_DIR, replies: process.env.DEVHUB_TEST_REPLIES, fetch: globalThis.fetch };
+  /** A stand-in Telegram: what DevHub sent, and what the phone sends next. */
+  const sentToPhone: string[] = [];
+  const fromPhone: unknown[] = [];
+  let update = 0;
+  const realFetch = globalThis.fetch;
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = String(input instanceof Request ? input.url : input);
+    if (!u.startsWith("https://api.telegram.org/")) return realFetch(input, init);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (u.endsWith("/sendMessage")) {
+      sentToPhone.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sentToPhone.length } }), { status: 200 });
+    }
+    if (u.endsWith("/getUpdates")) {
+      await new Promise((r) => setTimeout(r, 150));
+      const result = fromPhone.splice(0).map((message) => ({ update_id: ++update, message }));
+      return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
   const auth = { authorization: "Bearer test-token", "content-type": "application/json" };
   const rpc = async (method: string, params: unknown) => {
     const r = await fetch(`${base}${key}`, { method: "POST", headers: { "content-type": "application/json", ...(sid ? { "mcp-session-id": sid } : {}) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
@@ -51,6 +71,9 @@ describe("a web AI talks to a running CLI session", () => {
     else fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\necho fake-claude\nwhile read x; do echo "got $x" >> "${typedLog}"; done\n`, { mode: 0o755 });
     process.env.PATH = `${bin}${path.delimiter}${old.path}`;
     process.env.CLAUDE_CONFIG_DIR = home;
+    process.env.DEVHUB_TEST_REPLIES = "1";
+    globalThis.fetch = fakeFetch;
+    (globalThis as { __devhubTelegramFetch?: typeof fetch }).__devhubTelegramFetch = fakeFetch;
     runner = createRunnerServer(config);
     base = `http://127.0.0.1:${await runner.listen()}`;
     const r = await fetch(`${base}/runner/sessions`, { method: "POST", headers: auth, body: JSON.stringify({ preset: "claude", cwd: proj, name: "결제반", allowOverlap: true, handoff: false }) });
@@ -60,6 +83,9 @@ describe("a web AI talks to a running CLI session", () => {
   });
   afterAll(async () => {
     await runner.close();
+    globalThis.fetch = old.fetch;
+    if (old.replies === undefined) delete process.env.DEVHUB_TEST_REPLIES;
+    else process.env.DEVHUB_TEST_REPLIES = old.replies;
     process.env.PATH = old.path;
     if (old.home === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = old.home;
@@ -129,5 +155,32 @@ describe("a web AI talks to a running CLI session", () => {
       if (Date.now() > end) throw new Error("never typed");
       await new Promise((r) => setTimeout(r, 300));
     }
+  }, 90_000);
+
+  it("the person can answer in the web AI's place by replying to the Telegram alert", async () => {
+    const asAgent = async (name: string, args: unknown) => ((await (await fetch(`${base}/runner/agents/tool`, { method: "POST", headers: auth, body: JSON.stringify({ name, args }) })).json()) as any).text as string;
+    await asAgent("devhub_tell", { session: session.id, cwd: proj, to: "claude.ai", text: "배포는 오늘 해도 되나요?" });
+    const wait = async (ok: () => boolean) => {
+      const end = Date.now() + 30_000;
+      while (!ok()) {
+        if (Date.now() > end) throw new Error("timeout");
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    };
+    await wait(() => sentToPhone.some((t) => t.includes("배포는 오늘 해도 되나요?")));
+    const alert = sentToPhone.find((t) => t.includes("배포는 오늘 해도 되나요?"))!;
+    expect(alert).toContain(`(/w ${session.id})`);
+    fromPhone.push({ chat: { id: 42 }, text: "phone says ship it", reply_to_message: { text: alert } });
+    await wait(() => fs.readFileSync(typedLog, "utf8").includes("phone says ship it"));
+    await wait(() => sentToPhone.some((t) => t.startsWith("결제반에 넣었습니다")));
+    // Answered in its place: the web AI is not asked again, and the alert is closed.
+    expect(await tool("devhub_whoami", { cwd: proj })).toContain("받은 말 없음");
+    const alerts = ((await (await fetch(`${base}/runner/alerts`, { headers: auth })).json()) as any).alerts as Array<{ key: string; ackedAt: number | null }>;
+    expect(alerts.filter((a) => a.key === "webwake:mcp:claude.ai" && !a.ackedAt)).toHaveLength(0);
+    // Someone else's chat is not read, and a session that is gone says so.
+    fromPhone.push({ chat: { id: 7 }, text: `/w ${session.id} not me` });
+    fromPhone.push({ chat: { id: 42 }, text: "/w 00000000 hello" });
+    await wait(() => sentToPhone.some((t) => t.includes("이미 끝나")));
+    expect(fs.readFileSync(typedLog, "utf8")).not.toContain("not me");
   }, 90_000);
 });

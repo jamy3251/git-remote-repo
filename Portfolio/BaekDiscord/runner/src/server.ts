@@ -1271,7 +1271,30 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const askRemindTimer = process.env.VITEST ? null : setInterval(() => asks.remind(), 5 * 60_000);
   askRemindTimer?.unref?.();
   // Answers from the phone: a reply to DevHub's Telegram message answers the ask it names.
+  /**
+   * A reply to "this AI left the web AI a word": the person answers in the web AI's place, typed into that session.
+   * `/w <session> text` does the same without replying.
+   */
+  const wakeAnswer = (text: string, replyTo: string | null): string | null => {
+    const cmd = /^\/w(?:@\w+)?\s+([0-9a-f]{8})\b\s*([\s\S]*)$/i.exec(text.trim());
+    const sid = cmd?.[1] ?? (replyTo ? (/\(\/w ([0-9a-f]{8})\)/.exec(replyTo)?.[1] ?? null) : null);
+    if (!sid) return null;
+    const said = (cmd ? cmd[2] : text).trim();
+    if (!said) return "보낼 말을 적으세요";
+    const s = sessions.get(sid);
+    if (!s || s.status !== "running" || !s.interactive) return "그 세션은 이미 끝나 넣지 못했습니다";
+    const t = tells.send({ text: said, by: "사람 (휴대폰)", only: [sid], typed: `[DevHub: 사람이 휴대폰으로 답함] ${said.replace(/\s*\n\s*/g, " ")}` });
+    // The web AI need not answer the same thing again.
+    for (const a of alerts.open().filter((x) => x.key.startsWith("webwake:") && x.text.includes(`(/w ${sid})`))) {
+      agentMap.readAllFrom(sid, a.key.slice("webwake:".length));
+      alerts.ack(a.id, "휴대폰");
+    }
+    supervisor.log("action", sid, "human", `휴대폰 답을 ${s.name}에 넣었습니다: ${said.slice(0, 80)}`);
+    return `${s.name}에 넣었습니다${t.to[0]?.state === "held" ? "(허락을 묻는 중이라 답한 뒤에 들어감)" : ""}`;
+  };
   const answerFromPhone = (text: string, replyTo: string | null): string | null => {
+    const w = wakeAnswer(text, replyTo);
+    if (w) return w;
     const r = messengerAnswer(asks, text, replyTo);
     if (!r) return null;
     if (r.answer) {
@@ -2886,7 +2909,11 @@ export function createRunnerServer(cfg: RunnerConfig) {
               const web = m.to === "*" || me.kind === "web" ? [] : to.filter((a) => a.kind === "web" && a.source === "mcp");
               for (const w of web)
                 void alerts
-                  .raise(`webwake:${w.id}`, "mid", `${me.name}이(가) ${w.name}에게 말을 남겼습니다: "${m.text.replace(/\s+/g, " ").slice(0, 160)}"\n${w.name} 채팅에서 "DevHub에 온 말 확인해"라고 보내면 읽고 답합니다. 그 답은 ${me.name}에게 바로 들어갑니다.`)
+                  .raise(
+                    `webwake:${w.id}`,
+                    "mid",
+                    `${me.name}이(가) ${w.name}에게 말을 남겼습니다: "${m.text.replace(/\s+/g, " ").slice(0, 160)}"\n${w.name} 채팅에서 "DevHub에 온 말 확인해"라고 보내면 읽고 답합니다. 그 답은 ${me.name}에게 바로 들어갑니다.${sessions.get(me.id) ? `\n직접 답하기: 이 메시지에 답장하면 ${me.name}에게 바로 들어갑니다 (/w ${me.id})` : ""}`,
+                  )
                   .catch(() => undefined);
               const woke = web.length ? `사람에게 알렸습니다: ${web.map((w) => w.name).join(", ")}은(는) 웹 채팅이라 사람이 한마디 하면 읽고, 답은 이 세션에 바로 들어옵니다.` : null;
               const targets = to
