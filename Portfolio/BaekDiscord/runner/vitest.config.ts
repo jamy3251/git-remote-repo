@@ -28,6 +28,7 @@ const TERMINALS = [
   "webcode",
   "webchats",
   "tell-ai",
+  "oauth-server",
 ].map((n) => `test/${n}.test.ts`);
 
 export default defineConfig({

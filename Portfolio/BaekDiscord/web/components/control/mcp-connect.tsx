@@ -16,6 +16,11 @@ interface CheckResult {
   changes?: boolean;
 }
 
+interface LoginView {
+  connections: Array<{ id: string; name: string; at: number; by: string; lastUsedAt: number | null }>;
+  pending: Array<{ id: string; name: string; code: string; at: number }>;
+}
+
 const GUIDES: Array<{ id: string; label: string; steps: string[] }> = [
   {
     id: "claude",
@@ -25,7 +30,7 @@ const GUIDES: Array<{ id: string; label: string; steps: string[] }> = [
   {
     id: "chatgpt",
     label: "ChatGPT",
-    steps: ["설정 → 앱과 커넥터 → 고급 설정에서 개발자 모드 켜기", "만들기 → 이름: DevHub, MCP 서버 URL: 복사한 주소, 인증: 없음 → 만들기", "대화에서 + → 개발자 모드 → DevHub를 고르고 도구를 써 달라고 말해 보세요"],
+    steps: ["설정 → 앱과 커넥터 → 고급 설정에서 개발자 모드 켜기", "만들기 → 이름: DevHub, MCP 서버 URL: 복사한 주소, 인증: 로그인 주소면 OAuth, 키 주소면 없음 → 만들기", "대화에서 + → 개발자 모드 → DevHub를 고르고 도구를 써 달라고 말해 보세요"],
   },
   {
     id: "other",
@@ -47,6 +52,8 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [reg, setReg] = useState<{ registered: { base: string; at: number } | null; same: boolean } | null>(null);
   const [guide, setGuide] = useState("claude");
+  const [login, setLogin] = useState<LoginView | null>(null);
+  const [loginCopied, setLoginCopied] = useState(false);
   const online = runner.status === "open";
   const tunnelRef = useRef(tunnel);
   useEffect(() => {
@@ -63,6 +70,9 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
     runnerFetch<NonNullable<typeof reg>>(runner.settings, "/mcp/registered")
       .then(setReg)
       .catch(() => setReg(null));
+    runnerFetch<LoginView>(runner.settings, "/oauth/connections")
+      .then(setLogin)
+      .catch(() => setLogin(null));
   }, [online, runner.settings, tunnel?.url, runner.rev.webcode]);
 
   async function act(route: "/mcp/key" | "/mcp/key/revoke") {
@@ -80,6 +90,17 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
   }
 
   const url = path && tunnel?.state === "running" && tunnel.url ? `${tunnel.url}${path}` : null;
+  /** The login address carries no key: the web AI asks to come in and the person approves here or on the phone. */
+  const loginUrl = tunnel?.state === "running" && tunnel.url ? `${tunnel.url}/runner/mcp/o` : null;
+
+  async function loginAct(route: "/oauth/approve" | "/oauth/deny" | "/oauth/revoke", id: string) {
+    setErr(null);
+    try {
+      setLogin(await runnerFetch<LoginView>(runner.settings, route, { method: "POST", body: JSON.stringify({ id }) }));
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }
 
   async function copy(text: string) {
     try {
@@ -181,7 +202,66 @@ export function McpConnect({ tunnel, runner }: { tunnel: TunnelStatus | null; ru
         </div>
       )}
 
-      {path && (
+      {login && login.pending.length > 0 && (
+        <div className="space-y-1.5 rounded border border-warn p-2.5">
+          {login.pending.map((p) => (
+            <div key={p.id} className="flex flex-wrap items-center gap-2 text-xs">
+              <span>
+                <b>{p.name}</b>이(가) 로그인을 요청합니다 · 확인 코드 <span className="font-mono font-semibold">{p.code}</span>
+              </span>
+              <span className="ml-auto flex gap-2">
+                <button className="btn btn-primary min-h-9" onClick={() => void loginAct("/oauth/approve", p.id)}>
+                  승인
+                </button>
+                <button className="btn min-h-9" onClick={() => void loginAct("/oauth/deny", p.id)}>
+                  거절
+                </button>
+              </span>
+            </div>
+          ))}
+          <p className="text-xs text-muted">브라우저에 뜬 코드와 같을 때만 승인하세요. 내가 하지 않은 요청이면 거절하세요.</p>
+        </div>
+      )}
+
+      {loginUrl && (
+        <div className="space-y-1.5">
+          <p className="text-xs">
+            <span className="font-medium">로그인 주소</span> <span className="text-muted">· 주소에 키가 없습니다. 웹 AI에 넣으면 로그인 창이 뜨고, 여기나 메신저에서 승인하면 연결됩니다.</span>
+          </p>
+          <code className="block break-all rounded border border-border bg-surface-2 px-2 py-1.5 font-mono text-xs">{loginUrl}</code>
+          <button
+            className="btn min-h-10"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(loginUrl)
+                .then(() => {
+                  setLoginCopied(true);
+                  setTimeout(() => setLoginCopied(false), 1500);
+                })
+                .catch(() => {})
+            }
+          >
+            {loginCopied ? "복사됨" : "로그인 주소 복사"}
+          </button>
+        </div>
+      )}
+
+      {login && login.connections.length > 0 && (
+        <ul className="space-y-1 text-xs">
+          {login.connections.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center gap-2">
+              <span>
+                <b>{c.name}</b> 로그인으로 연결됨 · {new Date(c.at).toLocaleDateString()} {c.by}에서 승인{c.lastUsedAt ? ` · 마지막 사용 ${new Date(c.lastUsedAt).toLocaleString()}` : ""}
+              </span>
+              <button className="btn btn-danger ml-auto min-h-8" onClick={() => void loginAct("/oauth/revoke", c.id)}>
+                끊기
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {(path || loginUrl) && (
         <div className="rounded border border-border p-2.5">
           <div className="flex flex-wrap gap-1">
             {GUIDES.map((g) => (

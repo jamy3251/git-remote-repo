@@ -64,6 +64,7 @@ import { AskBook, askLines, askRoutes, messengerAnswer, syncNeeds, TRUST_SCREEN,
 import { telegramReplies, type ReplyListener } from "./replies.js";
 import { WebCode, proposalText, webName } from "./webcode.js";
 import { checkPlans, mustNotAutoRun, runChecks } from "./webcheck.js";
+import { OAuthBook, authorizePage } from "./oauth.js";
 import { WebChats, chatBrief, chatMarkdown, chatsText, parseExport, parsePaste } from "./webchats.js";
 import { applyReply, packPacket, checkReply, parseReply, readForPacket, repoFiles, retryText } from "./webrelay.js";
 import { changedFiles, requireRepo, takeSnapshot } from "./snapshot.js";
@@ -149,6 +150,9 @@ interface ClientState {
 export const OUTPUT_BACKLOG_MAX = Number(process.env.RUNNER_OUTPUT_BACKLOG ?? 4 * 1024 * 1024) || 4 * 1024 * 1024;
 const OUTPUT_SKIP_NOTE = "\r\n\x1b[33m[DevHub] 출력이 너무 빨라 이 화면에서 일부를 건너뛰었습니다. 세션을 다시 열면 최근 기록이 보입니다.\x1b[0m\r\n";
 
+/** The fetch standard's bad ports: a browser or Node's fetch will not connect to them. */
+const BLOCKED_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
@@ -171,6 +175,33 @@ function readJson(req: http.IncomingMessage, limit = 1_000_000): Promise<unknown
   if (!scope) return readBody(req, limit);
   // Whatever folder a guest names, it is theirs.
   return readBody(req, limit).then((b) => (b && typeof b === "object" && !Array.isArray(b) ? { ...b, root: scope, cwd: scope } : b));
+}
+/** A token request is form-encoded by the OAuth spec; some clients send JSON anyway. */
+function readForm(req: http.IncomingMessage, limit = 20_000): Promise<Record<string, string>> {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (c: string) => {
+      body += c;
+      if (body.length > limit) {
+        reject(new RunnerError("body_too_large", "body too large"));
+        req.destroy();
+      }
+    });
+    req.on("end", () => {
+      const out: Record<string, string> = {};
+      const t = body.trim();
+      if (t.startsWith("{")) {
+        try {
+          for (const [k, v] of Object.entries(JSON.parse(t) as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+        } catch {
+          /* empty */
+        }
+      } else for (const [k, v] of new URLSearchParams(t)) out[k] = v;
+      resolve(out);
+    });
+    req.on("error", reject);
+  });
 }
 function readBody(req: http.IncomingMessage, limit: number): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -239,6 +270,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
   }, path.join(dataDir, "mcp-names.json"));
   /** Code a person opened to web AIs, and what they propose (runner/src/webcode.ts). */
   const webCode = new WebCode(path.join(dataDir, "webcode.json"), () => broadcast({ type: "changed", what: "webcode" }));
+  /** The connector's login (runner/src/oauth.ts): an address without a key, opened by the person's approval. */
+  const oauth = new OAuthBook(path.join(dataDir, "oauth.json"), () => broadcast({ type: "changed", what: "webcode" }));
   /**
    * After a web AI's change went in: the project's own check, its result kept on the proposal for the web AI.
    * `changed` null means a person asked for it, so a change to the command file does not hold it back.
@@ -616,6 +649,8 @@ export function createRunnerServer(cfg: RunnerConfig) {
   const httpLimiter = new RateLimiter(240, 60_000);
   /** Share links need no token, so they get a tight limit of their own. */
   const shareLimiter = new RateLimiter(30, 60_000);
+  /** The login pages and token endpoint are open to anyone on the tunnel, like share links. */
+  const oauthLimiter = new RateLimiter(120, 60_000);
   // Hooks fire per tool call and share 127.0.0.1 with the local dashboard: they get their own budget.
   const hookLimiter = new RateLimiter(3000, 60_000);
   let lastHookWarnAt = 0;
@@ -1326,7 +1361,24 @@ export function createRunnerServer(cfg: RunnerConfig) {
     supervisor.log("action", sid, "human", `휴대폰 답을 ${s.name}에 넣었습니다: ${said.slice(0, 80)}`);
     return `${s.name}에 넣었습니다${t.to[0]?.state === "held" ? "(허락을 묻는 중이라 답한 뒤에 들어감)" : ""}`;
   };
+  /** "승인"/"거절" in reply to a login request, or `/ok <code>`: the person lets a web AI's connector in from the phone. */
+  const loginAnswer = (text: string, replyTo: string | null): string | null => {
+    const t = text.trim();
+    const cmd = /^\/(ok|no)(?:@\w+)?\s+(\d{6})\s*$/i.exec(t);
+    const code = cmd?.[2] ?? (replyTo ? (/\(\/ok (\d{6})\)/.exec(replyTo)?.[1] ?? null) : null);
+    if (!code) return null;
+    const yes = cmd ? cmd[1].toLowerCase() === "ok" : /^(승인|ok|yes|네|응|ㅇㅇ|허락)/i.test(t);
+    const no = cmd ? cmd[1].toLowerCase() === "no" : /^(거절|no|아니|안\s?돼|거부)/i.test(t);
+    if (!yes && !no) return "「승인」이나 「거절」로 답하세요";
+    const p = oauth.answer(code, yes, "휴대폰");
+    if (!p) return "그 로그인 요청은 이미 끝났거나 지났습니다";
+    alerts.ackKey(`oauth:${p.id}`, "휴대폰");
+    supervisor.log("action", null, "human", `휴대폰에서 ${p.clientName}의 커넥터 로그인을 ${yes ? "승인" : "거절"}했습니다`);
+    return yes ? `${p.clientName}을(를) 들여보냈습니다. 브라우저가 웹 AI로 돌아갑니다` : `${p.clientName}의 로그인을 거절했습니다`;
+  };
   const answerFromPhone = (text: string, replyTo: string | null): string | null => {
+    const l = loginAnswer(text, replyTo);
+    if (l) return l;
     const w = wakeAnswer(text, replyTo);
     if (w) return w;
     const r = messengerAnswer(asks, text, replyTo);
@@ -2303,6 +2355,27 @@ export function createRunnerServer(cfg: RunnerConfig) {
     // A2A discovery: the public card any agent reads first (no secrets in it).
     const baseUrl = `${listener === "tunnel" ? "https" : "http"}://${req.headers.host ?? "127.0.0.1"}`;
     if (url.pathname === "/.well-known/agent-card.json" && req.method === "GET") return json(200, agentCard(baseUrl));
+    // OAuth discovery for the login connector (RFC 9728 and RFC 8414). No secrets in them; any page may read them.
+    const openJson = (status: number, body: unknown, extra: Record<string, string> = {}) => {
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8", ...SECURITY_HEADERS, "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type, mcp-protocol-version", ...extra });
+      res.end(JSON.stringify(body));
+    };
+    if (url.pathname.startsWith("/.well-known/oauth-protected-resource") && (req.method === "GET" || req.method === "OPTIONS")) {
+      return openJson(200, { resource: `${baseUrl}${API_PREFIX}/mcp/o`, authorization_servers: [baseUrl], bearer_methods_supported: ["header"], scopes_supported: ["mcp"], resource_name: "DevHub" });
+    }
+    if ((url.pathname.startsWith("/.well-known/oauth-authorization-server") || url.pathname.startsWith("/.well-known/openid-configuration")) && (req.method === "GET" || req.method === "OPTIONS")) {
+      return openJson(200, {
+        issuer: baseUrl,
+        authorization_endpoint: `${baseUrl}${API_PREFIX}/oauth/authorize`,
+        token_endpoint: `${baseUrl}${API_PREFIX}/oauth/token`,
+        registration_endpoint: `${baseUrl}${API_PREFIX}/oauth/register`,
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
+        scopes_supported: ["mcp"],
+      });
+    }
     // Everything outside the runner namespace is the Next.js dashboard, reached through the proxy.
     if (!url.pathname.startsWith(API_PREFIX)) {
       if (listener === "tunnel" && !tunnelWebAllowed(url.pathname)) {
@@ -2326,7 +2399,7 @@ export function createRunnerServer(cfg: RunnerConfig) {
       return res.end(page ?? shareHtml("열 수 없는 링크", "<p>만료됐거나 거둬들인 링크입니다. 보낸 사람에게 새 링크를 달라고 하세요.</p>", { expiresAt: Date.now() }));
     }
     // A connector address carries its own key and no cookie, so a web AI that names its own origin is let through to that check.
-    if (!originAllowed(origin) && !(listener === "tunnel" && route.startsWith("/mcp/k/"))) return fail("origin_not_allowed", "origin not allowed");
+    if (!originAllowed(origin) && !(listener === "tunnel" && route.startsWith("/mcp/k/")) && !route.startsWith("/oauth/") && route !== "/mcp/o") return fail("origin_not_allowed", "origin not allowed");
 
     // Hook signals from sessions this runner started. Local listener only (a tunnel request gets the
     // same 404 as any unknown path), authenticated by the session's own secret, not the admin token.
@@ -2499,6 +2572,55 @@ export function createRunnerServer(cfg: RunnerConfig) {
       const r = await cacao.handle(route, req.method ?? "GET", body);
       return r ? json(r.status, r.body) : fail("not_found", "not found");
     }
+    // The login connector: register, authorize (the person approves on their own side), token, and the MCP address it opens.
+    if (route === "/oauth/register" || route === "/oauth/token" || route === "/oauth/authorize" || route === "/oauth/authorize/wait") {
+      if (!oauthLimiter.allow(client)) return openJson(429, { error: "slow_down", error_description: "too many requests" });
+      if (route === "/oauth/register" && req.method === "POST") {
+        try {
+          return openJson(201, oauth.register((await readJson(req, 20_000)) as Record<string, unknown>));
+        } catch (e) {
+          return openJson(400, { error: "invalid_client_metadata", error_description: (e as Error).message });
+        }
+      }
+      if (route === "/oauth/token" && req.method === "POST") {
+        // Tokens are 256 random bits: no lockout here, a web AI's shared address must not lock itself out on an expired refresh.
+        const r = oauth.exchange(await readForm(req));
+        return r.ok ? openJson(200, r.body, { pragma: "no-cache" }) : openJson(400, { error: r.error, error_description: r.description });
+      }
+      if (route === "/oauth/authorize/wait" && req.method === "GET") {
+        const p = oauth.get(url.searchParams.get("req") ?? "");
+        return json(200, p ? { status: p.status, redirect: p.redirect } : { status: "gone" });
+      }
+      if (route === "/oauth/authorize" && req.method === "GET") {
+        const r = oauth.begin(url.searchParams);
+        const page = (status: number, html: string, nonce?: string) => {
+          res.writeHead(status, { "content-type": "text/html; charset=utf-8", ...SECURITY_HEADERS, "x-robots-tag": "noindex", "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; ${nonce ? `script-src 'nonce-${nonce}'; ` : ""}connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` });
+          res.end(html);
+        };
+        if ("error" in r) {
+          if (r.redirect) {
+            res.writeHead(302, { ...SECURITY_HEADERS, location: r.redirect });
+            return res.end();
+          }
+          return page(400, authorizePage({ error: r.error }));
+        }
+        const p = r.pending;
+        void alerts.raise(`oauth:${p.id}`, "high", `${p.clientName}이(가) DevHub 커넥터 로그인을 요청합니다. 확인 코드 ${p.code}. 지금 직접 연결한 게 맞으면 관제 화면 웹 AI 연결에서 승인하거나, 이 메시지에 「승인」(아니면 「거절」)이라고 답하세요 (/ok ${p.code})`);
+        supervisor.log("action", null, "system", `${p.clientName}이(가) 커넥터 로그인을 요청했습니다(확인 코드 ${p.code})`);
+        const nonce = crypto.randomBytes(12).toString("base64");
+        return page(200, authorizePage({ name: p.clientName, code: p.code, waitUrl: `${API_PREFIX}/oauth/authorize/wait?req=${encodeURIComponent(p.id)}`, nonce }), nonce);
+      }
+      return fail("not_found", "not found");
+    }
+    if (route === "/mcp/o") {
+      const g = oauth.check(bearer(req, url));
+      if (!g) {
+        res.writeHead(401, { "content-type": "application/json; charset=utf-8", ...SECURITY_HEADERS, "access-control-allow-origin": "*", "access-control-expose-headers": "www-authenticate", "www-authenticate": `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource${API_PREFIX}/mcp/o"${req.headers.authorization ? ', error="invalid_token"' : ""}` });
+        return res.end(JSON.stringify({ error: "invalid_token", error_description: "로그인이 필요합니다" }));
+      }
+      lockout.recordSuccess(client);
+      return mcpWeb.run(true, () => handleMcp(req, res, listener === "tunnel" ? "원격" : "", undefined, undefined, listener === "tunnel" ? "remote" : "here"));
+    }
     const crewKeyed = /^\/mcp\/c\/([^/]+)$/.exec(route);
     if (crewKeyed && listener !== "tunnel") {
       if (!tokenMatches(decodeURIComponent(crewKeyed[1]), crewMcpKey)) {
@@ -2669,6 +2791,27 @@ export function createRunnerServer(cfg: RunnerConfig) {
         const reg = registered();
         const t = tunnel.status();
         return json(200, { registered: reg, same: !!reg && t.url === reg.base });
+      }
+      if (route.startsWith("/oauth/")) {
+        // Who may come in through the login connector is the owner's call, never an AI's or a guest's.
+        if (viaMcp || who) return fail("level_forbidden", "로그인 연결은 DevHub 주인만 다룹니다");
+        if (route === "/oauth/connections" && req.method === "GET") return json(200, oauth.view());
+        if (req.method === "POST" && (route === "/oauth/approve" || route === "/oauth/deny")) {
+          const b = (await readJson(req, 2000)) as { id?: unknown };
+          const p = oauth.answer(String(b.id ?? ""), route === "/oauth/approve", "관제 화면");
+          if (!p) return fail("bad_request", "그 요청은 이미 끝났거나 지났습니다");
+          alerts.ackKey(`oauth:${p.id}`, "관제 화면");
+          supervisor.log("action", null, "human", `${p.clientName}의 커넥터 로그인을 ${p.status === "approved" ? "승인" : "거절"}했습니다`);
+          return json(200, oauth.view());
+        }
+        if (req.method === "POST" && route === "/oauth/revoke") {
+          const b = (await readJson(req, 2000)) as { id?: unknown };
+          if (b.id === "*") oauth.revokeAll();
+          else if (!oauth.revoke(String(b.id ?? ""))) return fail("bad_request", "그 연결이 없습니다");
+          supervisor.log("action", null, "human", b.id === "*" ? "로그인 연결을 모두 끊었습니다" : "로그인 연결 하나를 끊었습니다");
+          return json(200, oauth.view());
+        }
+        return fail("not_found", "not found");
       }
       if (route === "/mcp/key/revoke" && req.method === "POST") {
         mcpKey.revoke();
@@ -4215,12 +4358,19 @@ export function createRunnerServer(cfg: RunnerConfig) {
     /** Port of the tunnel-only listener (0 until listen() resolves). */
     tunnelPort: () => boundTunnelPort,
     listen: async () => {
-      const port = await new Promise<number>((resolve) => {
-        server.listen(cfg.port, cfg.host, () => {
-          const addr = server.address();
-          resolve(typeof addr === "object" && addr ? addr.port : cfg.port);
+      const bindMain = () =>
+        new Promise<number>((resolve) => {
+          server.listen(cfg.port, cfg.host, () => {
+            const addr = server.address();
+            resolve(typeof addr === "object" && addr ? addr.port : cfg.port);
+          });
         });
-      });
+      let port = await bindMain();
+      // A port the OS picks (port 0) can be one browsers and fetch refuse to call (6000, 6667, 10080…): pick again.
+      for (let i = 0; cfg.port === 0 && BLOCKED_PORTS.has(port) && i < 5; i++) {
+        await new Promise<void>((r) => server.close(() => r()));
+        port = await bindMain();
+      }
       boundPort = port;
       // Jobs that were waiting when the runner last stopped.
       if (queue.size) {
@@ -4243,6 +4393,10 @@ export function createRunnerServer(cfg: RunnerConfig) {
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE" || cfg.tunnelPort === 0) throw e;
         supervisor.log("warn", null, "system", `터널 전용 포트 ${cfg.tunnelPort} 사용 중, 빈 포트로 대신 엽니다`);
+        boundTunnelPort = await bindTunnel(0);
+      }
+      for (let i = 0; BLOCKED_PORTS.has(boundTunnelPort) && i < 5; i++) {
+        await new Promise<void>((r) => tunnelServer.close(() => r()));
         boundTunnelPort = await bindTunnel(0);
       }
       return port;

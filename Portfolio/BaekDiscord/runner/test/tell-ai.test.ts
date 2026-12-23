@@ -183,4 +183,25 @@ describe("a web AI talks to a running CLI session", () => {
     await wait(() => sentToPhone.some((t) => t.includes("이미 끝나")));
     expect(fs.readFileSync(typedLog, "utf8")).not.toContain("not me");
   }, 90_000);
+
+  it("a connector login is approved by replying 승인 to its Telegram alert", async () => {
+    const wait = async (ok: () => boolean) => {
+      const end = Date.now() + 30_000;
+      while (!ok()) {
+        if (Date.now() > end) throw new Error("timeout");
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    };
+    const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+    const reg = (await (await fetch(`${base}/runner/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "ChatGPT", redirect_uris: [redirect] }) })).json()) as any;
+    const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: redirect, code_challenge: "a".repeat(43), code_challenge_method: "S256" });
+    const html = await (await fetch(`${base}/runner/oauth/authorize?${q}`)).text();
+    const code = /class="code">(\d{6})</.exec(html)![1];
+    await wait(() => sentToPhone.some((t) => t.includes(`(/ok ${code})`)));
+    const alert = sentToPhone.find((t) => t.includes(`(/ok ${code})`))!;
+    fromPhone.push({ chat: { id: 42 }, text: "승인", reply_to_message: { text: alert } });
+    await wait(() => sentToPhone.some((t) => t.startsWith("ChatGPT을(를) 들여보냈습니다")));
+    const waitUrl = /fetch\("([^"]+)"/.exec(html)![1];
+    expect(((await (await fetch(`${base}${waitUrl}`)).json()) as any).status).toBe("approved");
+  }, 60_000);
 });
